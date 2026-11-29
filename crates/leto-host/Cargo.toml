@@ -14,8 +14,14 @@ workspace = true
 
 [dependencies]
 leto-core = { workspace = true }
+# The screen of the PC and what it plays, captured and encoded.
+leto-media = { workspace = true }
 leto-return = { workspace = true }
 log = { workspace = true }
+# The name of this computer, which a shared PC is called by.
+gethostname = "1"
+# A shared PC says on the network that it is there, as Sunshine and Apollo do.
+mdns-sd = "0.13"
 # The protocol of Sunshine and Apollo, host side: pairing arithmetic, the
 # control connection, and the packets of pictures and sound.
 moonlight-common = { workspace = true }
@@ -35,5 +41,4 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 leto-client = { workspace = true }
-leto-media = { workspace = true }
 leto-testhost = { workspace = true }

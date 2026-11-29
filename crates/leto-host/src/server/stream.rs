@@ -174,6 +174,7 @@ struct Negotiated {
     min_fec_packets: usize,
     encryption: u32,
     codec: Codec,
+    csc_mode: u32,
 }
 
 struct Inner {
@@ -606,6 +607,7 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
             Some(2) => Codec::Av1,
             _ => Codec::H264,
         },
+        csc_mode: number("x-nv-video[0].encoderCscMode").unwrap_or(0),
     })
 }
 
@@ -924,6 +926,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
         fps: negotiated.fps,
         bitrate_kbps: negotiated.bitrate_kbps,
         codec: negotiated.codec,
+        csc_mode: negotiated.csc_mode,
     };
     let Some(mut pictures) = inner.launch.screen.open(asked) else {
         log::warn!("no pictures for this stream: nothing to show as {asked:?}");

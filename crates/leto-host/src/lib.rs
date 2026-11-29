@@ -15,11 +15,14 @@
 //! - [`server`] is a host of its own: pairing, the apps, and the stream, with
 //!   the pictures and the sound it is given. The stand-in of the tests is
 //!   made of it, and so is the host that will stand where Apollo does.
+//! - [`desktop`] is that host with the screen of this PC and what it plays:
+//!   a PC shared by Leto itself, being tried beside Apollo.
 
 /// The packets of a microphone, and how their frames are coded.
 pub use leto_return::voice;
 pub mod apollo;
 pub mod camera;
+pub mod desktop;
 pub mod pages;
 pub mod server;
 

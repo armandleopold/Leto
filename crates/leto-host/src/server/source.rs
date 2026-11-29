@@ -37,6 +37,10 @@ pub struct Asked {
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub codec: Codec,
+    /// How the colours are to be written, as the number a client of
+    /// Sunshine sends in `encoderCscMode`: the standard, then one bit for
+    /// the whole range. 0, BT.601 in the narrow range, when it sent none.
+    pub csc_mode: u32,
 }
 
 /// One encoded picture.

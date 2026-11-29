@@ -20,7 +20,7 @@ use crate::{Error, Planes};
 // Media Foundation and Direct3D are reached through their C interfaces.
 #[cfg(windows)]
 #[allow(unsafe_code)]
-mod windows;
+pub(crate) mod windows;
 // The phone's decoders, reached through `leto-system`.
 #[cfg(target_os = "android")]
 mod android;

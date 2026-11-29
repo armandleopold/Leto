@@ -1,0 +1,322 @@
+//! The pictures of the screen, as the graphics card shows them.
+//!
+//! Windows hands a program each picture of a screen as the card that
+//! shows it holds it ("desktop duplication"): nothing is copied to memory,
+//! and the program is woken the moment the screen changes. Sunshine and
+//! Apollo capture the same way.
+//!
+//! What it does not give: the pointer, which Windows draws apart, and the
+//! screens Windows keeps to itself, where it asks for a password or for an
+//! administrator. While one of those is up, the screen cannot be captured
+//! by an ordinary program, and the last picture stays.
+
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+use windows::{
+    Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+            Direct3D11::{
+                D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
+                ID3D11DeviceContext, ID3D11Multithread, ID3D11ShaderResourceView, ID3D11Texture2D,
+            },
+            Dxgi::{
+                Common::DXGI_FORMAT, CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST,
+                DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+                IDXGIAdapter1, IDXGIDevice1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
+                IDXGIOutputDuplication, IDXGIResource,
+            },
+        },
+    },
+    core::Interface,
+};
+
+/// How often the screen is asked for again while Windows keeps it.
+const ASKED_AGAIN_EVERY: Duration = Duration::from_millis(100);
+
+/// How long Windows may keep the screen before capturing starts over from
+/// nothing: the screen may be another one by then.
+const KEPT_FOR: Duration = Duration::from_secs(3);
+
+/// The main screen of this PC, and the graphics card that shows it, ready
+/// to work for Leto.
+pub fn main_screen() -> windows::core::Result<(ID3D11Device, IDXGIOutput1)> {
+    let none = windows::core::Error::empty;
+    // SAFETY: plain questions to Windows about its cards and their
+    // screens, each answer checked before it is used.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let mut found: Option<(IDXGIAdapter1, IDXGIOutput)> = None;
+        'cards: for card in 0.. {
+            let Ok(adapter) = factory.EnumAdapters1(card) else { break };
+            for screen in 0.. {
+                let Ok(output) = adapter.EnumOutputs(screen) else { break };
+                let Ok(about) = output.GetDesc() else { continue };
+                if !about.AttachedToDesktop.as_bool() {
+                    continue;
+                }
+                // The main screen is the one the desktop is counted from.
+                let main = about.DesktopCoordinates.left == 0 && about.DesktopCoordinates.top == 0;
+                if main {
+                    found = Some((adapter, output));
+                    break 'cards;
+                }
+                if found.is_none() {
+                    found = Some((adapter.clone(), output));
+                }
+            }
+        }
+        let (adapter, output) = found.ok_or_else(|| {
+            windows::core::Error::new(
+                windows::Win32::Foundation::E_FAIL,
+                "this PC shows no screen at this moment",
+            )
+        })?;
+
+        // With what video needs where the card has it.
+        let mut device = None;
+        let pixels = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        for flags in [pixels | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, pixels] {
+            let made = make(&adapter, flags, &mut device);
+            if made.is_ok() && device.is_some() {
+                break;
+            }
+            if flags == pixels {
+                made?;
+            }
+        }
+        let device = device.ok_or_else(none)?;
+        ready(&device);
+        Ok((device, output.cast()?))
+    }
+}
+
+/// A device on `adapter`.
+///
+/// # Safety
+///
+/// Plain calls, with room for what comes back.
+unsafe fn make(
+    adapter: &IDXGIAdapter1,
+    flags: D3D11_CREATE_DEVICE_FLAG,
+    device: &mut Option<ID3D11Device>,
+) -> windows::core::Result<()> {
+    // SAFETY: as the caller promises.
+    unsafe {
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            flags,
+            None,
+            D3D11_SDK_VERSION,
+            Some(device),
+            None,
+            None,
+        )
+    }
+}
+
+/// Readies `device` for a stream: several threads use it, an encoder's
+/// among them, and its work goes before that of the game that fills the
+/// screen, which would otherwise make every picture wait.
+pub fn ready(device: &ID3D11Device) {
+    // SAFETY: plain settings of the device, each of which it may refuse.
+    unsafe {
+        if let Ok(shared) = device.cast::<ID3D11Multithread>() {
+            let _ = shared.SetMultithreadProtected(true);
+        }
+        if let Ok(card) = device.cast::<IDXGIDevice1>() {
+            let _ = card.SetMaximumFrameLatency(1);
+            if let Err(error) = card.SetGPUThreadPriority(7) {
+                log::debug!("the card gives Leto no priority: {}", error.message());
+            }
+        }
+    }
+}
+
+/// The screen being captured.
+pub struct Capture {
+    device: ID3D11Device,
+    commands: ID3D11DeviceContext,
+    output: IDXGIOutput1,
+    /// What Windows hands the pictures through. `None` while Windows keeps
+    /// the screen, with since when.
+    duplication: Option<IDXGIOutputDuplication>,
+    kept_since: Option<Instant>,
+    /// A picture is held, and Windows waits for it back.
+    holding: bool,
+    /// A copy of the screen for a card whose pictures a program cannot
+    /// read as they are, and how it is read.
+    own: Option<Own>,
+}
+
+struct Own {
+    texture: ID3D11Texture2D,
+    read: ID3D11ShaderResourceView,
+    like: (u32, u32, DXGI_FORMAT),
+}
+
+/// One picture of the screen, on the card: how a program reads it, and
+/// how many pixels it is across and down.
+pub struct Seen {
+    pub read: ID3D11ShaderResourceView,
+    pub size: (u32, u32),
+}
+
+impl Capture {
+    /// Starts capturing `output` with `device`, which is on the card that
+    /// shows it.
+    pub fn new(device: &ID3D11Device, output: &IDXGIOutput1) -> windows::core::Result<Self> {
+        // SAFETY: plain calls into the device and the screen.
+        unsafe {
+            let duplication = output.DuplicateOutput(device)?;
+            Ok(Self {
+                device: device.clone(),
+                commands: device.GetImmediateContext()?,
+                output: output.clone(),
+                duplication: Some(duplication),
+                kept_since: None,
+                holding: false,
+                own: None,
+            })
+        }
+    }
+
+    /// The next picture of the screen, waiting up to `patience` for the
+    /// screen to change. `None` when it stayed the same, or while Windows
+    /// keeps it. The picture is held until [`Self::release`] or the next
+    /// call.
+    pub fn next(&mut self, patience: Duration) -> windows::core::Result<Option<Seen>> {
+        let until = Instant::now() + patience;
+        loop {
+            self.release();
+            let left = until.saturating_duration_since(Instant::now());
+            let Some(duplication) = self.duplication.clone() else {
+                // Windows keeps the screen: it is asked for again, a few
+                // times a second.
+                thread::sleep(left.min(ASKED_AGAIN_EVERY));
+                self.ask_again()?;
+                if self.duplication.is_none() || Instant::now() >= until {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let mut about = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut picture: Option<IDXGIResource> = None;
+            let wait = u32::try_from(left.as_millis()).unwrap_or(u32::MAX);
+            // SAFETY: room for what Windows says about the picture and for
+            // the picture itself, which is given back by `release`.
+            match unsafe { duplication.AcquireNextFrame(wait, &mut about, &mut picture) } {
+                Ok(()) => {
+                    self.holding = true;
+                    // Only the pointer moved, which is not in the picture.
+                    if about.LastPresentTime == 0 {
+                        if Instant::now() >= until {
+                            self.release();
+                            return Ok(None);
+                        }
+                        continue;
+                    }
+                    let Some(picture) = picture else { continue };
+                    return self.read(&picture.cast()?).map(Some);
+                }
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(error)
+                    if error.code() == DXGI_ERROR_ACCESS_LOST
+                        || error.code() == DXGI_ERROR_INVALID_CALL =>
+                {
+                    // The screen changed its size, or Windows took it for
+                    // itself: capturing starts again.
+                    log::info!("the screen is captured anew: {}", error.message());
+                    self.duplication = None;
+                    self.kept_since = Some(Instant::now());
+                    self.own = None;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Gives the picture that is held back to Windows.
+    pub fn release(&mut self) {
+        if !self.holding {
+            return;
+        }
+        self.holding = false;
+        if let Some(duplication) = &self.duplication {
+            // SAFETY: a plain call, after a picture was taken.
+            let _ = unsafe { duplication.ReleaseFrame() };
+        }
+    }
+
+    /// Asks Windows for the screen again. An error once it has kept it for
+    /// too long.
+    fn ask_again(&mut self) -> windows::core::Result<()> {
+        // SAFETY: a plain call into the screen.
+        match unsafe { self.output.DuplicateOutput(&self.device) } {
+            Ok(duplication) => {
+                self.duplication = Some(duplication);
+                self.kept_since = None;
+                Ok(())
+            }
+            Err(error) => {
+                let since = *self.kept_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= KEPT_FOR { Err(error) } else { Ok(()) }
+            }
+        }
+    }
+
+    /// How a program of the card reads `picture`.
+    fn read(&mut self, picture: &ID3D11Texture2D) -> windows::core::Result<Seen> {
+        let none = windows::core::Error::empty;
+        let mut like = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: plain calls into the device, with a picture it made.
+        unsafe {
+            picture.GetDesc(&mut like);
+            let size = (like.Width, like.Height);
+            if like.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0 {
+                let mut read = None;
+                if self.device.CreateShaderResourceView(picture, None, Some(&mut read)).is_ok()
+                    && let Some(read) = read
+                {
+                    return Ok(Seen { read, size });
+                }
+            }
+            // Not as it is: the card copies it into one that is.
+            let same = (like.Width, like.Height, like.Format);
+            if self.own.as_ref().is_none_or(|own| own.like != same) {
+                let wanted = D3D11_TEXTURE2D_DESC {
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                    ..like
+                };
+                let mut texture = None;
+                self.device.CreateTexture2D(&wanted, None, Some(&mut texture))?;
+                let texture = texture.ok_or_else(none)?;
+                let mut read = None;
+                self.device.CreateShaderResourceView(&texture, None, Some(&mut read))?;
+                self.own = Some(Own { texture, read: read.ok_or_else(none)?, like: same });
+            }
+            let own = self.own.as_ref().ok_or_else(none)?;
+            self.commands.CopyResource(&own.texture, picture);
+            Ok(Seen { read: own.read.clone(), size })
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.release();
+    }
+}

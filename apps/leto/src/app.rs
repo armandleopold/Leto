@@ -408,8 +408,12 @@ impl eframe::App for LetoApp {
         // Leto goes on beside the clock.
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         {
-            let (share, cable) = (self.settings.share_this_pc, self.settings.cable.as_deref());
-            self.sharing.follow(share, cable, window_of(window), ui.ctx());
+            let (share, stream, cable) = (
+                self.settings.share_this_pc,
+                self.settings.stream_this_pc,
+                self.settings.cable.as_deref(),
+            );
+            self.sharing.follow(share, stream, cable, window_of(window), ui.ctx());
         }
         let put_away = self.put_away(window);
         let close = ui.input(|input| input.viewport().close_requested());
@@ -579,9 +583,12 @@ impl eframe::App for LetoApp {
                             _ if self.host_open => {
                                 let back_to = back_to(&self.state.screen).to_owned();
                                 let settings = &mut self.settings;
-                                let (share, cable) =
-                                    (&mut settings.share_this_pc, &mut settings.cable);
-                                if self.sharing.show(ui, share, cable, &back_to) {
+                                let (share, stream, cable) = (
+                                    &mut settings.share_this_pc,
+                                    &mut settings.stream_this_pc,
+                                    &mut settings.cable,
+                                );
+                                if self.sharing.show(ui, share, stream, cable, &back_to) {
                                     self.host_open = false;
                                 }
                             }

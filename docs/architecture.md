@@ -35,12 +35,12 @@ crates/
   leto-core/      Shared types: brand, platforms, what the interface shows. No platform code
   leto-protocol/  Wire-level facts of the GameStream protocol. No networking
   leto-client/    The client engine: find a PC, pair, list its apps, stream one. Built on moonlight-common-rust
-  leto-media/     Pictures and sound: video decoders (H.264 everywhere, H.265 and AV1 by Windows), Opus, the speakers, the microphone, the camera and its encoder. No networking
+  leto-media/     Pictures and sound: video decoders (H.264 everywhere, H.265 and AV1 by Windows), Opus, the speakers, the microphone, the camera and its encoder, and, for a PC that is shared, its screen captured and encoded on its graphics card and the sound it plays (Windows only). No networking
   leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, and a pane inside the window for pictures shown without it. Windows only for now, `unsafe` allowed
   leto-tunnel/    A WireGuard tunnel inside Leto, for its own connections to a PC (boringtun and smoltcp). No administrator rights
   leto-return/    The part of the return channel that is Leto's own: the packets of the camera and the API it is asked on. No networking
   leto-bridge/    Lets browsers use the client engine: serves the web client and relays streams to it
-  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
+  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
   leto-testhost/  A stand-in for a Sunshine or Apollo host, for tests and for trying a client: Leto's own host with a test card for a screen
 xtask/            Project automation, run with `cargo xtask`
 assets/brand/     Logo, icons and colours
@@ -947,6 +947,70 @@ router that forwards one of those ports to the PC's network as a broadcast,
 or a device at home that is awake and passes it on: a tunnel that ends on
 the sleeping PC itself is asleep with it.
 
+## A PC shared by Leto itself
+
+Being tried, beside Apollo: "Stream this PC with Leto itself" on the "This
+PC" screen, off by default. Leto is then a host of its own
+(`leto_host::desktop::Shared`), which a Leto, a Moonlight or an Artemis
+pairs with as with a Sunshine. It is made of three parts.
+
+- What speaks to a device is `leto_host::server`, the same code the
+  stand-in host of the tests is made of: pairing, the apps, the RTSP
+  handshake, the control connection and the packets of pictures and sound,
+  encrypted for a device that asks. It is given a `Screen` and a `Sound`
+  and knows nothing of where they come from.
+- The screen is `leto_media::ScreenStream`, on Windows. Windows hands over
+  each picture of the main screen as the graphics card shows it (DXGI
+  desktop duplication, `screen/windows/capture.rs`), the card draws it as
+  brightness and colours (NV12) at the size the device asked for, fitted in
+  the middle when the shapes differ (`convert.rs`), in the colours the
+  device asked for (`encoderCscMode`), and an encoder of Media Foundation
+  takes it from there (`encode.rs`): the one the maker of the card ships
+  with its driver, which reaches NVIDIA's, AMD's and Intel's alike, with
+  the picture never leaving the card, and otherwise Microsoft's own H.264
+  encoder on the processor. H.264 and H.265 are offered where an encoder
+  starts; AV1 only with `LETO_HOST_AV1` set, until it was seen from a real
+  card. A picture is sent when the screen changes, no more often than the
+  device asked, and a still screen ten times a second. A whole picture is
+  made when a device asks for one, and otherwise never.
+- The sound is `leto_media::Played`: what the default sound output plays,
+  as Windows hands it over (WASAPI loopback, through cpal), mixed to two
+  channels, brought to 48 kHz and encoded with Opus in packets of five
+  milliseconds. An output that plays nothing hands nothing over, and
+  silence is sent then.
+
+It answers on port 48089, a hundred above the port of Apollo and Sunshine,
+with its other ports counted from it as theirs are, so both run on one PC.
+It calls itself by the computer's name followed by "(Leto)", announces
+itself on the network as they do, and keeps its certificate, its key and
+the devices paired with it in a `host` folder next to the settings: it is
+the same PC after a restart. A device pairs with a PIN typed on the card of
+"This PC". No administrator rights are needed.
+
+What it does not do yet:
+
+- Take the keyboard, the mouse or the gamepads of a device: a device
+  watches and listens.
+- Show the pointer of the PC. Windows draws it apart from the screen it
+  hands over. A Leto shows its own pointer by default; a Moonlight shows
+  none unless it draws its own.
+- Capture the screens Windows keeps to itself, where it asks for a password
+  or for an administrator: the last picture stays, and the screen is asked
+  for again every second.
+- Make a screen for a device, start apps, take a microphone or a camera
+  (the companion still does, beside Apollo), HDR, 4:4:4, surround sound, or
+  more than the main screen.
+- Tell paired devices apart by a name, or let its owner unpair one from the
+  PC: a device unpairs itself.
+
+Of all this, the pipeline runs what needs no screen: on Windows' card made
+of software, a screen is drawn as brightness and colours and compared with
+the numbers, encoded by Windows and decoded again; the host is paired with
+and restarted with the test card for a screen. Capturing a real screen,
+the encoders of real cards and the sound were never run. With
+`LETO_HOST_SCREEN=card` in its environment the app streams the test card
+and its melody instead, on any system.
+
 ## Trust between a client and a PC
 
 Pairing gives each side the other's certificate. From then on the client only
@@ -1005,10 +1069,12 @@ with a comment that says why it does not apply and when to remove it.
 operating system directly (capture, codecs, virtual devices) opts back in with
 `#![allow(unsafe_code)]` at its top, and keeps that code in as few modules as
 possible. `leto-system` is one: its `unsafe` is in the modules for Windows,
-each call with the reason it is sound. `leto-media` opts in for four modules
+each call with the reason it is sound. `leto-media` opts in for five modules
 only: its Windows video decoder (`video/windows.rs`), which calls Media
 Foundation and Direct3D 11, the drawing of pictures by the graphics card
 (`card.rs`), which calls OpenGL, the pictures that stay on the card
 (`kept.rs`), which calls Direct3D 11 and the driver's sharing with OpenGL,
-and the pictures the card shows itself (`straight.rs`), which calls
-Direct3D 11 and DXGI.
+the pictures the card shows itself (`straight.rs`), which calls
+Direct3D 11 and DXGI, and the screen of a shared PC (`screen/windows.rs` and
+the three files under it), which calls DXGI's desktop duplication,
+Direct3D 11 and Media Foundation's encoders.

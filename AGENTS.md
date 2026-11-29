@@ -92,6 +92,18 @@ name `leto`, password `leto`); `streaming <uuid>`, `await <pin>` and
 `sign out` typed there make them say a device streams, wait for a PIN, and
 forget who signed in. `crates/leto-host/tests/pages.rs` tries all of it.
 
+"Stream this PC with Leto itself", on the same screen, makes the app a host
+of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
+a Windows PC, with no Apollo. Anywhere else, `LETO_HOST_SCREEN=card` in the
+app's environment has it stream the test card and its melody, which is
+enough to try the card of "This PC" and its PIN: `leto-cli add
+127.0.0.1:48089`, `leto-cli pair 127.0.0.1:48089 --pin 1234`, type the PIN
+in the app, then `leto-cli play 127.0.0.1:48089 Desktop`. Give `leto-cli`
+its own `--settings` folder: the app holds the usual one. What it keeps is
+in the `host` folder next to the settings. The tests of capturing and
+encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only,
+on its card made of software.
+
 The app that shares a PC takes a microphone when the PC has a virtual cable
 to play it on, which only Windows has. Anywhere else, `LETO_CABLE=<name of
 a sound output>` in the app's environment names one: with PulseAudio, a

@@ -1,6 +1,6 @@
 [package]
 name = "leto-media"
-description = "Video and audio for Leto: decoders for what a host sends, the speakers, the microphone and the camera."
+description = "Video and audio for Leto: decoders for what a host sends, the speakers, the microphone and the camera, and the screen of a shared PC, encoded."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -33,6 +33,8 @@ thiserror = "2"
 # Cameras, through what each system has for them. Nothing is decoded by this
 # crate: Leto reads the pictures itself.
 [target.'cfg(windows)'.dependencies]
+# A clock that counts finely while the screen is captured.
+leto-system = { workspace = true }
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 # Pictures decoded by Windows itself, on the graphics card when it can: Media
 # Foundation's decoders, given a Direct3D 11 device.
@@ -50,6 +52,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_OpenGL",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    # The settings of an encoder are given as the values scripts pass around.
+    "Win32_System_Ole",
+    "Win32_System_Variant",
     # How large the pane is that pictures are drawn straight on.
     "Win32_UI_WindowsAndMessaging",
 ] }

@@ -570,7 +570,7 @@ thread_local! {
 }
 
 /// Readies COM and Media Foundation on this thread.
-fn start() -> windows::core::Result<()> {
+pub(crate) fn start() -> windows::core::Result<()> {
     if STARTED.get() {
         return Ok(());
     }
@@ -695,7 +695,7 @@ const fn profile(codec: Codec) -> GUID {
 }
 
 /// Two numbers in one, as Media Foundation keeps sizes and rates.
-fn pair(high: u32, low: u32) -> u64 {
+pub(crate) fn pair(high: u32, low: u32) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 

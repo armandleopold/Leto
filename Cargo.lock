@@ -2463,12 +2463,14 @@ dependencies = [
 name = "leto-host"
 version = "0.0.12"
 dependencies = [
+ "gethostname",
  "leto-client",
  "leto-core",
  "leto-media",
  "leto-return",
  "leto-testhost",
  "log",
+ "mdns-sd",
  "moonlight-common",
  "openh264",
  "opus-decoder",

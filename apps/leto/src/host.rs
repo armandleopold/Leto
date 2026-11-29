@@ -30,6 +30,7 @@ use crate::{
     },
 };
 
+mod own;
 mod registered;
 
 /// How often the screen looks at what changed while nobody touches it.
@@ -59,6 +60,8 @@ pub struct Sharing {
     state: State,
     devices: Vec<Device>,
     devices_read: Instant,
+    /// Leto streaming this PC itself, with no Apollo.
+    own_host: own::Own,
     /// Apollo's devices and what each may do, as the screen shows them.
     registered: registered::Registered,
     /// What the camera that is being sent sees, and how many pictures had
@@ -66,6 +69,8 @@ pub struct Sharing {
     camera: Option<(TextureHandle, u64)>,
     /// The person asked for this PC to be shared, running or not.
     wanted: bool,
+    /// The person asked for Leto to stream this PC itself.
+    streamed: bool,
     /// The sound output the person chose for a device's microphone.
     cable: Option<String>,
     /// Whether an address of the list of PCs is one of this very PC, for
@@ -82,9 +87,11 @@ impl Default for Sharing {
             state: State::Off,
             devices: Vec::new(),
             devices_read: Instant::now(),
+            own_host: own::Own::default(),
             registered: registered::Registered::default(),
             camera: None,
             wanted: false,
+            streamed: false,
             cable: None,
             own: HashMap::new(),
             #[cfg(windows)]
@@ -95,18 +102,21 @@ impl Default for Sharing {
 
 impl Sharing {
     /// Shares this PC or stops, as the setting says: called every frame,
-    /// and does something when the setting changed. `cable` is the setting
-    /// of the sound output a device's microphone plays on. `window` is the
-    /// handle of Leto's window, for the icon beside the clock to bring it
-    /// back.
+    /// and does something when the setting changed. `stream` is the setting
+    /// that has Leto stream this PC itself, and `cable` the one of the sound
+    /// output a device's microphone plays on. `window` is the handle of
+    /// Leto's window, for the icon beside the clock to bring it back.
     pub fn follow(
         &mut self,
         wanted: bool,
+        stream: bool,
         cable: Option<&str>,
         window: Option<isize>,
         ctx: &egui::Context,
     ) {
         self.wanted = wanted;
+        self.streamed = stream;
+        self.own_host.follow(stream);
         if self.cable.as_deref() != cable {
             self.cable = cable.map(str::to_owned);
         }
@@ -137,7 +147,7 @@ impl Sharing {
     /// window back.
     pub fn stays(&self) -> bool {
         #[cfg(windows)]
-        return self.wanted && self.tray.is_some();
+        return (self.wanted || self.streamed) && self.tray.is_some();
         #[cfg(not(windows))]
         false
     }
@@ -263,12 +273,13 @@ impl Sharing {
         }
     }
 
-    /// The screen. `share` and `cable` are the settings. Returns whether the
-    /// person asked to go back to `back_to`.
+    /// The screen. `share`, `stream` and `cable` are the settings. Returns
+    /// whether the person asked to go back to `back_to`.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         share: &mut bool,
+        stream: &mut bool,
         cable: &mut Option<String>,
         back_to: &str,
     ) -> bool {
@@ -391,6 +402,7 @@ impl Sharing {
         if again {
             self.start();
         }
+        self.own_host.show(ui, stream);
         back
     }
 }

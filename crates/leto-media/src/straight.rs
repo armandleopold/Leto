@@ -415,7 +415,7 @@ fn inside(window: HWND) -> Option<(u32, u32)> {
 /// # Safety
 ///
 /// `kind` names a kind of program the compiler knows.
-unsafe fn compile(source: &str, kind: PCSTR) -> windows::core::Result<ID3DBlob> {
+pub(crate) unsafe fn compile(source: &str, kind: PCSTR) -> windows::core::Result<ID3DBlob> {
     let mut made = None;
     let mut said: Option<ID3DBlob> = None;
     // SAFETY: the source with its length, a function called `main` in it,
@@ -454,7 +454,7 @@ unsafe fn compile(source: &str, kind: PCSTR) -> windows::core::Result<ID3DBlob> 
 /// # Safety
 ///
 /// The bytes are read while `blob` lives.
-unsafe fn bytes(blob: &ID3DBlob) -> &[u8] {
+pub(crate) unsafe fn bytes(blob: &ID3DBlob) -> &[u8] {
     // SAFETY: a blob says where its bytes are and how many.
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
 }
