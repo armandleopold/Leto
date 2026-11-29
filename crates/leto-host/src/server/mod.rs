@@ -16,7 +16,7 @@
 //! It also does what no Sunshine or Apollo does: it takes the camera of a
 //! client. See [`crate::camera`].
 //!
-//! What it does not do yet: take input, start apps, make a screen for a
+//! What it does not do yet: take gamepads, start apps, make a screen for a
 //! client. See `docs/roadmap.md`.
 
 mod media;
@@ -61,7 +61,7 @@ use rustls::{
 };
 
 pub use crate::camera::{CameraReport, Seen};
-pub use source::{Card, Screen, Sound, Tune};
+pub use source::{Card, Controls, Screen, Sound, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
 use store::Store;
@@ -171,6 +171,10 @@ pub struct Options {
     pub screen: Arc<dyn Screen>,
     /// Where its sound comes from.
     pub sound: Arc<dyn Sound>,
+    /// What the keyboard and the mouse of a client are handed to. Without
+    /// it the host takes none in hand, and keeps what a client did for
+    /// [`Host::inputs`], as the tests of the clients expect.
+    pub controls: Option<Arc<dyn Controls>>,
     /// The folder the host keeps its certificate, its key and its paired
     /// devices in, to be the same host the next time. Without one it is a
     /// new host every time, that no device knows. A host that was kept
@@ -219,6 +223,7 @@ impl Default for Options {
             waits_for_goodbye: false,
             screen: Arc::new(Card),
             sound: Arc::new(Tune),
+            controls: None,
             store: None,
             card: HOST_CARD.to_owned(),
             forgets_for_anyone: true,
@@ -1025,6 +1030,7 @@ fn launch(
         encrypt_video: shared.options.encrypt_video,
         screen: Arc::clone(&shared.options.screen),
         sound: Arc::clone(&shared.options.sound),
+        controls: shared.options.controls.clone(),
         microphone: shared.options.microphone,
         camera: shared.cameras.clone(),
         encodes: shared.options.encodes,

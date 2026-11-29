@@ -2,8 +2,8 @@
 //! card of "This PC" that turns it on, says how it goes, and takes the PIN
 //! of a device that asks to pair. See `leto_host::desktop`.
 //!
-//! It is a trial beside Apollo, on ports of its own. A device watches and
-//! listens; the keyboard, the mouse and the gamepads come next.
+//! It is a trial beside Apollo, on ports of its own. A device watches,
+//! listens and uses the keyboard and the mouse; gamepads come next.
 
 use std::{
     io,
@@ -128,8 +128,8 @@ impl Own {
                         egui::Label::new(widgets::dim(
                             "A trial: Leto streams the screen and the sound of this PC \
                              itself, with no Apollo and no Sunshine. It uses ports of its \
-                             own, so both run side by side. For now a device watches and \
-                             listens: its keyboard, mouse and gamepads come next.",
+                             own, so both run side by side. A device sees the screen, hears \
+                             the PC and uses its keyboard and mouse. Gamepads come next.",
                         ))
                         .wrap(),
                     );
@@ -178,6 +178,7 @@ fn share(folder: &Path, sharing: &Sharing) -> io::Result<Shared> {
             Codecs::of(Codec::H264),
             Arc::new(Card),
             Arc::new(Tune),
+            None,
         );
     }
     Shared::start(folder, sharing)

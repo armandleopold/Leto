@@ -14,12 +14,33 @@ use std::{
     time::{Duration, Instant},
 };
 
-use leto_client::Client;
-use leto_core::engine::{Codec, Codecs};
+use leto_client::{Client, Counter, StreamSettings};
+use leto_core::{
+    engine::{Codec, Codecs},
+    input::{Input, Key, Modifiers, MouseButton},
+};
 use leto_host::{
     desktop::{DESKTOP, Shared, Sharing},
-    server::{Card, Tune},
+    server::{Card, Controls, Tune},
 };
+
+/// What a device did, as the keyboard and the mouse of the PC would have
+/// been told, and how often it was all let go.
+#[derive(Debug, Default)]
+struct Told {
+    taken: Mutex<Vec<Input>>,
+    let_go: Mutex<u32>,
+}
+
+impl Controls for Told {
+    fn take(&self, input: Input) {
+        self.taken.lock().unwrap().push(input);
+    }
+
+    fn let_go(&self) {
+        *self.let_go.lock().unwrap() += 1;
+    }
+}
 
 /// A fresh folder, gone with the test.
 struct Folder(PathBuf);
@@ -57,6 +78,10 @@ fn free_port() -> u16 {
 }
 
 fn share(folder: &Folder, port: u16) -> Shared {
+    share_with(folder, port, &Arc::new(Told::default()))
+}
+
+fn share_with(folder: &Folder, port: u16, controls: &Arc<Told>) -> Shared {
     let sharing = Sharing {
         name: "Bureau".to_owned(),
         port,
@@ -72,6 +97,7 @@ fn share(folder: &Folder, port: u16) -> Shared {
             Codecs::of(Codec::H264),
             Arc::new(Card),
             Arc::new(Tune),
+            Some(Arc::clone(controls) as Arc<dyn Controls>),
         ) {
             Ok(shared) => return shared,
             Err(error) if start.elapsed() < Duration::from_secs(20) => {
@@ -131,4 +157,56 @@ fn two_pcs_shared_by_leto_are_told_apart() {
     // The first holds its ports: the next free ones are others.
     let other = share(&second, free_port());
     assert_ne!(one.host().id(), other.host().id());
+}
+
+#[test]
+fn what_a_device_does_is_handed_to_the_pc_and_let_go_when_its_stream_ends() {
+    let (kept, settings) = (Folder::new("hands"), Folder::new("handy"));
+    let client = Client::open(&settings.0).unwrap();
+    let told = Arc::new(Told::default());
+    let shared = share_with(&kept, free_port(), &told);
+
+    let added = client.add(&shared.host().address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    shared.host().type_pin(pin);
+    let paired = client.pair(&added.id, pin).unwrap();
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), |_| {}).unwrap();
+
+    let done = [
+        Input::Key { key: Key::letter('W').unwrap(), down: true, modifiers: Modifiers::default() },
+        Input::MousePosition { x: 160, y: 90, width: 320, height: 180 },
+        Input::MouseButton { button: MouseButton::Left, down: true },
+    ];
+    for input in done {
+        session.send(input).unwrap();
+    }
+    let asked = Instant::now();
+    while told.taken.lock().unwrap().len() < done.len() {
+        assert!(asked.elapsed() < Duration::from_secs(10), "the PC was told {told:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*told.taken.lock().unwrap(), done);
+    // Handed over, and not kept in a list that grows with the stream.
+    assert!(shared.host().inputs().is_empty());
+    assert_eq!(*told.let_go.lock().unwrap(), 0);
+
+    // The device leaves with the key and the button still down.
+    drop(session);
+    let left = Instant::now();
+    while *told.let_go.lock().unwrap() == 0 {
+        assert!(left.elapsed() < Duration::from_secs(20), "nothing was let go");
+        thread::sleep(Duration::from_millis(20));
+    }
 }

@@ -57,7 +57,7 @@ use opus_decoder::OpusDecoder;
 
 use super::{
     media::Hands,
-    source::{Asked, SOUND_PACKET, SOUND_PACKET_BYTES, Screen, Sound, Watching},
+    source::{Asked, Controls, SOUND_PACKET, SOUND_PACKET_BYTES, Screen, Sound, Watching},
 };
 use crate::camera::Cameras;
 
@@ -101,6 +101,9 @@ pub(crate) struct Launch {
     /// Where the pictures and the sound of the stream come from.
     pub screen: Arc<dyn Screen>,
     pub sound: Arc<dyn Sound>,
+    /// What the keyboard and the mouse of the client are handed to. Without
+    /// it they are only kept, for a test to read.
+    pub controls: Option<Arc<dyn Controls>>,
     /// Take the microphone of a client that offers it.
     pub microphone: bool,
     /// Where the camera of a client arrives, when the host takes one: the
@@ -681,6 +684,8 @@ fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
 /// The control connection: where the client asks for keyframes and sends
 /// input, and where the host says the stream is over.
 fn serve_control(inner: &Inner, negotiated: Negotiated) {
+    // However this ends, a key the client held does not stay down.
+    let _let_go = LetGo(inner.launch.controls.as_deref());
     let clock = Instant::now();
     let now = || ProtocolInstant::from_std(clock);
     let encrypted = negotiated.encryption & ENCRYPT_CONTROL != 0;
@@ -740,7 +745,12 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                         inner.keyframes_requested.fetch_add(1, Ordering::SeqCst);
                     } else if let Some(input) = understood(&packet) {
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
-                        lock(&inner.inputs).push(input);
+                        match &inner.launch.controls {
+                            Some(controls) => controls.take(input),
+                            // A list that grows for as long as the stream
+                            // lasts: for the streams of a test only.
+                            None => lock(&inner.inputs).push(input),
+                        }
                     }
                 }
                 ControlHostEvent::Disconnected { id } => {
@@ -770,6 +780,17 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
 
         if leaving.is_some_and(|since| since.elapsed() > Duration::from_millis(150)) {
             break;
+        }
+    }
+}
+
+/// Lets go of what a client held, when its stream ends.
+struct LetGo<'a>(Option<&'a dyn Controls>);
+
+impl Drop for LetGo<'_> {
+    fn drop(&mut self) {
+        if let Some(controls) = self.0 {
+            controls.let_go();
         }
     }
 }

@@ -8,27 +8,32 @@
 //! Apollo while it is being tried, keeps who it is and its paired devices
 //! in a folder, and announces itself on the network as hosts do.
 //!
-//! Only Windows captures its screen and its sound for now. What a shared
-//! PC does not do yet is in `docs/roadmap.md`: take the keyboard, the mouse
-//! and the gamepads of a device, start apps, and make a screen for a device.
+//! The keyboard and the mouse of a device become the PC's own
+//! ([`Keyboard`]).
+//!
+//! Only Windows captures its screen and its sound, and lets its keyboard
+//! and mouse be moved, for now. What a shared PC does not do yet is in
+//! `docs/roadmap.md`: take the gamepads of a device, start apps, and make
+//! a screen for a device.
 
 use std::{
     io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
-use leto_core::engine::Codecs;
+use leto_core::{engine::Codecs, input::Input};
 use leto_media::{Colours, Played, ScreenStream, Wanted};
+use leto_system::hands::Hands;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::server::{
     App, Host, Options,
     source::{
-        Asked, Packets, Picture, Pictures, SOUND_BITRATE, SOUND_PACKET, SOUND_PACKET_BYTES, Screen,
-        Sound, Watching,
+        Asked, Controls, Packets, Picture, Pictures, SOUND_BITRATE, SOUND_PACKET,
+        SOUND_PACKET_BYTES, Screen, Sound, Watching,
     },
 };
 
@@ -154,6 +159,21 @@ impl Packets for Listened {
     }
 }
 
+/// The keyboard and the mouse of this PC, in the hands of the device that
+/// watches it.
+#[derive(Debug, Default)]
+pub struct Keyboard(Mutex<Hands>);
+
+impl Controls for Keyboard {
+    fn take(&self, input: Input) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take(input);
+    }
+
+    fn let_go(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).release();
+    }
+}
+
 /// The codecs this PC encodes its screen in. Empty where Leto shares no
 /// screen itself. Asked once, which can take a second.
 pub fn encodes() -> Codecs {
@@ -202,6 +222,7 @@ pub fn options(
     encodes: Codecs,
     screen: Arc<dyn Screen>,
     sound: Arc<dyn Sound>,
+    controls: Option<Arc<dyn Controls>>,
 ) -> io::Result<Options> {
     Ok(Options {
         name: sharing.name.clone(),
@@ -225,6 +246,7 @@ pub fn options(
         waits_for_goodbye: false,
         screen,
         sound,
+        controls,
         store: Some(folder.to_owned()),
         // No device wakes this PC through Leto's own host yet.
         card: "00:00:00:00:00:00".to_owned(),
@@ -271,7 +293,15 @@ impl Shared {
                 },
             ));
         }
-        Self::start_with(folder, sharing, encodes, Arc::new(Desktop), Arc::new(Speakers))
+        let keyboard: Arc<dyn Controls> = Arc::new(Keyboard::default());
+        Self::start_with(
+            folder,
+            sharing,
+            encodes,
+            Arc::new(Desktop),
+            Arc::new(Speakers),
+            Some(keyboard),
+        )
     }
 
     /// The same with pictures and sound from elsewhere: what the tests
@@ -282,8 +312,9 @@ impl Shared {
         encodes: Codecs,
         screen: Arc<dyn Screen>,
         sound: Arc<dyn Sound>,
+        controls: Option<Arc<dyn Controls>>,
     ) -> io::Result<Self> {
-        let host = Host::start(options(folder, sharing, encodes, screen, sound)?)?;
+        let host = Host::start(options(folder, sharing, encodes, screen, sound, controls)?)?;
         let announced = sharing.announce.then(|| announce(&sharing.name, host.port())).flatten();
         log::info!(
             "this PC is shared by Leto itself as \"{}\" on port {}, encoding {encodes:?}",

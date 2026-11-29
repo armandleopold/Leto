@@ -1,14 +1,15 @@
 //! Where the pictures and the sound of a stream come from.
 //!
 //! The host asks a [`Screen`] for the pictures of each stream and a
-//! [`Sound`] for what goes with them, already encoded. On a PC that is
+//! [`Sound`] for what goes with them, already encoded, and hands a
+//! [`Controls`] what the client does with its keyboard and mouse. On a PC that is
 //! shared they are its screen and what it plays. The test card and its
 //! melody ([`Card`], [`Tune`]) are what a host without either streams, and
 //! what the tests of the clients watch.
 
 use std::{fmt, time::Duration};
 
-use leto_core::engine::Codec;
+use leto_core::{engine::Codec, input::Input};
 
 use super::media::{Hands, Melody, TestCard};
 use crate::camera::Seen;
@@ -98,6 +99,15 @@ pub trait Packets: Send {
 pub trait Sound: fmt::Debug + Send + Sync {
     /// Starts the sound of one stream. `None` when there is none to send.
     fn open(&self) -> Option<Box<dyn Packets>>;
+}
+
+/// What the keyboard, the mouse and the gamepads of a device are handed
+/// to: on a PC that is shared, its own keyboard and mouse.
+pub trait Controls: fmt::Debug + Send + Sync {
+    /// The device that watches did this.
+    fn take(&self, input: Input);
+    /// Its stream ended: nothing it pressed may stay held.
+    fn let_go(&self);
 }
 
 /// The test card: a sun that passes behind a moon, colour bars, and what

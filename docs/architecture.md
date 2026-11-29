@@ -36,7 +36,7 @@ crates/
   leto-protocol/  Wire-level facts of the GameStream protocol. No networking
   leto-client/    The client engine: find a PC, pair, list its apps, stream one. Built on moonlight-common-rust
   leto-media/     Pictures and sound: video decoders (H.264 everywhere, H.265 and AV1 by Windows), Opus, the speakers, the microphone, the camera and its encoder, and, for a PC that is shared, its screen captured and encoded on its graphics card and the sound it plays (Windows only). No networking
-  leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, and a pane inside the window for pictures shown without it. Windows only for now, `unsafe` allowed
+  leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, a pane inside the window for pictures shown without it, and the keyboard and the mouse of a shared PC moved for a device. Windows only for now, `unsafe` allowed
   leto-tunnel/    A WireGuard tunnel inside Leto, for its own connections to a PC (boringtun and smoltcp). No administrator rights
   leto-return/    The part of the return channel that is Leto's own: the packets of the camera and the API it is asked on. No networking
   leto-bridge/    Lets browsers use the client engine: serves the web client and relays streams to it
@@ -952,7 +952,7 @@ the sleeping PC itself is asleep with it.
 Being tried, beside Apollo: "Stream this PC with Leto itself" on the "This
 PC" screen, off by default. Leto is then a host of its own
 (`leto_host::desktop::Shared`), which a Leto, a Moonlight or an Artemis
-pairs with as with a Sunshine. It is made of three parts.
+pairs with as with a Sunshine. It is made of four parts.
 
 - What speaks to a device is `leto_host::server`, the same code the
   stand-in host of the tests is made of: pairing, the apps, the RTSP
@@ -979,6 +979,16 @@ pairs with as with a Sunshine. It is made of three parts.
   milliseconds. An output that plays nothing hands nothing over, and
   silence is sent then.
 
+- The keyboard and the mouse of a device become the PC's own
+  (`leto_system::hands`, through `SendInput`). A key arrives as its place
+  on a US keyboard and is handed on as that place, its scan code, so the PC
+  applies its own layout and games that read the keyboard below Windows'
+  letters see it, as with Sunshine. A position of the pointer is brought
+  from the picture to the main screen, past the black around a screen of
+  another shape. What a device held is let go when its stream ends. An
+  ordinary program does not reach the windows of programs started as
+  administrator: Leto started as administrator does.
+
 It answers on port 48089, a hundred above the port of Apollo and Sunshine,
 with its other ports counted from it as theirs are, so both run on one PC.
 It calls itself by the computer's name followed by "(Leto)", announces
@@ -989,8 +999,7 @@ the same PC after a restart. A device pairs with a PIN typed on the card of
 
 What it does not do yet:
 
-- Take the keyboard, the mouse or the gamepads of a device: a device
-  watches and listens.
+- Take the gamepads of a device, its touches or its pen.
 - Show the pointer of the PC. Windows draws it apart from the screen it
   hands over. A Leto shows its own pointer by default; a Moonlight shows
   none unless it draws its own.
@@ -1006,8 +1015,10 @@ What it does not do yet:
 Of all this, the pipeline runs what needs no screen: on Windows' card made
 of software, a screen is drawn as brightness and colours and compared with
 the numbers, encoded by Windows and decoded again; the host is paired with
-and restarted with the test card for a screen. Capturing a real screen,
-the encoders of real cards and the sound were never run. With
+and restarted with the test card for a screen, and what a device does
+with its keyboard and mouse is seen handed over and let go. Capturing a
+real screen, the encoders of real cards, the sound, and moving the keyboard
+and the mouse of a real PC were never run. With
 `LETO_HOST_SCREEN=card` in its environment the app streams the test card
 and its melody instead, on any system.
 
