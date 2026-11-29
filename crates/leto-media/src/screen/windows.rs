@@ -494,13 +494,15 @@ mod tests {
     #[test]
     fn the_screen_of_this_pc_is_encoded_where_windows_hands_one_over() {
         // A PC without a screen, or a session Windows shows nothing of,
-        // has nothing to capture: said, and not a failure.
+        // has nothing to capture: said, and not a failure. The runners of
+        // the pipeline do hand their screen over, and are held to it.
         let mut shown = match Shown::open(wanted(640, 360)) {
             Ok(shown) => shown,
-            Err(error) => {
-                // For one run of the pipeline: what its runners say.
-                panic!("no screen is captured here: {error}");
+            Err(error) if std::env::var_os("CI").is_none() => {
+                println!("no screen is captured here: {error}");
+                return;
             }
+            Err(error) => panic!("no screen is captured on the pipeline: {error}"),
         };
         println!("the screen is encoded by {}", shown.encoder());
         let mut decoder = VideoDecoder::new().expect("a decoder");
