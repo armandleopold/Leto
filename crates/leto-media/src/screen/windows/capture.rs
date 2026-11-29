@@ -19,7 +19,11 @@ use windows::{
     Win32::{
         Foundation::HMODULE,
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+            Direct3D::{
+                D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_9_1,
+                D3D_FEATURE_LEVEL_9_2, D3D_FEATURE_LEVEL_9_3, D3D_FEATURE_LEVEL_10_0,
+                D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+            },
             Direct3D11::{
                 D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
@@ -43,6 +47,19 @@ const ASKED_AGAIN_EVERY: Duration = Duration::from_millis(100);
 /// How long Windows may keep the screen before capturing starts over from
 /// nothing: the screen may be another one by then.
 const KEPT_FOR: Duration = Duration::from_secs(3);
+
+/// What a card is asked to be able to do, the most first: the list Apollo
+/// asks with, on the cards its encoders are known to work with. Left to
+/// itself, Windows starts at the second.
+pub const LEVELS: [D3D_FEATURE_LEVEL; 7] = [
+    D3D_FEATURE_LEVEL_11_1,
+    D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_9_3,
+    D3D_FEATURE_LEVEL_9_2,
+    D3D_FEATURE_LEVEL_9_1,
+];
 
 /// The main screen of this PC, and the graphics card that shows it, ready
 /// to work for Leto.
@@ -114,7 +131,7 @@ unsafe fn make(
             D3D_DRIVER_TYPE_UNKNOWN,
             HMODULE::default(),
             flags,
-            None,
+            Some(&LEVELS),
             D3D11_SDK_VERSION,
             Some(device),
             None,

@@ -4,21 +4,39 @@
 //! in `nvenc.rs` was ever answered by a driver. This stands in for one: it
 //! answers each call as the header says a driver does, holds what it is
 //! given to what the header asks and to the order Apollo keeps, and
-//! remembers what it was told. With it every call, every call that fails
-//! and everything that is given back run before a card is there.
+//! remembers what it was told. Where Apollo does what the header does not
+//! ask for, it is Apollo that is followed: a picture the card did not
+//! encode in time is unmapped, and an encoder is ended without being told
+//! that no picture follows.
+//!
+//! With it the encoder runs from the list of what the driver can be asked
+//! to the end of a session, before a card is there: every call is made,
+//! each one is refused in its turn, and what is given back is counted. Put
+//! in the driver's place ([`in_place`]), it is also what the trial before
+//! a stream and a stream itself find, so those run as they do on a PC.
+//!
+//! What it leaves to a card: finding the driver's program in Windows'
+//! folder and its two functions in it, and telling a card of NVIDIA's from
+//! another.
 //!
 //! It was written from the same header as the encoder, and by the same
 //! reading of it: what was misread there is misread here, and only a card
 //! tells that.
 
-use std::{cell::RefCell, collections::VecDeque, ffi::c_void, mem, ptr, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ffi::c_void,
+    mem, ptr,
+    rc::Rc,
+};
 
 use windows::{
     Win32::{Foundation::HANDLE, System::Threading::SetEvent},
     core::GUID,
 };
 
-use super::api;
+use super::{Learnt, api};
 
 /// What the stand-in hands out in place of pointers: numbers that nothing
 /// is at, a range of them for each kind of thing.
@@ -199,9 +217,62 @@ thread_local! {
 /// What a driver that does as `plan` says can be asked. The stand-in of
 /// this thread starts again: what it was told before is forgotten.
 pub fn calls(plan: Plan) -> Box<api::NV_ENCODE_API_FUNCTION_LIST> {
+    begin(plan);
+    list()
+}
+
+/// The stand-in of this thread starts again, and does as `plan` says.
+fn begin(plan: Plan) {
     DRIVER.with(|driver| {
         *driver.borrow_mut() = Driver { plan, told: Told::default(), sessions: Vec::new() };
     });
+}
+
+/// The stand-in of this thread does as `plan` says from now on. What it
+/// was told so far is kept.
+pub fn now(plan: Plan) {
+    DRIVER.with(|driver| driver.borrow_mut().plan = plan);
+}
+
+thread_local! {
+    /// What this thread has learnt of the stand-in that is in the driver's
+    /// place, when one is.
+    static IN_PLACE: Cell<Option<&'static Learnt>> = const { Cell::new(None) };
+}
+
+/// The stand-in is in the driver's place for as long as this lives.
+pub struct InPlace(());
+
+impl Drop for InPlace {
+    fn drop(&mut self) {
+        IN_PLACE.set(None);
+    }
+}
+
+/// Puts a stand-in that does as `plan` says in the driver's place, for the
+/// encoders this thread makes until what is returned is dropped: they find
+/// it where they look for the driver, take the card they are given for one
+/// of NVIDIA's, and know nothing yet of what it can do, whatever was learnt
+/// of the card of this PC or of another stand-in.
+pub fn in_place(plan: Plan) -> InPlace {
+    begin(plan);
+    // Kept for good: a few bytes for each test that asks.
+    let notes = format!("-of-the-tests-{}-{:?}", std::process::id(), std::thread::current().id())
+        .chars()
+        .filter(|letter| letter.is_ascii_alphanumeric() || *letter == '-')
+        .collect();
+    IN_PLACE.set(Some(Box::leak(Box::new(Learnt::new(notes)))));
+    InPlace(())
+}
+
+/// What was learnt of the stand-in that is in the driver's place on this
+/// thread, when one is.
+pub fn learnt() -> Option<&'static Learnt> {
+    IN_PLACE.get()
+}
+
+/// What the stand-in can be asked.
+fn list() -> Box<api::NV_ENCODE_API_FUNCTION_LIST> {
     // SAFETY: a list of calls, each of which may be missing: all zero is
     // the list of none.
     let mut calls: Box<api::NV_ENCODE_API_FUNCTION_LIST> = Box::new(unsafe { mem::zeroed() });
@@ -279,8 +350,8 @@ const fn starts_with(words: u32, of: Of) -> u32 {
 
 /// An encoded picture as far as `nals.rs` reads one: the units a whole
 /// picture has in each codec, or the one unit of a picture made from the
-/// one before.
-fn picture(codec: GUID, whole: bool) -> Vec<u8> {
+/// one before. What the stand-in answers with, byte for byte.
+pub fn picture(codec: GUID, whole: bool) -> Vec<u8> {
     let units: &[&[u8]] = if codec == super::AV1 {
         if whole {
             &[&[0x12, 0x00], &[0x0A, 0x02, 0x00, 0x00], &[0x32, 0x02, 0x10, 0x00]]
@@ -308,6 +379,11 @@ fn picture(codec: GUID, whole: bool) -> Vec<u8> {
         &[&[0, 0, 0, 1, 0x41, 0x9A, 0x21, 0x10]]
     };
     units.concat()
+}
+
+/// The picture of H.264 the stand-in answers with.
+pub fn h264(whole: bool) -> Vec<u8> {
+    picture(super::H264, whole)
 }
 
 /// Holds a call to something: what is not as it should be is noted, and
@@ -353,6 +429,34 @@ fn of<'a>(
         told.wrong.push("a call about a session that is not open".to_owned());
     }
     found.ok_or(api::NV_ENC_ERR_INVALID_ENCODERDEVICE)
+}
+
+/// `NvEncodeAPIGetMaxSupportedVersion` of the stand-in: it speaks up to
+/// 13.0, as the drivers of the newest cards do.
+pub unsafe extern "C" fn newest(version: *mut u32) -> api::NVENCSTATUS {
+    // SAFETY: the encoder's own number.
+    unsafe { *version = 13 << 4 };
+    api::NV_ENC_SUCCESS
+}
+
+/// `NvEncodeAPICreateInstance` of the stand-in: what it can be asked is
+/// written to a list that starts with the number the header gives it, in
+/// 11.0 or in 12.0.
+pub unsafe extern "C" fn create(asked: *mut api::NV_ENCODE_API_FUNCTION_LIST) -> api::NVENCSTATUS {
+    answer("NvEncodeAPICreateInstance", |_, told, _| {
+        // SAFETY: the encoder's own list, as the header has it.
+        let asked = unsafe { &mut *asked };
+        hold!(
+            told,
+            asked.version == 0x7002_000B || asked.version == 0x7002_000C,
+            "what it can be asked, asked for with a list that starts with {:#x}",
+            asked.version
+        );
+        let version = asked.version;
+        *asked = *list();
+        asked.version = version;
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn open(
@@ -476,13 +580,26 @@ unsafe extern "C" fn proposed(
         );
         // What a driver proposes is not what a stream needs: a whole
         // picture now and then, pictures that wait for later ones, a
-        // quality and no rate. The encoder has to say otherwise.
+        // quality and no rate, bytes of nothing to reach a rate. The
+        // encoder has to say otherwise.
         let config = &mut proposed.presetCfg;
         config.gopLength = 250;
         config.frameIntervalP = 3;
         config.rcParams.rateControlMode = api::NV_ENC_PARAMS_RC_CONSTQP;
         config.rcParams.set_enableAQ(1);
         config.rcParams.set_enableLookahead(1);
+        // SAFETY: the three settings share their place, and are plain
+        // numbers: the one of the codec asked for is written.
+        unsafe {
+            let of = &mut config.encodeCodecConfig;
+            if codec == super::H264 {
+                of.h264Config.set_enableFillerDataInsertion(1);
+            } else if codec == super::HEVC {
+                of.hevcConfig.set_enableFillerDataInsertion(1);
+            } else {
+                of.av1Config.set_enableBitstreamPadding(1);
+            }
+        }
         Ok(())
     })
 }
@@ -805,6 +922,13 @@ unsafe extern "C" fn encode(
             told,
             session.last.is_none_or(|last| asked.inputTimeStamp > last),
             "pictures numbered backwards"
+        );
+        // Apollo reads each picture before it gives the next: there is one
+        // place for them.
+        hold!(
+            told,
+            !session.locked && session.waiting.is_empty(),
+            "a picture given while the one before is not read"
         );
         let asked_whole = asked.encodePicFlags & api::NV_ENC_PIC_FLAG_FORCEIDR != 0;
         let count = session.pictures;

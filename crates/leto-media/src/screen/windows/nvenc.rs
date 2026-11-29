@@ -15,17 +15,17 @@
 //! device lost, for it to go on without a whole one.
 //!
 //! No runner of the pipeline has such a card: there a stand-in answers in
-//! the driver's place (`nvenc/stand_in.rs`), and no card ever did.
+//! the driver's place (`nvenc/stand_in.rs`), and no card ever did. What
+//! the stand-in cannot run is small and is kept so: finding the driver's
+//! program and its two functions ([`library`]), and telling a card of
+//! NVIDIA's from another ([`of_nvidia`]).
 
 use std::{
     ffi::c_void,
     fs, mem,
     path::{Path, PathBuf},
     ptr,
-    sync::{
-        Mutex, Once, PoisonError,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Mutex, Once, PoisonError},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -70,7 +70,7 @@ use crate::{
 #[rustfmt::skip]
 mod api;
 #[cfg(test)]
-mod stand_in;
+pub mod stand_in;
 
 /// The number of NVIDIA among the makers of cards.
 pub const NVIDIA: u32 = 0x10DE;
@@ -224,41 +224,102 @@ macro_rules! call {
     };
 }
 
-/// So many pictures failed in a row, and the encoder of NVIDIA is left
-/// alone until Leto starts again: a stream that fails is started again
-/// every second, and would fail again.
+/// So many failures, none more than [`FORGIVEN_AFTER`] after the one
+/// before, and the encoder of NVIDIA is left alone until Leto starts again.
+/// A picture that fails ends its stream, which is started again a second
+/// later, and the pictures encoded in between forgive nothing: an encoder
+/// that fails at the same picture of every stream would otherwise be
+/// started again for ever, and Windows' own never asked.
 const FAILS_FOR_GOOD: u32 = 3;
 
-/// The pictures in a row the encoder of NVIDIA failed at.
-struct Failures(AtomicU32);
+/// A failure this long after the one before is a first one again.
+const FORGIVEN_AFTER: Duration = Duration::from_secs(600);
+
+/// The failures of the encoder of NVIDIA that count, and when the last one
+/// was.
+struct Failures(Mutex<(u32, Option<Instant>)>);
 
 impl Failures {
     const fn none() -> Self {
-        Self(AtomicU32::new(0))
+        Self(Mutex::new((0, None)))
     }
 
     /// Whether they are few enough for the encoder to be tried again.
     fn few(&self) -> bool {
-        self.0.load(Ordering::Relaxed) < FAILS_FOR_GOOD
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).0 < FAILS_FOR_GOOD
     }
 
-    /// Counts a picture, and says whether it is the one too many.
-    fn count(&self, encoded: bool) -> bool {
-        if encoded {
-            self.0.store(0, Ordering::Relaxed);
-            false
-        } else {
-            self.0.fetch_add(1, Ordering::Relaxed) + 1 == FAILS_FOR_GOOD
+    /// Counts a failure at `now`, and says whether it is the one too many.
+    fn count(&self, now: Instant) -> bool {
+        let mut failed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (before, last) = *failed;
+        if before >= FAILS_FOR_GOOD {
+            // Said once.
+            return false;
         }
+        let lately = last.is_some_and(|last| now.saturating_duration_since(last) < FORGIVEN_AFTER);
+        let count = if lately { before + 1 } else { 1 };
+        *failed = (count, Some(now));
+        count == FAILS_FOR_GOOD
     }
 }
 
-/// Those of the streams of this run.
-static FAILED: Failures = Failures::none();
+/// What a run of Leto learns of the encoder of NVIDIA of its PC.
+pub struct Learnt {
+    /// The failures in its streams that count.
+    failed: Failures,
+    /// The codecs it was tried with, and whether it took each.
+    proven: Mutex<Vec<(Codec, bool)>>,
+    /// What the notes of its trials are named with, after the codec:
+    /// nothing, and something of their own for the tests.
+    notes: String,
+}
+
+impl Learnt {
+    const fn new(notes: String) -> Self {
+        Self { failed: Failures::none(), proven: Mutex::new(Vec::new()), notes }
+    }
+
+    /// Where it is written, for as long as a codec is tried, that it is: a
+    /// driver that brings Leto down in the trial, or never answers it,
+    /// leaves that note behind, and the Leto started next reads it. In
+    /// Windows' folder for what does not last.
+    fn note_of(&self, codec: Codec) -> PathBuf {
+        let codec = match codec {
+            Codec::H264 => "h264",
+            Codec::H265 => "h265",
+            Codec::Av1 => "av1",
+        };
+        std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}{}.txt", self.notes))
+    }
+}
+
+/// That of this run.
+static LEARNT: Learnt = Learnt::new(String::new());
+
+/// What was learnt of the driver that is asked: the one of this PC, or the
+/// stand-in a test put in its place.
+fn learnt() -> &'static Learnt {
+    #[cfg(test)]
+    if let Some(learnt) = stand_in::learnt() {
+        return learnt;
+    }
+    &LEARNT
+}
+
+/// Whether the card of `device` is one of NVIDIA.
+fn of_nvidia(device: &ID3D11Device) -> bool {
+    // The tests have a stand-in for the driver, and no such card.
+    #[cfg(test)]
+    if stand_in::learnt().is_some() {
+        return true;
+    }
+    vendor(device) == Some(NVIDIA)
+}
 
 /// Whether the encoder of NVIDIA is tried before Windows' own. It is,
 /// unless `LETO_HOST_NVENC=0` says otherwise, which is the way to compare
-/// the two, and unless it failed at several pictures in a row.
+/// the two, and unless it failed several times in a short while.
 pub fn tried() -> bool {
     if std::env::var("LETO_HOST_NVENC").as_deref() == Ok("0") {
         static SAID: Once = Once::new();
@@ -270,35 +331,24 @@ pub fn tried() -> bool {
         });
         return false;
     }
-    FAILED.few()
+    learnt().failed.few()
 }
 
 /// Notes whether the encoder of NVIDIA made a picture of the one it was
 /// given.
 pub fn note(encoded: bool) {
-    if FAILED.count(encoded) {
+    if !encoded && learnt().failed.count(Instant::now()) {
         log::warn!(
-            "the encoder of NVIDIA failed at {FAILS_FOR_GOOD} pictures in a row: Windows' own \
-             encoders take over until Leto is started again"
+            "the encoder of NVIDIA failed {FAILS_FOR_GOOD} times, none more than {} minutes \
+             after the one before: it is left alone, and Windows' own encoders are used until \
+             Leto is started again",
+            FORGIVEN_AFTER.as_secs() / 60
         );
     }
 }
 
 /// The size of the pictures the encoder is tried with.
 const TRIAL: (u32, u32) = (1280, 720);
-
-/// Where it is written, for as long as a codec is tried, that it is: a
-/// driver that brings Leto down in the trial, or never answers it, leaves
-/// that note behind, and the Leto started next reads it. In Windows' folder
-/// for what does not last.
-fn note_of(codec: Codec) -> PathBuf {
-    let codec = match codec {
-        Codec::H264 => "h264",
-        Codec::H265 => "h265",
-        Codec::Av1 => "av1",
-    };
-    std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}.txt"))
-}
 
 /// What tells this Leto from another: the size of its program, and when
 /// it was written. A newer Leto tries again what an older one died of.
@@ -344,15 +394,17 @@ fn noted<T>(note: &Path, this: &str, trial: impl FnOnce() -> T) -> Option<T> {
 /// set to be streamed would lose its Leto at every start, before anyone
 /// could switch that off.
 pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
-    static PROVEN: Mutex<Vec<(Codec, bool)>> = Mutex::new(Vec::new());
-    if vendor(device) != Some(NVIDIA) {
+    if !of_nvidia(device) {
         return false;
     }
-    let mut proven = PROVEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let learnt = learnt();
+    // Held for as long as the trial runs: whoever asks meanwhile waits for
+    // what it says, and runs none.
+    let mut proven = learnt.proven.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, known)) = proven.iter().find(|(tried, _)| *tried == codec) {
         return *known;
     }
-    let note = note_of(codec);
+    let note = learnt.note_of(codec);
     let known = match noted(&note, &this_leto(), || trial(device, codec)) {
         Some(Ok((said, took))) => {
             log::info!(
@@ -364,12 +416,17 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
             true
         }
         Some(Err(error)) => {
-            log::warn!("{error}: Windows' own encoders are used for {}", codec.name());
+            log::warn!(
+                "{error}: Windows' own encoders are used for {} until Leto is started again",
+                codec.name()
+            );
             false
         }
         None => {
             log::warn!(
-                "the encoder of NVIDIA never came back from its trial the last time Leto ran:                  Windows' own encoders are used for {}. A newer Leto tries it again, and so does                  this one once {} is deleted",
+                "the encoder of NVIDIA never came back from its trial the last time Leto ran: \
+                 Windows' own encoders are used for {}. A newer Leto tries it again, and so does \
+                 this one once {} is deleted",
                 codec.name(),
                 note.display()
             );
@@ -533,6 +590,8 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
                 // One slice a picture.
                 h264.sliceMode = 3;
                 h264.sliceModeData = 1;
+                // Nothing is added to a picture to reach the rate.
+                h264.set_enableFillerDataInsertion(0);
                 h264.entropyCodingMode = if able.cabac {
                     api::NV_ENC_H264_ENTROPY_CODING_MODE_CABAC
                 } else {
@@ -550,6 +609,7 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
                 hevc.idrPeriod = api::NVENC_INFINITE_GOPLENGTH;
                 hevc.sliceMode = 3;
                 hevc.sliceModeData = 1;
+                hevc.set_enableFillerDataInsertion(0);
                 hevc.maxNumRefFramesInDPB = 1;
                 hevc.numRefL0 = api::NV_ENC_NUM_REF_FRAMES_1;
                 said(&mut hevc.hevcVUIParameters);
@@ -558,6 +618,7 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
                 let av1 = &mut config.encodeCodecConfig.av1Config;
                 av1.set_repeatSeqHdr(1);
                 av1.idrPeriod = api::NVENC_INFINITE_GOPLENGTH;
+                av1.set_enableBitstreamPadding(0);
                 av1.colorPrimaries = primaries;
                 av1.transferCharacteristics = transfer;
                 av1.matrixCoefficients = matrix;
@@ -573,6 +634,9 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
 type CreateInstance =
     unsafe extern "C" fn(*mut api::NV_ENCODE_API_FUNCTION_LIST) -> api::NVENCSTATUS;
 type MaxSupportedVersion = unsafe extern "C" fn(*mut u32) -> api::NVENCSTATUS;
+/// What Windows finds in a program under a name, before it is known what
+/// it is.
+type Found = unsafe extern "system" fn() -> isize;
 
 /// One stream's pictures, encoded by the card of NVIDIA.
 pub struct Encoder {
@@ -600,6 +664,12 @@ pub struct Encoder {
     /// The picture last encoded, and whether it is whole and not taken.
     taken: Vec<u8>,
     ready: Option<bool>,
+    /// A picture was given to the card and not read back from it: the
+    /// card may still be at it, and what it says next is about that one.
+    spoilt: bool,
+    /// The card itself, which the driver works on for as long as the
+    /// encoder lasts: Apollo keeps its hold on it too.
+    _card: ID3D11Device,
 }
 
 // SAFETY: the driver lets any thread call a session, one at a time, and the
@@ -611,12 +681,12 @@ impl Encoder {
     /// An encoder of pictures as `wanted`, on the card of `device` when it
     /// is one of NVIDIA and its driver takes the codec.
     pub fn new(device: &ID3D11Device, wanted: &Wanted) -> Result<Self, Error> {
-        if vendor(device) != Some(NVIDIA) {
+        if !of_nvidia(device) {
             return Err(Error::Screen("the card that shows the screen is not NVIDIA's".into()));
         }
         let words = spoken(wanted.codec);
-        let (module, calls, speaks) = library(words)?;
-        Self::over(Some(module), calls, words, speaks, device, wanted)
+        let (module, (calls, speaks)) = library(words)?;
+        Self::over(module, calls, words, speaks, device, wanted)
     }
 
     /// An encoder that asks `calls` of a driver, in `words`: those of the
@@ -644,6 +714,8 @@ impl Encoder {
             number: 0,
             taken: Vec::new(),
             ready: None,
+            spoilt: false,
+            _card: device.clone(),
         };
         // What was begun is undone when `encoder` is dropped.
         encoder.open(device, wanted, speaks)?;
@@ -826,17 +898,27 @@ impl Encoder {
     /// Gives the encoder one picture. With `whole`, what comes out of it
     /// can be decoded by itself. What is encoded is taken with
     /// [`Self::take`].
+    ///
+    /// An encoder that failed at a picture it had given to the card encodes
+    /// no other: it is dropped, and another one made, as Apollo does.
     pub fn encode(&mut self, input: Input<'_>, whole: bool) -> Result<(), Error> {
         let Input::OnCard(picture) = input else {
             return Err(Error::Screen(
                 "the encoder of NVIDIA takes its pictures on the card only".into(),
             ));
         };
+        if self.spoilt {
+            return Err(Error::Screen(
+                "the encoder of NVIDIA failed at a picture, and encodes no other".into(),
+            ));
+        }
         let name = self.known(picture)?;
         // SAFETY: structures made here in full, each alive until the call
-        // it is passed to returns; the picture is mapped for as long as the
-        // card reads it, and what the card encoded is copied before it is
-        // given back.
+        // it is passed to returns, and what the card encoded is copied
+        // before it is given back. The picture is mapped until the card
+        // has encoded it. When the card does not say so in time, it is
+        // unmapped all the same, as Apollo does, and the encoder then asks
+        // the driver for nothing more than to be undone.
         unsafe {
             let mut mapped: api::NV_ENC_MAP_INPUT_RESOURCE = mem::zeroed();
             mapped.version = version(self.words, MAP_INPUT);
@@ -878,6 +960,8 @@ impl Encoder {
             }
             call!(self.calls, nvEncEncodePicture(self.session, &mut picture))?;
             self.number += 1;
+            // The card has it from here, until it is read back.
+            self.spoilt = true;
 
             if self.signals && WaitForSingleObject(self.done, ENCODED_WITHIN) != WAIT_OBJECT_0 {
                 return Err(Error::Screen(format!(
@@ -903,6 +987,7 @@ impl Encoder {
             if self.taken.is_empty() {
                 return Err(Error::Screen("the card of NVIDIA encoded an empty picture".into()));
             }
+            self.spoilt = false;
             self.ready = Some(whole);
         }
         Ok(())
@@ -955,14 +1040,23 @@ impl Drop for Encoder {
     }
 }
 
+/// What a driver can be asked, and the newest words it says it speaks.
+type Listed = (Box<api::NV_ENCODE_API_FUNCTION_LIST>, Option<u32>);
+
 /// The driver's own program, what it can be asked in `words`, and the
-/// newest words it says it speaks.
-fn library(
-    words: u32,
-) -> Result<(HMODULE, Box<api::NV_ENCODE_API_FUNCTION_LIST>, Option<u32>), Error> {
+/// newest words it says it speaks. No program comes with the stand-in the
+/// tests put in the driver's place.
+fn library(words: u32) -> Result<(Option<HMODULE>, Listed), Error> {
+    #[cfg(test)]
+    if stand_in::learnt().is_some() {
+        // SAFETY: the two functions of the stand-in, which are as the
+        // header declares those of the driver.
+        return unsafe { listed(words, Some(stand_in::newest), stand_in::create) }
+            .map(|listed| (None, listed));
+    }
     // SAFETY: a program of the driver, looked for where Windows keeps its
     // own and nowhere else; its two functions are the ones the header
-    // declares under these names, and the list is as large as it says.
+    // declares under these names.
     unsafe {
         let module = LoadLibraryExW(w!("nvEncodeAPI64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
             .map_err(|error| {
@@ -971,24 +1065,47 @@ fn library(
                     error.message()
                 ))
             })?;
-        let speaks =
-            GetProcAddress(module, s!("NvEncodeAPIGetMaxSupportedVersion")).and_then(|function| {
-                let function: MaxSupportedVersion = mem::transmute(function);
-                let mut speaks = 0;
-                (function(&mut speaks) == api::NV_ENC_SUCCESS).then_some(speaks)
-            });
+        let newest = GetProcAddress(module, s!("NvEncodeAPIGetMaxSupportedVersion"))
+            .map(|found| mem::transmute::<Found, MaxSupportedVersion>(found));
         let Some(create) = GetProcAddress(module, s!("NvEncodeAPICreateInstance")) else {
             let _ = FreeLibrary(module);
             return Err(Error::Screen("the encoder of NVIDIA's driver cannot be asked".into()));
         };
-        let create: CreateInstance = mem::transmute(create);
+        let create = mem::transmute::<Found, CreateInstance>(create);
+        match listed(words, newest, create) {
+            Ok(listed) => Ok((Some(module), listed)),
+            Err(error) => {
+                let _ = FreeLibrary(module);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Asks a driver what it can be asked in `words`, and the newest words it
+/// speaks, of its two functions: Apollo's `init_library`, and one question
+/// more, for the log.
+///
+/// # Safety
+///
+/// `newest` and `create` are what the header declares as
+/// `NvEncodeAPIGetMaxSupportedVersion` and `NvEncodeAPICreateInstance`.
+unsafe fn listed(
+    words: u32,
+    newest: Option<MaxSupportedVersion>,
+    create: CreateInstance,
+) -> Result<Listed, Error> {
+    // SAFETY: the two functions are the header's, each is given a place of
+    // its own to write to, and the list is as large as its version says.
+    unsafe {
+        let speaks = newest.and_then(|newest| {
+            let mut speaks = 0;
+            (newest(&mut speaks) == api::NV_ENC_SUCCESS).then_some(speaks)
+        });
         let mut calls: Box<api::NV_ENCODE_API_FUNCTION_LIST> = Box::new(mem::zeroed());
         calls.version = version(words, FUNCTION_LIST);
-        if let Err(error) = checked("NvEncodeAPICreateInstance", create(&mut *calls)) {
-            let _ = FreeLibrary(module);
-            return Err(error);
-        }
-        Ok((module, calls, speaks))
+        checked("NvEncodeAPICreateInstance", create(&mut *calls))?;
+        Ok((calls, speaks))
     }
 }
 
@@ -1029,7 +1146,9 @@ mod tests {
         assert_eq!(version(WORDS_12, LOCK), 0x7002_000C);
         assert_eq!(version(WORDS_12, REGISTER), 0x7004_000C);
         assert_eq!(version(WORDS_12, MAP_INPUT), 0x7004_000C);
-        // And as a driver that speaks 11.0 expects them, where they differ.
+        // And as a driver that speaks 11.0 expects them, where they differ,
+        // and for the list of what it can be asked, which comes first.
+        assert_eq!(version(WORDS_11, FUNCTION_LIST), 0x7002_000B);
         assert_eq!(version(WORDS_11, CONFIG), 0xF007_000B);
         assert_eq!(version(WORDS_11, PICTURE), 0xF004_000B);
         assert_eq!(version(WORDS_11, LOCK), 0x7001_000B);
@@ -1142,6 +1261,18 @@ mod tests {
             [(16, 128)]
         );
         assert_eq!(written::<api::NV_ENC_CONFIG_AV1>(|av1| av1.set_repeatSeqHdr(1)), [(16, 32)]);
+        assert_eq!(
+            written::<api::NV_ENC_CONFIG_H264>(|h264| h264.set_enableFillerDataInsertion(1)),
+            [(2, 2)]
+        );
+        assert_eq!(
+            written::<api::NV_ENC_CONFIG_HEVC>(|hevc| hevc.set_enableFillerDataInsertion(1)),
+            [(17, 64)]
+        );
+        assert_eq!(
+            written::<api::NV_ENC_CONFIG_AV1>(|av1| av1.set_enableBitstreamPadding(1)),
+            [(17, 2)]
+        );
         assert_eq!(written::<api::NV_ENC_LOCK_BITSTREAM>(|lock| lock.set_doNotWait(1)), [(4, 1)]);
         assert_eq!(
             written::<api::NV_ENC_INITIALIZE_PARAMS>(|start| start.enableEncodeAsync = 1),
@@ -1157,18 +1288,26 @@ mod tests {
     fn an_encoder_that_keeps_failing_is_left_alone() {
         let failed = Failures::none();
         assert!(failed.few());
-        // Two pictures failed, then one was encoded: the count starts again.
-        assert!(!failed.count(false));
-        assert!(!failed.count(false));
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        // Two failures, then none for a long while: the next is a first one.
+        assert!(!failed.count(at(0)));
+        assert!(!failed.count(at(1)));
         assert!(failed.few());
-        assert!(!failed.count(true));
-        assert!(!failed.count(false));
-        assert!(!failed.count(false));
+        let later = 1 + FORGIVEN_AFTER.as_secs();
+        assert!(!failed.count(at(later)));
         assert!(failed.few());
-        // The third in a row is the one too many, and is said once.
-        assert!(failed.count(false));
+        // A stream that fails at its hundredth picture is started again a
+        // second later, and fails at its hundredth again: the pictures it
+        // encoded in between forgive nothing, and the third failure is the
+        // one too many. It is said once.
+        assert!(!failed.count(at(later + 3)));
+        assert!(failed.few());
+        assert!(failed.count(at(later + 6)));
         assert!(!failed.few());
-        assert!(!failed.count(false));
+        assert!(!failed.count(at(later + 9)));
+        // And nothing is forgiven afterwards: until Leto starts again.
+        assert!(!failed.count(at(later + 9 + 2 * FORGIVEN_AFTER.as_secs())));
         assert!(!failed.few());
     }
 
@@ -1178,9 +1317,10 @@ mod tests {
     #[test]
     fn a_pc_without_the_driver_is_told_so() {
         match library(WORDS_11) {
-            Ok((module, calls, speaks)) => {
+            Ok((module, (calls, speaks))) => {
                 println!("a driver of NVIDIA answers here, and speaks {speaks:?}");
                 assert!(calls.nvEncOpenEncodeSessionEx.is_some());
+                let module = module.expect("the program of the driver");
                 // SAFETY: loaded just above, and let go of once.
                 let _ = unsafe { FreeLibrary(module) };
             }
@@ -1213,8 +1353,8 @@ mod tests {
 
         // Each codec has a note of its own, and this Leto says the same of
         // itself each time.
-        assert_ne!(note_of(Codec::H264), note_of(Codec::H265));
-        assert_ne!(note_of(Codec::H265), note_of(Codec::Av1));
+        assert_ne!(LEARNT.note_of(Codec::H264), LEARNT.note_of(Codec::H265));
+        assert_ne!(LEARNT.note_of(Codec::H265), LEARNT.note_of(Codec::Av1));
         assert_eq!(this_leto(), this_leto());
         assert!(!this_leto().is_empty(), "the program of the tests has a size");
     }
@@ -1276,7 +1416,8 @@ mod tests {
 
     // No test below needs a card of NVIDIA's: a stand-in answers in the
     // driver's place (`nvenc/stand_in.rs`), holds the encoder to what the
-    // header asks, and says afterwards what it was told.
+    // header asks and to the order Apollo keeps, and says afterwards what
+    // it was told.
 
     /// An encoder that speaks to the stand-in for a driver, which does as
     /// `plan` says, on Windows' own card made of software; and that card.
@@ -1316,6 +1457,8 @@ mod tests {
             let (whole, data) = encoder.take().expect("the picture is taken");
             assert_eq!(whole, asked, "picture {number}");
             assert_eq!(whole, nals::starts_anew(Codec::H264, data), "picture {number}");
+            // All of what the driver left, and nothing else.
+            assert_eq!(data, stand_in::picture(H264, whole), "picture {number}");
             assert!(!encoder.has_one() && encoder.take().is_none(), "a picture is taken once");
         }
         drop(encoder);
@@ -1405,13 +1548,26 @@ mod tests {
             let wanted = Wanted { codec, ..ASKED };
             let (encoder, device) = stood_in(Plan::WORKS, &wanted);
             let mut encoder = encoder.expect("an encoder");
-            // The two pictures every card of NVIDIA's is tried with.
+            // Two pictures, as the trial takes them through.
             through(&mut encoder, &device, &wanted).expect("two pictures go through");
             drop(encoder);
             assert_eq!(left(), NOTHING, "{}", codec.name());
             let told = stand_in::told();
             let started = told.started.expect("the encoder was started");
             assert_eq!((started.words, started.codec), (words, name), "{}", codec.name());
+            // The driver proposed bytes of nothing to reach the rate, and
+            // Apollo asks for none.
+            // SAFETY: the settings of the codec the encoder was started
+            // for, which are plain numbers.
+            let padded = unsafe {
+                let of = &started.config.encodeCodecConfig;
+                match codec {
+                    Codec::H264 => of.h264Config.enableFillerDataInsertion(),
+                    Codec::H265 => of.hevcConfig.enableFillerDataInsertion(),
+                    Codec::Av1 => of.av1Config.enableBitstreamPadding(),
+                }
+            };
+            assert_eq!(padded, 0, "{}", codec.name());
             assert_eq!(
                 told.given,
                 [
@@ -1475,6 +1631,16 @@ mod tests {
                 .expect_err("a picture that should not have been encoded");
             assert!(error.to_string().contains(refused), "{error}");
             assert!(!encoder.has_one() && encoder.take().is_none(), "{refused} refused");
+            // Refused once the card had the picture, the encoder gives it
+            // no other. Refused before, it may be asked again.
+            let again = encoder
+                .encode(Input::OnCard(&picture), true)
+                .expect_err("a picture that should not have been encoded either");
+            assert_eq!(
+                again.to_string().contains("encodes no other"),
+                refused == "nvEncLockBitstream",
+                "{refused} refused: {again}"
+            );
             drop(encoder);
             assert_eq!(left(), NOTHING, "{refused} refused");
         }
@@ -1505,6 +1671,13 @@ mod tests {
             calls[calls.len() - 3..],
             ["nvEncMapInputResource", "nvEncEncodePicture", "nvEncUnmapInputResource"]
         );
+        // The card may still be at it, and would say so when the next one
+        // is waited for: the driver is asked for no other picture.
+        let error = encoder
+            .encode(Input::OnCard(&picture), false)
+            .expect_err("a picture encoded after one the card kept");
+        assert!(error.to_string().contains("encodes no other"), "{error}");
+        assert_eq!(stand_in::told().calls, calls, "the driver was asked for more");
         drop(encoder);
         assert_eq!(left(), NOTHING);
     }
@@ -1533,6 +1706,10 @@ mod tests {
             .expect_err("a picture of nothing that was taken for one");
         assert!(error.to_string().contains("an empty picture"), "{error}");
         assert!(!encoder.has_one());
+        let error = encoder
+            .encode(Input::OnCard(&picture), false)
+            .expect_err("a picture encoded after one that came out empty");
+        assert!(error.to_string().contains("encodes no other"), "{error}");
         drop(encoder);
         assert_eq!(left(), NOTHING);
     }
@@ -1563,5 +1740,153 @@ mod tests {
         let h264 = unsafe { &started.config.encodeCodecConfig.h264Config };
         assert_eq!(h264.entropyCodingMode, api::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC);
         assert_eq!(started.config.rcParams.vbvBufferSize, 0);
+    }
+
+    // Whether a picture is whole is what the driver says of it, not what
+    // was asked: the first of a session is, whoever asked for nothing.
+    #[test]
+    fn a_picture_is_whole_when_the_driver_says_so() {
+        let (encoder, device) = stood_in(Plan::WORKS, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        for number in 0..3 {
+            encoder.encode(Input::OnCard(&picture), false).expect("a picture is encoded");
+            let (whole, data) = encoder.take().expect("the picture is taken");
+            assert_eq!(whole, number == 0, "picture {number}");
+            assert_eq!(data, stand_in::picture(H264, whole), "picture {number}");
+        }
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+        assert!(stand_in::told().given.iter().all(|given| !given.whole));
+    }
+
+    /// The calls that end an encoder, in Apollo's order.
+    const ENDED: [&str; 4] = [
+        "nvEncDestroyBitstreamBuffer",
+        "nvEncUnregisterAsyncEvent",
+        "nvEncUnregisterResource",
+        "nvEncDestroyEncoder",
+    ];
+
+    // Apollo goes on when a driver does not take back what it gave: so does
+    // Leto, which says it in the log and asks for the rest all the same.
+    #[test]
+    fn what_a_driver_does_not_take_back_keeps_nothing_else_from_being_given_back() {
+        for refused in [
+            "nvEncUnmapInputResource",
+            "nvEncUnlockBitstream",
+            "nvEncDestroyBitstreamBuffer",
+            "nvEncUnregisterAsyncEvent",
+            "nvEncUnregisterResource",
+            "nvEncDestroyEncoder",
+        ] {
+            let (encoder, device) =
+                stood_in(Plan { refuses: Some(refused), ..Plan::WORKS }, &ASKED);
+            let mut encoder = encoder.expect("an encoder");
+            let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+            // The picture was encoded and read by then: it is taken.
+            encoder
+                .encode(Input::OnCard(&picture), true)
+                .unwrap_or_else(|error| panic!("{refused} refused: {error}"));
+            let (whole, data) = encoder.take().expect("the picture is taken");
+            assert!(whole && data == stand_in::picture(H264, true), "{refused} refused");
+            drop(encoder);
+            let calls = stand_in::told().calls;
+            assert_eq!(calls[calls.len() - 4..], ENDED, "{refused} refused");
+        }
+    }
+
+    // From here the stand-in is in the driver's place: an encoder finds it
+    // as it finds a driver, and the trial before a stream runs as on a PC.
+
+    #[test]
+    fn a_driver_is_asked_for_its_list_in_the_words_of_the_codec() {
+        let device = software_card();
+        let _stood_in = stand_in::in_place(Plan::WORKS);
+        for (codec, words) in [(Codec::H264, "11.0"), (Codec::Av1, "12.0")] {
+            let encoder = Encoder::new(&device, &Wanted { codec, ..ASKED }).expect("an encoder");
+            // The newest words the driver speaks are said, for the log.
+            let said = format!("spoken to in {words}, a driver that speaks up to 13.0)");
+            assert!(encoder.described().contains(&said), "{}", encoder.described());
+            drop(encoder);
+            assert_eq!(left(), NOTHING, "{}", codec.name());
+        }
+        let calls = stand_in::told().calls;
+        assert_eq!(calls[..2], ["NvEncodeAPICreateInstance", "nvEncOpenEncodeSessionEx"]);
+
+        // A driver that gives no list is said, and nothing is asked of it.
+        stand_in::now(Plan { refuses: Some("NvEncodeAPICreateInstance"), ..Plan::WORKS });
+        let before = stand_in::told().calls.len();
+        let error = Encoder::new(&device, &ASKED).err().expect("an encoder without a list");
+        assert!(error.to_string().contains("NvEncodeAPICreateInstance answered"), "{error}");
+        assert_eq!(stand_in::told().calls[before..], ["NvEncodeAPICreateInstance"]);
+    }
+
+    #[test]
+    fn a_card_proves_itself_once_for_each_codec() {
+        let device = software_card();
+        let _stood_in = stand_in::in_place(Plan::WORKS);
+        let learnt = stand_in::learnt().expect("the stand-in is in place");
+        assert!(tried(), "nothing failed yet");
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            assert!(proven(&device, codec), "{}", codec.name());
+            // Two pictures of the size of the trial, the first asked whole.
+            let told = stand_in::told();
+            let started = told.started.expect("the encoder was started");
+            assert_eq!(started.size, TRIAL, "{}", codec.name());
+            assert_eq!(started.words, spoken(codec), "{}", codec.name());
+            assert_eq!(
+                told.given[told.given.len() - 2..],
+                [
+                    Given { whole: true, number: 0, shown: 0 },
+                    Given { whole: false, number: 1, shown: 0 }
+                ]
+            );
+            // Asked again, it is not tried again.
+            assert!(proven(&device, codec), "{}", codec.name());
+            assert_eq!(stand_in::told().calls.len(), told.calls.len(), "{}", codec.name());
+            assert!(!learnt.note_of(codec).exists(), "a note was left of a trial that ended");
+        }
+        assert_eq!(left(), NOTHING);
+    }
+
+    #[test]
+    fn a_trial_that_fails_leaves_the_codec_to_windows_own_encoders() {
+        let device = software_card();
+        // A card that does not encode H.265, and makes no whole picture.
+        let plan = Plan { codecs: &[H264, AV1], whole: false, ..Plan::WORKS };
+        let _stood_in = stand_in::in_place(plan);
+        let learnt = stand_in::learnt().expect("the stand-in is in place");
+        for codec in [Codec::H264, Codec::H265] {
+            assert!(!proven(&device, codec), "{}", codec.name());
+            let calls = stand_in::told().calls.len();
+            // It is not tried again, however the driver would answer now.
+            stand_in::now(Plan::WORKS);
+            assert!(!proven(&device, codec), "{}", codec.name());
+            assert_eq!(stand_in::told().calls.len(), calls, "{}", codec.name());
+            stand_in::now(plan);
+            assert!(!learnt.note_of(codec).exists(), "a note was left of a trial that ended");
+        }
+        assert_eq!(left(), NOTHING);
+        // A trial is not a stream: its failures are not counted as those
+        // of streams are.
+        assert!(tried());
+    }
+
+    #[test]
+    fn a_driver_whose_trial_never_came_back_is_asked_nothing() {
+        let device = software_card();
+        let _stood_in = stand_in::in_place(Plan::WORKS);
+        let learnt = stand_in::learnt().expect("the stand-in is in place");
+        // What a trial leaves that takes Leto down with it.
+        let note = learnt.note_of(Codec::H264);
+        fs::write(&note, this_leto()).expect("a note");
+        assert!(!proven(&device, Codec::H264));
+        assert!(stand_in::told().calls.is_empty(), "{:?}", stand_in::told().calls);
+        // The note stays for the next start, and the other codecs are tried.
+        assert!(note.exists());
+        assert!(proven(&device, Codec::H265));
+        fs::remove_file(&note).expect("the note is taken away");
+        assert_eq!(left(), NOTHING);
     }
 }

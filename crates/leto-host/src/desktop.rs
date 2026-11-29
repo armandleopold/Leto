@@ -74,6 +74,7 @@ impl Screen for Desktop {
                     wanted,
                     stream: Some(stream),
                     tried: Instant::now(),
+                    said: String::new(),
                     data: Vec::new(),
                 }))
             }
@@ -92,6 +93,8 @@ struct Shots {
     stream: Option<ScreenStream>,
     /// When the screen was last asked for.
     tried: Instant,
+    /// Why it did not come back, as the log was last told.
+    said: String,
     /// The picture last given.
     data: Vec<u8>,
 }
@@ -108,11 +111,22 @@ impl Pictures for Shots {
             self.tried = Instant::now();
             match ScreenStream::open(self.wanted) {
                 Ok(stream) => {
-                    log::info!("the screen is captured again");
+                    // By another encoder, when the one before was given up.
+                    log::info!("the screen is captured again, encoded by {}", stream.encoder());
                     self.stream = Some(stream);
+                    self.said.clear();
                 }
                 Err(error) => {
-                    log::debug!("still no screen: {error}");
+                    // Asked every second: a reason is said when it is a new
+                    // one, and it may not be the one the screen was lost
+                    // for.
+                    let error = error.to_string();
+                    if error == self.said {
+                        log::debug!("still no screen: {error}");
+                    } else {
+                        log::warn!("still no screen: {error}");
+                        self.said = error;
+                    }
                     return None;
                 }
             }
@@ -197,7 +211,8 @@ impl Controls for Controlled {
 }
 
 /// The codecs this PC encodes its screen in. Empty where Leto shares no
-/// screen itself. Asked once, which can take a second.
+/// screen itself, and while this PC shows none. Looked for until a screen
+/// is there, which can take a second, then remembered.
 pub fn encodes() -> Codecs {
     ScreenStream::encodable()
 }

@@ -480,6 +480,13 @@ impl Encoder {
         !self.ready.is_empty()
     }
 
+    /// Puts a picture among those that are ready, as an encoder that gives
+    /// its pictures late leaves one there.
+    #[cfg(test)]
+    pub fn hold(&mut self, whole: bool, data: Vec<u8>) {
+        self.ready.push_back((whole, data));
+    }
+
     /// Notes whether the picture just given came out in time, and after a
     /// few that did not, stops waiting for them.
     fn count_late(&mut self) {

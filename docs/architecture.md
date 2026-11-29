@@ -958,14 +958,21 @@ pairs with as with a Sunshine. It is made of four parts.
   stand-in host of the tests is made of: pairing, the apps, the RTSP
   handshake, the control connection and the packets of pictures and sound,
   encrypted for a device that asks. It is given a `Screen` and a `Sound`
-  and knows nothing of where they come from.
+  and knows nothing of where they come from. Of the bits a second a device
+  configured, the encoder is asked for the share of the pictures, counted
+  as Sunshine and Apollo count it: what is left once the recovery packets
+  (a fifth more packets), the sound and what wraps each packet have theirs,
+  15,308 kbit/s of 20,000. The stream then takes of the network what was
+  configured, and no more.
 - The screen is `leto_media::ScreenStream`, on Windows. Windows hands over
   each picture of the main screen as the graphics card shows it (DXGI
   desktop duplication, `screen/windows/capture.rs`), the card draws it as
   brightness and colours (NV12) at the size the device asked for, fitted in
   the middle when the shapes differ (`convert.rs`), in the colours the
-  device asked for (`encoderCscMode`), and an encoder takes it from there,
-  with the picture never leaving the card. On a card of NVIDIA that is the
+  device asked for (`encoderCscMode`; BT.2020 goes with pictures of ten
+  bits, which are not made yet, and BT.709 is given in its place, as
+  Sunshine and Apollo do), and an encoder takes it from there, with the
+  picture never leaving the card. On a card of NVIDIA that is the
   card's own encoder, spoken to itself (NVENC, `nvenc.rs`, described
   below). On the other cards, and when that one fails, it is an encoder of
   Media Foundation (`encode.rs`): the one the maker of the card ships with
@@ -974,8 +981,13 @@ pairs with as with a Sunshine. It is made of four parts.
   picture back to memory. H.264 and H.265 are offered where an encoder
   starts; AV1 only with `LETO_HOST_AV1` set, until it was seen from a real
   card. A picture is sent when the screen changes, no more often than the
-  device asked, and a still screen ten times a second. A whole picture is
-  made when a device asks for one, and otherwise never.
+  device asked, and a still screen ten times a second. The first picture
+  of a stream is asked whole, as Apollo asks its first; after it a whole
+  picture is made when a device asks for one, and otherwise never: one
+  that is asked for while the encoder still holds a picture back is made
+  right after that one. The card is asked to be able to do what Apollo
+  asks of it (Direct3D 11.1 first). A PC that shows no screen when it is
+  asked, or encodes nothing then, is asked again at the next try.
 - The encoder of an NVIDIA card (`screen/windows/nvenc.rs`) is a program of
   its driver, `nvEncodeAPI64.dll`, loaded from Windows' own folder when the
   card that shows the screen is NVIDIA's. Leto sets it as Apollo and
@@ -995,9 +1007,15 @@ pairs with as with a Sunshine. It is made of four parts.
   and their sizes and the places of their fields are checked when Leto is
   compiled. Before a stream uses it, the encoder takes two pictures of
   nothing all the way through, once for each codec, and the first must be
-  one a decoder can start with. When that fails, and when three pictures
-  in a row fail in a stream, Windows' encoders are used as before until
-  Leto starts again, and the log says which call the driver refused.
+  one a decoder can start with. When that fails, Windows' encoders are
+  used as before until Leto starts again, and the log says which call the
+  driver refused. A picture that fails in a stream ends that encoder, which
+  encodes no other, and the screen is asked for again a second later.
+  After three such failures, none more than ten minutes after the one
+  before, the encoder of NVIDIA is left alone until Leto starts again and
+  Windows' encoders are used instead: the pictures encoded in between
+  forgive nothing, or an encoder that fails at the same picture of every
+  stream would be started again for ever.
   While a codec is tried, a note of it lies in Windows' folder for what
   does not last (`leto-nvenc-trial-<codec>.txt`). A driver that takes Leto
   down with it in the trial, or never answers, leaves that note behind:
@@ -1051,6 +1069,11 @@ What it does not do yet:
   encoder of NVIDIA which pictures were lost, and it makes the next one
   from an older picture the device still has. Leto makes a whole picture,
   which is larger or coarser for a moment.
+- Put its work before a game's on the card as far as Apollo does. Leto
+  asks for the highest priority a thread may ask the card for. Apollo also
+  has Windows count the whole program above the games, which Windows
+  grants a program started as administrator. Beside a game that takes all
+  of the card, a picture may wait longer for its turn than with Apollo.
 - Show the pointer of the PC. Windows draws it apart from the screen it
   hands over. A Leto shows its own pointer by default; a Moonlight shows
   none unless it draws its own.
@@ -1063,22 +1086,28 @@ What it does not do yet:
 - Tell paired devices apart by a name, or let its owner unpair one from the
   PC: a device unpairs itself.
 
-Of all this, the pipeline runs what needs no screen: on Windows' card made
-of software, a screen is drawn as brightness and colours and compared with
-the numbers, encoded by Windows and decoded again; the host is paired with
-and restarted with the test card for a screen, and what a device does
-with its keyboard and mouse is seen handed over and let go. Capturing a
-real screen, the encoders of real cards, the sound, and moving the keyboard
-and the mouse of a real PC were never run. Of the encoder of NVIDIA the
-pipeline checks the numbers it is set with, the places of the bits in its
-structures, and that a PC without the driver is told so and uses Windows'
-encoders. It also runs that encoder whole with a stand-in in the driver's
-place (`nvenc/stand_in.rs`), which holds it to what NVIDIA's header asks:
-the order of what it asks, what it does when the driver refuses a call,
-when a picture is late or comes out empty, and that it gives everything
-back at the end. The stand-in was written from the same reading of the
-header as the encoder, and no machine that builds or tests Leto has such a
-card: not one picture was encoded by a card of NVIDIA there. With
+Of all this, the pipeline runs what needs no card of a maker: on Windows'
+card made of software, a screen is drawn as brightness and colours and
+compared with the numbers, encoded by Windows and decoded again; the
+screen of the runner itself is captured, encoded and decoded; the host is
+paired with and restarted with the test card for a screen, and what a
+device does with its keyboard and mouse is seen handed over and let go.
+The screen of a PC someone looks at, the encoders of real cards, the
+sound, and moving the keyboard and the mouse of a real PC were never run.
+Of the encoder of NVIDIA the pipeline checks the numbers it is set with,
+the places of the bits in its structures, and that a PC without the driver
+is told so and uses Windows' encoders. It also runs that encoder with a
+stand-in in the driver's place (`nvenc/stand_in.rs`), which holds it to
+what NVIDIA's header asks and to the order Apollo keeps: the list of what
+the driver can be asked, the order of what it is asked, the trial before a
+stream, a stream of the runner's screen, what happens when the driver
+refuses a call, when a picture is late or comes out empty, that everything
+is given back at the end, and that Windows' encoders are used after three
+failures. Finding the driver's program in Windows' folder, and telling a
+card of NVIDIA's from another, are left to a PC that has one. The stand-in
+was written from the same reading of the header as the encoder, and no
+machine that builds or tests Leto has such a card: not one picture was
+encoded by a card of NVIDIA there. With
 `LETO_HOST_SCREEN=card` in its environment the app streams the test card
 and its melody instead, on any system.
 

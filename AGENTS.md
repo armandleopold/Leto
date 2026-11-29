@@ -104,29 +104,42 @@ enough to try the card of "This PC" and its PIN: `leto-cli add
 in the app, then `leto-cli play 127.0.0.1:48089 Desktop`. Give `leto-cli`
 its own `--settings` folder: the app holds the usual one. What it keeps is
 in the `host` folder next to the settings. The tests of capturing and
-encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only,
-on its card made of software.
+encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only:
+on its card made of software, and on the screen of the PC that runs them,
+which the runners of the pipeline hand over. Windows hands a screen over
+to a program once at a time, so a test that captures it takes its turn
+(`captured`).
 
 On a card of NVIDIA the screen is encoded by the card's own encoder, spoken
 to itself (`crates/leto-media/src/screen/windows/nvenc.rs`, set as Apollo's
 `src/nvenc/nvenc_base.cpp` sets it). No machine that builds or tests Leto
 has such a card. Its tests check the numbers it is set with, and run it
-whole with a stand-in in the driver's place (`nvenc/stand_in.rs`): it holds
-the encoder to what the header asks, call by call, refuses a call or stays
-silent when a test says so, and tells afterwards what it was asked and what
-was left with it. The stand-in was written from the same reading of the
+with a stand-in in the driver's place (`nvenc/stand_in.rs`), from the list
+of what a driver can be asked to the end of a session: it holds the encoder
+to what the header asks and to the order Apollo keeps, call by call,
+refuses a call or stays silent when a test says so, and tells afterwards
+what it was asked and what was left with it. `stand_in::in_place` puts it
+where an encoder looks for the driver, so that the trial before a stream,
+a stream of the captured screen, and the giving way to Windows' encoders
+after three failures run as on a PC that has the card. What only such a PC
+runs is kept small: finding the driver's program in Windows' folder and
+its two functions (`library`), and telling a card of NVIDIA's from another
+(`of_nvidia`). The stand-in was written from the same reading of the
 header as the encoder, so it shows that the encoder does what was meant,
 not that a driver takes it: a change to what the encoder asks of the driver
 is made in the stand-in too, and can only be tried on a PC that has such a
 card. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
 Windows' encoders used, to compare the two; the log names the encoder of
-each stream. A trial of it that takes Leto down leaves a note in the
-folder for temporary files (`leto-nvenc-trial-<codec>.txt`), and the same
-program then leaves that codec to Windows' encoders: a program built again
-tries again, and so does the same one once the note is deleted.
-`nvenc/api.rs` is written by `bindgen` from NVIDIA's header and
-is not edited by hand: the command is at its top, with the version of the
-header. A new header must keep `the_bits_are_where_the_header_puts_them`
+each stream, and again when a screen that was lost is captured again.
+After three failures in streams, none more than ten minutes after the one
+before, it is left alone until Leto starts again. A trial of it that takes
+Leto down leaves a note in the folder for temporary files
+(`leto-nvenc-trial-<codec>.txt`), and the same program then leaves that
+codec to Windows' encoders: a program built again tries again, and so does
+the same one once the note is deleted. `nvenc/api.rs` is written by
+`bindgen` from NVIDIA's header and is not edited by hand: the command is at
+its top, with the version of the header. A new header must keep
+`the_bits_are_where_the_header_puts_them`
 green, and the versions of the structures in `nvenc.rs` are then read
 again from it.
 

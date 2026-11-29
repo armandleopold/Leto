@@ -31,7 +31,8 @@ pub enum Standard {
     Rec601,
     /// BT.709, of high definition.
     Rec709,
-    /// BT.2020, of screens with more colours.
+    /// BT.2020, of screens with more colours, whose pictures take ten bits
+    /// for each number: no device is given it yet.
     Rec2020,
 }
 
@@ -47,10 +48,14 @@ pub struct Colours {
 impl Colours {
     /// What a client of Sunshine writes in `encoderCscMode`: the standard,
     /// then one bit for the whole range.
+    ///
+    /// A device that asks for BT.2020 is given BT.709, and told so in the
+    /// stream: BT.2020 goes with pictures of ten bits, which are not made
+    /// here yet. Sunshine and Apollo answer the same
+    /// (`video_colorspace.cpp`).
     pub const fn from_csc_mode(mode: u32) -> Self {
         let standard = match mode >> 1 {
-            1 => Standard::Rec709,
-            2 => Standard::Rec2020,
+            1 | 2 => Standard::Rec709,
             _ => Standard::Rec601,
         };
         Self { standard, full: mode & 1 == 1 }
@@ -146,8 +151,8 @@ pub struct ScreenStream {
 
 impl ScreenStream {
     /// The codecs this PC encodes its screen in. Empty where it shares no
-    /// screen. Looked for once, which starts each encoder: it can take a
-    /// second.
+    /// screen. Looked for until a screen is there, then remembered: it
+    /// starts each encoder, which can take a second.
     pub fn encodable() -> Codecs {
         #[cfg(windows)]
         return windows::encodable();
@@ -217,7 +222,9 @@ mod tests {
         assert_eq!(Colours::from_csc_mode(0), Colours::default());
         assert_eq!(Colours::from_csc_mode(1), Colours { standard: Standard::Rec601, full: true });
         assert_eq!(Colours::from_csc_mode(2), Colours { standard: Standard::Rec709, full: false });
-        assert_eq!(Colours::from_csc_mode(5), Colours { standard: Standard::Rec2020, full: true });
+        // BT.2020 is for pictures of ten bits: BT.709 is given in its place.
+        assert_eq!(Colours::from_csc_mode(4), Colours { standard: Standard::Rec709, full: false });
+        assert_eq!(Colours::from_csc_mode(5), Colours { standard: Standard::Rec709, full: true });
     }
 
     #[test]
