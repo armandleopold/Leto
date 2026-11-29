@@ -107,6 +107,19 @@ in the `host` folder next to the settings. The tests of capturing and
 encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only,
 on its card made of software.
 
+On a card of NVIDIA the screen is encoded by the card's own encoder, spoken
+to itself (`crates/leto-media/src/screen/windows/nvenc.rs`, set as Apollo's
+`src/nvenc/nvenc_base.cpp` sets it). No machine that builds or tests Leto
+has such a card: what its tests check are the numbers it is set with, and a
+change to what it asks of the driver can only be tried on a PC that has
+one. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
+Windows' encoders used, to compare the two; the log names the encoder of
+each stream. `nvenc/api.rs` is written by `bindgen` from NVIDIA's header and
+is not edited by hand: the command is at its top, with the version of the
+header. A new header must keep `the_bits_are_where_the_header_puts_them`
+green, and the versions of the structures in `nvenc.rs` are then read
+again from it.
+
 The app that shares a PC takes a microphone when the PC has a virtual cable
 to play it on, which only Windows has. Anywhere else, `LETO_CABLE=<name of
 a sound output>` in the app's environment names one: with PulseAudio, a

@@ -262,19 +262,22 @@ Progress:
   itself" on "This PC" makes this PC a host of its own on port 48089: a
   device pairs with a PIN typed there, sees the main screen and hears what
   the PC plays. On Windows the screen is captured as the graphics card
-  shows it and encoded by the card's own encoder through Media Foundation
-  (H.264, H.265), or by Windows on the processor. The keyboard and the
+  shows it and encoded by the card's own encoder (H.264, H.265): the one
+  of an NVIDIA card is spoken to itself (NVENC), set as Apollo sets it for
+  the least delay, and those of the other cards through Media Foundation,
+  or Windows encodes on the processor. The keyboard and the
   mouse of the device are the PC's own, and its gamepads are plugged into
   the PC as Xbox 360 gamepads, where the PC has the ViGEmBus driver that
   Apollo and Sunshine install. In the pipeline, the drawing of
   a screen as brightness and colours and Windows' own encoder run on a card
   made of software, and the host is paired with and restarted with a test
-  card for a screen. The encoder of a real card, the sound, the keyboard
-  and mouse of a real PC and a gamepad plugged through the driver were
-  never run. See
+  card for a screen. The encoder of a real card, NVIDIA's own above all,
+  the sound, the keyboard and mouse of a real PC and a gamepad plugged
+  through the driver were never run. See
   [architecture.md](architecture.md#a-pc-shared-by-leto-itself).
 - Next for it: apps and a screen made for each device, until Apollo can be
-  switched off.
+  switched off, and telling the encoder of NVIDIA which pictures a device
+  lost, as Apollo does, so that a lost picture does not cost a whole one.
 
 The plan:
 

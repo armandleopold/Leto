@@ -749,7 +749,7 @@ fn text(activate: &IMFActivate, what: &GUID) -> Option<String> {
 }
 
 /// The number of the maker of the card of `device`.
-fn vendor(device: &ID3D11Device) -> Option<u32> {
+pub(super) fn vendor(device: &ID3D11Device) -> Option<u32> {
     // SAFETY: plain questions to the device about its card.
     unsafe { Some(device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?.VendorId) }
 }

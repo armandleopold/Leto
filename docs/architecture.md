@@ -964,15 +964,42 @@ pairs with as with a Sunshine. It is made of four parts.
   desktop duplication, `screen/windows/capture.rs`), the card draws it as
   brightness and colours (NV12) at the size the device asked for, fitted in
   the middle when the shapes differ (`convert.rs`), in the colours the
-  device asked for (`encoderCscMode`), and an encoder of Media Foundation
-  takes it from there (`encode.rs`): the one the maker of the card ships
-  with its driver, which reaches NVIDIA's, AMD's and Intel's alike, with
-  the picture never leaving the card, and otherwise Microsoft's own H.264
-  encoder on the processor. H.264 and H.265 are offered where an encoder
+  device asked for (`encoderCscMode`), and an encoder takes it from there,
+  with the picture never leaving the card. On a card of NVIDIA that is the
+  card's own encoder, spoken to itself (NVENC, `nvenc.rs`, described
+  below). On the other cards, and when that one fails, it is an encoder of
+  Media Foundation (`encode.rs`): the one the maker of the card ships with
+  its driver, which reaches NVIDIA's, AMD's and Intel's alike, and
+  otherwise Microsoft's own H.264 encoder on the processor, which reads the
+  picture back to memory. H.264 and H.265 are offered where an encoder
   starts; AV1 only with `LETO_HOST_AV1` set, until it was seen from a real
   card. A picture is sent when the screen changes, no more often than the
   device asked, and a still screen ten times a second. A whole picture is
   made when a device asks for one, and otherwise never.
+- The encoder of an NVIDIA card (`screen/windows/nvenc.rs`) is a program of
+  its driver, `nvEncodeAPI64.dll`, loaded from Windows' own folder when the
+  card that shows the screen is NVIDIA's. Leto sets it as Apollo and
+  Sunshine do (`src/nvenc/nvenc_base.cpp` there), whose settings years of
+  streams have tuned: the fastest preset (P1) tuned for the least delay
+  (ultra low latency), a first look at a quarter of the size (two passes),
+  the same number of bits every second (CBR) with room for one picture
+  only, so that no picture is larger than its share and waits on the
+  network for the one before, no picture that waits for a later one, one
+  slice a picture, the colours said in the stream as the device asked for
+  them, and a whole picture only when one is asked for. Each picture is
+  made from the one before and from no older one. As they do, Leto speaks
+  the oldest version of the driver's interface that knows the codec, 11.0,
+  and 12.0 for AV1, so that a driver of some years ago answers. The
+  structures of that interface are not written by hand: `bindgen` writes
+  them from NVIDIA's header (`nvenc/api.rs`, which says how at its top),
+  and their sizes and the places of their fields are checked when Leto is
+  compiled. Before a stream uses it, the encoder takes two pictures of
+  nothing all the way through, once for each codec, and the first must be
+  one a decoder can start with. When that fails, and when three pictures
+  in a row fail in a stream, Windows' encoders are used as before until
+  Leto starts again, and the log says which call the driver refused.
+  `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is
+  the way to compare the two.
 - The sound is `leto_media::Played`: what the default sound output plays,
   as Windows hands it over (WASAPI loopback, through cpal), mixed to two
   channels, brought to 48 kHz and encoded with Opus in packets of five
@@ -1013,6 +1040,10 @@ the same PC after a restart. A device pairs with a PIN typed on the card of
 What it does not do yet:
 
 - Take the touches of a device or its pen, or make its gamepads shake.
+- Go on without a whole picture after a device lost some. Apollo tells the
+  encoder of NVIDIA which pictures were lost, and it makes the next one
+  from an older picture the device still has. Leto makes a whole picture,
+  which is larger or coarser for a moment.
 - Show the pointer of the PC. Windows draws it apart from the screen it
   hands over. A Leto shows its own pointer by default; a Moonlight shows
   none unless it draws its own.
@@ -1031,7 +1062,11 @@ the numbers, encoded by Windows and decoded again; the host is paired with
 and restarted with the test card for a screen, and what a device does
 with its keyboard and mouse is seen handed over and let go. Capturing a
 real screen, the encoders of real cards, the sound, and moving the keyboard
-and the mouse of a real PC were never run. With
+and the mouse of a real PC were never run. Of the encoder of NVIDIA the
+pipeline checks the numbers it is set with, the places of the bits in its
+structures, and that a PC without the driver is told so and uses Windows'
+encoders: no machine that builds or tests Leto has such a card, and not
+one picture was encoded by it there. With
 `LETO_HOST_SCREEN=card` in its environment the app streams the test card
 and its melody instead, on any system.
 
@@ -1087,6 +1122,11 @@ accepted for dependencies and the pipeline rejects anything else, along with
 known security advisories. An advisory can only be accepted in `deny.toml`
 with a comment that says why it does not apply and when to remove it.
 
+One file is made from another's and is no crate: the structures of NVIDIA's
+encoder (`crates/leto-media/src/screen/windows/nvenc/api.rs`) are written
+from NVIDIA's header `nvEncodeAPI.h`, which NVIDIA gives under the MIT
+licence. Its notice is kept at the top of that file.
+
 ## Unsafe code
 
 `unsafe` is denied across the workspace. A crate that has to call the
@@ -1100,5 +1140,5 @@ Foundation and Direct3D 11, the drawing of pictures by the graphics card
 (`kept.rs`), which calls Direct3D 11 and the driver's sharing with OpenGL,
 the pictures the card shows itself (`straight.rs`), which calls
 Direct3D 11 and DXGI, and the screen of a shared PC (`screen/windows.rs` and
-the three files under it), which calls DXGI's desktop duplication,
-Direct3D 11 and Media Foundation's encoders.
+the files under it), which calls DXGI's desktop duplication, Direct3D 11,
+Media Foundation's encoders and the encoder of NVIDIA's driver.

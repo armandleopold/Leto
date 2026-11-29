@@ -51,6 +51,11 @@ windows = { version = "0.62", features = [
     # Pictures that stay on the card are shared with the window's OpenGL.
     "Win32_Graphics_OpenGL",
     "Win32_Media_MediaFoundation",
+    # The encoder of an NVIDIA card is a program of its driver, loaded when
+    # there is one, and it signals each picture it has encoded.
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
     "Win32_System_Com",
     # The settings of an encoder are given as the values scripts pass around.
     "Win32_System_Ole",

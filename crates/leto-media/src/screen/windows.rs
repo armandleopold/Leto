@@ -3,9 +3,10 @@
 //! Three steps, each in a file of its own: Windows hands over the picture
 //! the card shows (`capture.rs`), the card draws it as brightness and
 //! colours at the size asked for (`convert.rs`), and an encoder takes it
-//! from there (`encode.rs`). With the encoder of the card the picture never
-//! leaves it. With Microsoft's encoder, on the processor, it is read back
-//! to memory first.
+//! from there: the one of an NVIDIA card, spoken to itself (`nvenc.rs`),
+//! and otherwise one of Media Foundation (`encode.rs`). With the encoder
+//! of the card the picture never leaves it. With Microsoft's encoder, on
+//! the processor, it is read back to memory first.
 
 use std::{
     collections::VecDeque,
@@ -21,7 +22,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use self::{
     capture::Capture,
     convert::{Converter, Target},
-    encode::{Encoder, Input},
+    encode::Input,
 };
 use crate::{
     Error,
@@ -31,6 +32,67 @@ use crate::{
 mod capture;
 mod convert;
 mod encode;
+mod nvenc;
+
+/// What encodes the pictures of one stream: the card of NVIDIA spoken to
+/// itself where there is one, as Apollo does, and otherwise what Windows
+/// has for the card or for the processor.
+enum Encoder {
+    Nvidia(nvenc::Encoder),
+    Windows(encode::Encoder),
+}
+
+impl Encoder {
+    fn new(device: &ID3D11Device, wanted: &Wanted) -> Result<Self, Error> {
+        // Only once the card was seen to encode two pictures that way.
+        if nvenc::tried() && nvenc::proven(device, wanted.codec) {
+            match nvenc::Encoder::new(device, wanted) {
+                Ok(encoder) => return Ok(Self::Nvidia(encoder)),
+                Err(error) => log::warn!("{error}: Windows' own encoders are tried instead"),
+            }
+        }
+        encode::Encoder::new(device, wanted).map(Self::Windows)
+    }
+
+    fn on_card(&self) -> bool {
+        match self {
+            Self::Nvidia(encoder) => encoder.on_card(),
+            Self::Windows(encoder) => encoder.on_card(),
+        }
+    }
+
+    fn described(&self) -> String {
+        match self {
+            Self::Nvidia(encoder) => encoder.described(),
+            Self::Windows(encoder) => encoder.described(),
+        }
+    }
+
+    fn encode(&mut self, input: Input<'_>, whole: bool) -> Result<(), Error> {
+        match self {
+            Self::Nvidia(encoder) => {
+                let encoded = encoder.encode(input, whole);
+                nvenc::note(encoded.is_ok());
+                encoded
+            }
+            Self::Windows(encoder) => encoder.encode(input, whole),
+        }
+    }
+
+    fn take(&mut self) -> Option<(bool, &[u8])> {
+        match self {
+            Self::Nvidia(encoder) => encoder.take(),
+            Self::Windows(encoder) => encoder.take(),
+        }
+    }
+
+    fn has_one(&self) -> bool {
+        match self {
+            Self::Nvidia(encoder) => encoder.has_one(),
+            Self::Windows(encoder) => encoder.has_one(),
+        }
+    }
+}
 
 /// A screen that stays the same is sent again this often: a device that
 /// gets nothing cannot tell a still screen from a lost PC.
