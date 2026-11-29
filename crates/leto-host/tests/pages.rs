@@ -8,6 +8,7 @@
 
 use std::{
     fs,
+    net::TcpListener,
     path::PathBuf,
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -17,7 +18,7 @@ use leto_host::{
     apollo::{Apollo, EVERY_RIGHT, RIGHTS},
     pages::{Error, Pages},
 };
-use leto_testhost::{ApolloPages, FakeHost, Options, permission};
+use leto_testhost::{ApolloPages, Host, Options, permission};
 
 /// A fresh folder per test, gone with it.
 struct Folder(PathBuf);
@@ -43,26 +44,38 @@ impl Drop for Folder {
 }
 
 /// An Apollo paired with `devices` devices, each with what Apollo gives a
-/// new one, its folder, and its pages: any port that has the next one free.
-fn apollo(devices: usize) -> (FakeHost, Folder, ApolloPages, Vec<Folder>) {
-    loop {
-        let host =
-            FakeHost::start_with(Options { camera: None, microphone: false, ..Options::default() });
-        let settings: Vec<Folder> = (0..devices).map(|_| Folder::new("device")).collect();
-        for settings in &settings {
-            let client = Client::open(&settings.0).unwrap();
-            let added = client.add(&host.address()).unwrap();
-            let pin = client.new_pin().unwrap();
-            host.type_pin(pin);
-            client.pair(&added.id, pin).unwrap();
-        }
+/// new one, its folder, and its pages on the port after its own.
+fn apollo(devices: usize) -> (Host, Folder, ApolloPages, Vec<Folder>) {
+    let (host, folder, pages) = loop {
+        // The port after the host's own is held while the host takes its
+        // other ports, any free ones: Windows hands those out in order, and
+        // the first of them would be the one the pages need.
+        let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = first.local_addr().unwrap().port();
+        let Some(after) = port.checked_add(1) else { continue };
+        let Ok(held) = TcpListener::bind(("127.0.0.1", after)) else { continue };
+        drop(first);
+        let options = Options { port, camera: None, microphone: false, ..Options::default() };
+        // Another test may have taken the port in between: another one, then.
+        let Ok(host) = Host::start(options) else { continue };
         let folder = Folder::new("apollo");
         host.write_apollo_folder(&folder.0, Some(permission::DEFAULT)).unwrap();
-        // The next port may be another test's: another host, then.
+        drop(held);
         if let Ok(pages) = ApolloPages::start(&folder.0, "owner", "secret") {
-            return (host, folder, pages, settings);
+            break (host, folder, pages);
         }
+    };
+    let settings: Vec<Folder> = (0..devices).map(|_| Folder::new("device")).collect();
+    for settings in &settings {
+        let client = Client::open(&settings.0).unwrap();
+        let added = client.add(&host.address()).unwrap();
+        let pin = client.new_pin().unwrap();
+        host.type_pin(pin);
+        client.pair(&added.id, pin).unwrap();
     }
+    // Once more, with the devices: the pages read them from the folder.
+    host.write_apollo_folder(&folder.0, Some(permission::DEFAULT)).unwrap();
+    (host, folder, pages, settings)
 }
 
 #[test]
