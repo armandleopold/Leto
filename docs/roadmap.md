@@ -3,7 +3,9 @@
 Four steps. Each one ends with something that can be used and tested on
 Windows, Android or the web, the three platforms available for manual tests.
 
-## 1. Foundations (this step)
+## 1. Foundations
+
+Done.
 
 - The repository: Cargo workspace, lint rules, `cargo xtask`, the pipeline.
 - A first app that starts on the desktop and in the browser, with the brand.
@@ -12,6 +14,8 @@ Windows, Android or the web, the three platforms available for manual tests.
   camera.
 
 ## 2. One client for Windows and the web
+
+Done. What it leaves for later is listed at the end of its progress.
 
 - Find hosts on the network, pair with a PIN, list apps, start a stream from a
   Sunshine or Apollo host, built on moonlight-common-rust.
@@ -198,6 +202,9 @@ Questions settled in this step:
 
 ## 3. The Android client
 
+Done: the Leto app on phones, Android TV and Fire TV. The next steps
+below stay open.
+
 - Started as the Leto app itself in a NativeActivity (`apps/leto-android`),
   rather than from Super Artemis: one Rust app everywhere, as the goal is.
   Super Artemis stays the reference for what a phone needs.
@@ -209,6 +216,8 @@ Questions settled in this step:
 - Move protocol code to the shared Rust core where it pays off.
 
 ## 4. The host
+
+In progress.
 
 Progress:
 

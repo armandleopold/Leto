@@ -19,24 +19,30 @@ Sunshine hosts.
 
 ## Status
 
-Very early. The app finds PCs that run Apollo or Sunshine, pairs with them,
-lists their apps and streams one: you see its picture, hear its sound and
-play with the keyboard and the mouse of your device. It does so as a desktop
-app, with gamepads too, and in a browser, through a small bridge that runs on
-your network. Both send the microphone of your device to a PC that takes
-one, which Apollo and Sunshine only do in special builds for now. Both show
-what your camera sees and whether your microphone hears you, on a screen of
-their own. Both also send the camera to a PC that takes one, which no Apollo
-or Sunshine does: that needs Leto on the PC, which is step 4.
-Nothing has been tried against a real PC yet, only against the stand-in host
-of the tests, and no real camera has been tried either.
+Young, and moving fast. The app finds PCs that run Apollo or Sunshine, pairs
+with them, lists their apps and streams one: you see its picture, hear its
+sound and play with the keyboard, the mouse and gamepads. It does so on
+Windows, Linux and macOS, on Android phones and TVs, and in a browser,
+through a small bridge that runs on your network. It sends the microphone
+and the camera of your device to a PC that takes them, and reaches a PC at
+home through a WireGuard tunnel of its own.
+
+On the PC, Leto runs beside Apollo or Sunshine: it receives the camera and
+the microphone of a device, and shows the devices Apollo is paired with and
+what each may do. Leto's own host, to replace them, comes next.
+
+Tried on real devices: the Windows app with a Windows 11 PC that runs
+Apollo (picture, keyboard and mouse), and the Android app on a phone (a
+stream at 720p, its microphone and its camera). The rest was checked
+against the stand-in host of the tests. See [leto.re](https://leto.re) for
+the details.
 
 | Step | State |
 |---|---|
 | 1. Foundations | Done |
-| 2. One client for Windows and the web | In progress |
-| 3. The Android client | Not started |
-| 4. The host, ported from Apollo | Not started |
+| 2. One client for Windows and the web | Done |
+| 3. The Android client | Done |
+| 4. The host, ported from Apollo | In progress |
 
 ## Goals
 
