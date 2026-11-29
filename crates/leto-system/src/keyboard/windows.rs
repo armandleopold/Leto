@@ -42,8 +42,7 @@ use windows_sys::Win32::{
         LibraryLoader::GetModuleHandleW,
         SystemInformation::GetTickCount,
         Threading::{
-            GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
-            THREAD_PRIORITY_HIGHEST,
+            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
         },
     },
     UI::{
@@ -51,10 +50,9 @@ use windows_sys::Win32::{
             GetAsyncKeyState, GetKeyboardLayout, MAPVK_VSC_TO_VK, MapVirtualKeyExW,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION,
-            HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, LLKHF_UP, MSG, PM_NOREMOVE,
-            PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
-            WH_KEYBOARD_LL, WM_APP, WM_TIMER, WM_USER,
+            CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer,
+            LLKHF_EXTENDED, LLKHF_UP, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer,
+            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_TIMER, WM_USER,
         },
     },
 };
@@ -396,9 +394,9 @@ unsafe extern "system" fn hear(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             down: event.flags & LLKHF_UP == 0,
         };
         #[cfg(test)]
-        let in_front = ANYWHERE.load(Ordering::Relaxed) || in_front();
+        let in_front = ANYWHERE.load(Ordering::Relaxed) || crate::shown::in_front();
         #[cfg(not(test))]
-        let in_front = in_front();
+        let in_front = crate::shown::in_front();
         // Only this thread ever borrows it; a key that comes while it does
         // is not Windows' to keep waiting.
         let verdict = HOOK.with(|state| {
@@ -455,21 +453,6 @@ pub fn letter_at(scan: u16) -> Option<char> {
     // SAFETY: any number, with a layout Windows gave.
     let virtual_key = unsafe { MapVirtualKeyExW(u32::from(scan), MAPVK_VSC_TO_VK, layout) };
     u8::try_from(virtual_key).ok().filter(u8::is_ascii_uppercase).map(char::from)
-}
-
-/// Whether a window of this program is the one in front, the one that gets
-/// the keys.
-fn in_front() -> bool {
-    // SAFETY: no arguments.
-    let window = unsafe { GetForegroundWindow() };
-    if window.is_null() {
-        return false;
-    }
-    let mut process = 0;
-    // SAFETY: `window` is a window handle, and `process` a number to write.
-    unsafe { GetWindowThreadProcessId(window, &mut process) };
-    // SAFETY: no arguments.
-    process == unsafe { GetCurrentProcessId() }
 }
 
 #[cfg(test)]

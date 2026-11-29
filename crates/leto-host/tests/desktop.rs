@@ -17,10 +17,10 @@ use std::{
 use leto_client::{Client, Counter, StreamSettings};
 use leto_core::{
     engine::{Codec, Codecs},
-    input::{Input, Key, Modifiers, MouseButton},
+    input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
 };
 use leto_host::{
-    desktop::{DESKTOP, Shared, Sharing},
+    desktop::{Controlled, DESKTOP, Shared, Sharing},
     server::{Card, Controls, Tune},
 };
 
@@ -81,7 +81,7 @@ fn share(folder: &Folder, port: u16) -> Shared {
     share_with(folder, port, &Arc::new(Told::default()))
 }
 
-fn share_with(folder: &Folder, port: u16, controls: &Arc<Told>) -> Shared {
+fn share_with<C: Controls + 'static>(folder: &Folder, port: u16, controls: &Arc<C>) -> Shared {
     let sharing = Sharing {
         name: "Bureau".to_owned(),
         port,
@@ -209,4 +209,77 @@ fn what_a_device_does_is_handed_to_the_pc_and_let_go_when_its_stream_ends() {
         assert!(left.elapsed() < Duration::from_secs(20), "nothing was let go");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn the_gamepads_of_a_device_are_plugged_into_the_pc_for_as_long_as_its_stream() {
+    // Windows plugs gamepads through a driver that no runner of the
+    // pipeline has: there the stream is only seen to live with them.
+    // Elsewhere nothing is plugged, and what would be is counted.
+    let plugs = !cfg!(windows) || leto_system::pads::driver();
+    let (kept, settings) = (Folder::new("pads"), Folder::new("paddy"));
+    let client = Client::open(&settings.0).unwrap();
+    let controlled = Arc::new(Controlled::default());
+    let shared = share_with(&kept, free_port(), &controlled);
+
+    let added = client.add(&shared.host().address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    shared.host().type_pin(pin);
+    let paired = client.pair(&added.id, pin).unwrap();
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), |_| {}).unwrap();
+
+    // Two gamepads, as two people on one device play.
+    let pressed = GamepadState {
+        buttons: GamepadButtons::A,
+        left_stick: [0.5, -0.5],
+        right_trigger: 1.0,
+        ..GamepadState::default()
+    };
+    for number in 0..2 {
+        session.send(Input::GamepadArrived { number, kind: GamepadKind::Xbox }).unwrap();
+        session.send(Input::Gamepad { number, state: pressed }).unwrap();
+    }
+    let wait = |until: &dyn Fn(usize) -> bool, what: &str| {
+        let asked = Instant::now();
+        while !until(controlled.gamepads()) {
+            assert!(
+                asked.elapsed() < Duration::from_secs(20),
+                "{what}: {} gamepads are plugged",
+                controlled.gamepads()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if plugs {
+        wait(&|plugged| plugged == 2, "two arrived");
+        // One is put down.
+        session.send(Input::GamepadLeft { number: 0 }).unwrap();
+        wait(&|plugged| plugged == 1, "one left");
+    } else {
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(controlled.gamepads(), 0);
+    }
+    // The stream goes on with or without them.
+    let before = session.arrived().pictures;
+    let asked = Instant::now();
+    while session.arrived().pictures <= before {
+        assert!(asked.elapsed() < Duration::from_secs(20), "the pictures stopped");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // The device leaves with a gamepad in hand, a button down.
+    drop(session);
+    wait(&|plugged| plugged == 0, "the stream ended");
 }

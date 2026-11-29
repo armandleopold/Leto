@@ -3,7 +3,8 @@
 //! of a device that asks to pair. See `leto_host::desktop`.
 //!
 //! It is a trial beside Apollo, on ports of its own. A device watches,
-//! listens and uses the keyboard and the mouse; gamepads come next.
+//! listens, uses the keyboard and the mouse, and plays with its gamepads
+//! where the PC has the driver that plugs them.
 
 use std::{
     io,
@@ -27,12 +28,19 @@ use leto_host::{
     server::{Card, Tune},
 };
 
+use leto_system::pads;
+
 use super::{card, dot};
 use crate::{theme, ui::widgets};
 
 /// The folder of Leto's settings that holds who this PC is as a host, and
 /// the devices paired with it.
 const FOLDER: &str = "host";
+
+/// What the card says on a PC without the driver that plugs gamepads.
+const NO_GAMEPADS: &str = "Gamepads are not passed on: this PC lacks the ViGEmBus driver that \
+                           plugs them. Apollo and Sunshine install it; so does its own installer, \
+                           at github.com/nefarius/ViGEmBus/releases. Stream again once it is there.";
 
 /// How often the card looks at what changed while nobody touches it.
 const GLANCE: Duration = Duration::from_millis(250);
@@ -55,11 +63,15 @@ pub struct Own {
     /// The address of this PC on its network, for the person to type on a
     /// device.
     address: Option<IpAddr>,
+    /// Whether the gamepads of a device can be plugged into this PC: true
+    /// where the driver that does it answers, and where there is nothing
+    /// to say about it.
+    gamepads: bool,
 }
 
 impl Default for Own {
     fn default() -> Self {
-        Self { state: State::Off, pin: String::new(), address: None }
+        Self { state: State::Off, pin: String::new(), address: None, gamepads: true }
     }
 }
 
@@ -73,7 +85,13 @@ impl Own {
                 self.pin.clear();
             }
             (State::Starting(started), true) => match started.try_recv() {
-                Ok(Ok(shared)) => self.state = State::Running(shared),
+                Ok(Ok(shared)) => {
+                    self.gamepads = !pads::possible() || pads::driver();
+                    if !self.gamepads {
+                        log::warn!("no ViGEmBus driver on this PC: gamepads will not be plugged");
+                    }
+                    self.state = State::Running(shared);
+                }
                 Ok(Err(error)) => self.stopped(&error),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
@@ -129,7 +147,7 @@ impl Own {
                             "A trial: Leto streams the screen and the sound of this PC \
                              itself, with no Apollo and no Sunshine. It uses ports of its \
                              own, so both run side by side. A device sees the screen, hears \
-                             the PC and uses its keyboard and mouse. Gamepads come next.",
+                             the PC, uses its keyboard and mouse, and plays with its gamepads.",
                         ))
                         .wrap(),
                     );
@@ -156,7 +174,7 @@ impl Own {
                 }
                 State::Running(shared) => {
                     ui.add_space(6.0);
-                    running(ui, shared, self.address, &mut self.pin);
+                    running(ui, shared, self.address, self.gamepads, &mut self.pin);
                     ui.ctx().request_repaint_after(GLANCE);
                 }
             }
@@ -186,7 +204,13 @@ fn share(folder: &Path, sharing: &Sharing) -> io::Result<Shared> {
 
 /// What a PC that is streamed says of itself, and the PIN of a device that
 /// asks.
-fn running(ui: &mut Ui, shared: &Shared, address: Option<IpAddr>, pin: &mut String) {
+fn running(
+    ui: &mut Ui,
+    shared: &Shared,
+    address: Option<IpAddr>,
+    gamepads: bool,
+    pin: &mut String,
+) {
     let host = shared.host();
     ui.horizontal(|ui| {
         dot(ui, theme::ready());
@@ -218,6 +242,9 @@ fn running(ui: &mut Ui, shared: &Shared, address: Option<IpAddr>, pin: &mut Stri
         ),
     };
     ui.add(egui::Label::new(widgets::dim(reached)).wrap());
+    if !gamepads {
+        ui.add(egui::Label::new(RichText::new(NO_GAMEPADS).color(theme::problem())).wrap());
+    }
 
     if !host.awaits_pin() {
         pin.clear();

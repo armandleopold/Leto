@@ -22,14 +22,39 @@ pub fn show(window: isize) {
     let _ = window;
 }
 
+/// Whether a window of this program is the one in front, the one that gets
+/// the keys. Asked of Windows itself, so that it is known while the window
+/// is hidden and nothing draws. Elsewhere it is taken to be.
+pub fn in_front() -> bool {
+    #[cfg(windows)]
+    return windows::in_front();
+    #[cfg(not(windows))]
+    true
+}
+
 #[cfg(windows)]
 mod windows {
     use windows_sys::Win32::{
         Foundation::HWND,
+        System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{
-            IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+            GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW,
+            SetForegroundWindow, ShowWindow,
         },
     };
+
+    pub fn in_front() -> bool {
+        // SAFETY: no arguments.
+        let window = unsafe { GetForegroundWindow() };
+        if window.is_null() {
+            return false;
+        }
+        let mut process = 0;
+        // SAFETY: `window` is a window handle, and `process` a number to write.
+        unsafe { GetWindowThreadProcessId(window, &mut process) };
+        // SAFETY: no arguments.
+        process == unsafe { GetCurrentProcessId() }
+    }
 
     pub fn hide(window: isize) {
         // SAFETY: a handle that is no window's makes these calls fail, and

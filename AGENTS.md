@@ -94,7 +94,10 @@ forget who signed in. `crates/leto-host/tests/pages.rs` tries all of it.
 
 "Stream this PC with Leto itself", on the same screen, makes the app a host
 of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
-a Windows PC, with no Apollo. Anywhere else, `LETO_HOST_SCREEN=card` in the
+a Windows PC, its keyboard and mouse, and the gamepads of a device plugged
+into it through the ViGEmBus driver (`leto_system::pads`; no runner has
+that driver, so only a PC that has it plugs one), with no Apollo. Anywhere
+else, `LETO_HOST_SCREEN=card` in the
 app's environment has it stream the test card and its melody, which is
 enough to try the card of "This PC" and its PIN: `leto-cli add
 127.0.0.1:48089`, `leto-cli pair 127.0.0.1:48089 --pin 1234`, type the PIN

@@ -372,6 +372,16 @@ impl Backend {
                         sent.input([pads::as_chosen(input, chosen.load(Ordering::Relaxed))]);
                     },
                     move |press| {
+                        // Only the window in front is led by a gamepad, as
+                        // by a keyboard. Behind another, or put away beside
+                        // the clock, Leto would act on what is played in a
+                        // game: with the gamepads of a device plugged into
+                        // this PC, on what that device plays. And a window
+                        // put away draws nothing, so the presses would wait
+                        // for it to come back.
+                        if !leto_system::shown::in_front() {
+                            return;
+                        }
                         pressed.lock().unwrap_or_else(PoisonError::into_inner).push(press);
                         woken.request_repaint();
                     },

@@ -8,13 +8,13 @@
 //! Apollo while it is being tried, keeps who it is and its paired devices
 //! in a folder, and announces itself on the network as hosts do.
 //!
-//! The keyboard and the mouse of a device become the PC's own
-//! ([`Keyboard`]).
+//! The keyboard and the mouse of a device become the PC's own, and its
+//! gamepads are plugged into the PC ([`Controlled`]).
 //!
-//! Only Windows captures its screen and its sound, and lets its keyboard
-//! and mouse be moved, for now. What a shared PC does not do yet is in
-//! `docs/roadmap.md`: take the gamepads of a device, start apps, and make
-//! a screen for a device.
+//! Only Windows captures its screen and its sound, lets its keyboard and
+//! mouse be moved and has gamepads plugged, for now. What a shared PC does
+//! not do yet is in `docs/roadmap.md`: start apps, and make a screen for a
+//! device.
 
 use std::{
     io,
@@ -26,7 +26,7 @@ use std::{
 
 use leto_core::{engine::Codecs, input::Input};
 use leto_media::{Colours, Played, ScreenStream, Wanted};
-use leto_system::hands::Hands;
+use leto_system::{hands::Hands, pads::Pads};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::server::{
@@ -160,17 +160,39 @@ impl Packets for Listened {
 }
 
 /// The keyboard and the mouse of this PC, in the hands of the device that
-/// watches it.
+/// watches it, and the gamepads of that device, plugged into this PC.
 #[derive(Debug, Default)]
-pub struct Keyboard(Mutex<Hands>);
+pub struct Controlled {
+    hands: Mutex<Hands>,
+    pads: Mutex<Pads>,
+}
 
-impl Controls for Keyboard {
+impl Controlled {
+    /// How many gamepads of the device are plugged into this PC.
+    pub fn gamepads(&self) -> usize {
+        self.pads.lock().unwrap_or_else(PoisonError::into_inner).plugged()
+    }
+}
+
+impl Controls for Controlled {
     fn take(&self, input: Input) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take(input);
+        match input {
+            Input::GamepadArrived { .. } | Input::Gamepad { .. } | Input::GamepadLeft { .. } => {
+                self.pads.lock().unwrap_or_else(PoisonError::into_inner).take(input);
+            }
+            Input::Key { .. }
+            | Input::MouseMove { .. }
+            | Input::MousePosition { .. }
+            | Input::MouseButton { .. }
+            | Input::Scroll { .. } => {
+                self.hands.lock().unwrap_or_else(PoisonError::into_inner).take(input);
+            }
+        }
     }
 
     fn let_go(&self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).release();
+        self.hands.lock().unwrap_or_else(PoisonError::into_inner).release();
+        self.pads.lock().unwrap_or_else(PoisonError::into_inner).release();
     }
 }
 
@@ -293,14 +315,14 @@ impl Shared {
                 },
             ));
         }
-        let keyboard: Arc<dyn Controls> = Arc::new(Keyboard::default());
+        let controlled: Arc<dyn Controls> = Arc::new(Controlled::default());
         Self::start_with(
             folder,
             sharing,
             encodes,
             Arc::new(Desktop),
             Arc::new(Speakers),
-            Some(keyboard),
+            Some(controlled),
         )
     }
 

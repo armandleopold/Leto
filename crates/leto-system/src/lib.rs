@@ -33,6 +33,7 @@ pub mod keyboard;
 #[cfg(target_os = "android")]
 pub mod opus;
 pub mod orientation;
+pub mod pads;
 pub mod pane;
 pub mod permission;
 pub mod shown;

@@ -264,14 +264,17 @@ Progress:
   the PC plays. On Windows the screen is captured as the graphics card
   shows it and encoded by the card's own encoder through Media Foundation
   (H.264, H.265), or by Windows on the processor. The keyboard and the
-  mouse of the device are the PC's own. In the pipeline, the drawing of
+  mouse of the device are the PC's own, and its gamepads are plugged into
+  the PC as Xbox 360 gamepads, where the PC has the ViGEmBus driver that
+  Apollo and Sunshine install. In the pipeline, the drawing of
   a screen as brightness and colours and Windows' own encoder run on a card
   made of software, and the host is paired with and restarted with a test
-  card for a screen. Capturing a real screen, the encoder of a real card,
-  the sound and the keyboard and mouse of a real PC were never run. See
+  card for a screen. The encoder of a real card, the sound, the keyboard
+  and mouse of a real PC and a gamepad plugged through the driver were
+  never run. See
   [architecture.md](architecture.md#a-pc-shared-by-leto-itself).
-- Next for it: the gamepads of a device, then
-  apps and a screen made for each device, until Apollo can be switched off.
+- Next for it: apps and a screen made for each device, until Apollo can be
+  switched off.
 
 The plan:
 

@@ -988,6 +988,19 @@ pairs with as with a Sunshine. It is made of four parts.
   another shape. What a device held is let go when its stream ends. An
   ordinary program does not reach the windows of programs started as
   administrator: Leto started as administrator does.
+- The gamepads of a device are plugged into the PC (`leto_system::pads`).
+  Windows lets no ordinary program be a gamepad: the ViGEmBus driver is one
+  for it, the driver Sunshine and Apollo use and install, which Leto talks
+  to itself. Each gamepad of the device becomes an Xbox 360 gamepad, which
+  every game understands, when it arrives or at the first thing it does,
+  and is unplugged when it leaves and when the stream ends. Without the
+  driver nothing is plugged, and the card of "This PC" says so. A
+  PlayStation gamepad is an Xbox one on the PC, and what a game makes a
+  gamepad feel is not sent back to the device.
+- A gamepad leads Leto's own screens only while its window is the one in
+  front (`leto_system::shown::in_front`): on a PC that is shared, the
+  gamepads plugged for a device are gamepads of the PC, and Leto beside the
+  clock must not act on what is played in a game.
 
 It answers on port 48089, a hundred above the port of Apollo and Sunshine,
 with its other ports counted from it as theirs are, so both run on one PC.
@@ -999,7 +1012,7 @@ the same PC after a restart. A device pairs with a PIN typed on the card of
 
 What it does not do yet:
 
-- Take the gamepads of a device, its touches or its pen.
+- Take the touches of a device or its pen, or make its gamepads shake.
 - Show the pointer of the PC. Windows draws it apart from the screen it
   hands over. A Leto shows its own pointer by default; a Moonlight shows
   none unless it draws its own.
