@@ -998,6 +998,13 @@ pairs with as with a Sunshine. It is made of four parts.
   one a decoder can start with. When that fails, and when three pictures
   in a row fail in a stream, Windows' encoders are used as before until
   Leto starts again, and the log says which call the driver refused.
+  While a codec is tried, a note of it lies in Windows' folder for what
+  does not last (`leto-nvenc-trial-<codec>.txt`). A driver that takes Leto
+  down with it in the trial, or never answers, leaves that note behind:
+  the same Leto then uses Windows' encoders for that codec at its next
+  starts and says so in the log, until the note is deleted or a newer Leto
+  is run. Without it, a PC set to be streamed would lose its Leto at every
+  start, before anyone could switch that off.
   `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is
   the way to compare the two.
 - The sound is `leto_media::Played`: what the default sound output plays,

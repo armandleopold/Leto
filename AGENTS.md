@@ -120,7 +120,11 @@ not that a driver takes it: a change to what the encoder asks of the driver
 is made in the stand-in too, and can only be tried on a PC that has such a
 card. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
 Windows' encoders used, to compare the two; the log names the encoder of
-each stream. `nvenc/api.rs` is written by `bindgen` from NVIDIA's header and
+each stream. A trial of it that takes Leto down leaves a note in the
+folder for temporary files (`leto-nvenc-trial-<codec>.txt`), and the same
+program then leaves that codec to Windows' encoders: a program built again
+tries again, and so does the same one once the note is deleted.
+`nvenc/api.rs` is written by `bindgen` from NVIDIA's header and
 is not edited by hand: the command is at its top, with the version of the
 header. A new header must keep `the_bits_are_where_the_header_puts_them`
 green, and the versions of the structures in `nvenc.rs` are then read

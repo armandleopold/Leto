@@ -19,12 +19,14 @@
 
 use std::{
     ffi::c_void,
-    mem, ptr,
+    fs, mem,
+    path::{Path, PathBuf},
+    ptr,
     sync::{
         Mutex, Once, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use leto_core::engine::Codec;
@@ -285,10 +287,62 @@ pub fn note(encoded: bool) {
 /// The size of the pictures the encoder is tried with.
 const TRIAL: (u32, u32) = (1280, 720);
 
+/// Where it is written, for as long as a codec is tried, that it is: a
+/// driver that brings Leto down in the trial, or never answers it, leaves
+/// that note behind, and the Leto started next reads it. In Windows' folder
+/// for what does not last.
+fn note_of(codec: Codec) -> PathBuf {
+    let codec = match codec {
+        Codec::H264 => "h264",
+        Codec::H265 => "h265",
+        Codec::Av1 => "av1",
+    };
+    std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}.txt"))
+}
+
+/// What tells this Leto from another: the size of its program, and when
+/// it was written. A newer Leto tries again what an older one died of.
+fn this_leto() -> String {
+    std::env::current_exe()
+        .and_then(fs::metadata)
+        .map(|program| {
+            let written = program
+                .modified()
+                .ok()
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_secs());
+            format!("{} {written}", program.len())
+        })
+        .unwrap_or_default()
+}
+
+/// Runs `trial` with a note of it at `note` for as long as it runs, and
+/// gives what it said: or nothing, without running it, when a note of
+/// `this` Leto is there already, left by a trial that never came back.
+fn noted<T>(note: &Path, this: &str, trial: impl FnOnce() -> T) -> Option<T> {
+    if fs::read_to_string(note).is_ok_and(|left| left == this) {
+        return None;
+    }
+    // Without a note the trial is run all the same: a folder that cannot
+    // be written to is no reason to leave the card alone.
+    if let Err(error) = fs::write(note, this) {
+        log::debug!("no note of the trial at {}: {error}", note.display());
+    }
+    let said = trial();
+    let _ = fs::remove_file(note);
+    Some(said)
+}
+
 /// Whether the card of `device` was seen to encode `codec` with the
 /// encoder of NVIDIA: two pictures, a whole one and one made from it, are
 /// taken all the way through it, once for each codec. Whatever fails then
 /// fails before a stream, and Windows' own encoders are used as before.
+///
+/// Nothing here was ever answered by a card, so a trial that takes Leto
+/// down with it is thought of too: it leaves a note, and the same Leto
+/// does not try that codec again at its next starts. Without that, a PC
+/// set to be streamed would lose its Leto at every start, before anyone
+/// could switch that off.
 pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
     static PROVEN: Mutex<Vec<(Codec, bool)>> = Mutex::new(Vec::new());
     if vendor(device) != Some(NVIDIA) {
@@ -298,8 +352,9 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
     if let Some((_, known)) = proven.iter().find(|(tried, _)| *tried == codec) {
         return *known;
     }
-    let known = match trial(device, codec) {
-        Ok((said, took)) => {
+    let note = note_of(codec);
+    let known = match noted(&note, &this_leto(), || trial(device, codec)) {
+        Some(Ok((said, took))) => {
             log::info!(
                 "{said} encoded two trial pictures of {}x{}, the second in {:.1} ms",
                 TRIAL.0,
@@ -308,8 +363,16 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
             );
             true
         }
-        Err(error) => {
+        Some(Err(error)) => {
             log::warn!("{error}: Windows' own encoders are used for {}", codec.name());
+            false
+        }
+        None => {
+            log::warn!(
+                "the encoder of NVIDIA never came back from its trial the last time Leto ran:                  Windows' own encoders are used for {}. A newer Leto tries it again, and so does                  this one once {} is deleted",
+                codec.name(),
+                note.display()
+            );
             false
         }
     };
@@ -1123,6 +1186,37 @@ mod tests {
             }
             Err(error) => println!("{error}"),
         }
+    }
+
+    #[test]
+    fn a_trial_that_never_came_back_is_not_run_again_by_the_same_leto() {
+        let note = std::env::temp_dir()
+            .join(format!("leto-nvenc-trial-of-the-tests-{}.txt", std::process::id()));
+        let _ = fs::remove_file(&note);
+
+        // A trial that comes back leaves nothing behind, whatever it says:
+        // its note is there for as long as it runs, and no longer.
+        let said = noted(&note, "this Leto", || fs::read_to_string(&note).ok());
+        assert_eq!(said, Some(Some("this Leto".to_owned())));
+        assert!(!note.exists());
+
+        // One that never came back left its note: the same Leto does not
+        // run it again, and the note stays for its next start.
+        fs::write(&note, "this Leto").expect("a note");
+        let mut ran = false;
+        assert_eq!(noted(&note, "this Leto", || ran = true), None);
+        assert!(!ran && note.exists());
+
+        // Another Leto does, and takes the note away.
+        assert_eq!(noted(&note, "a newer Leto", || 1), Some(1));
+        assert!(!note.exists());
+
+        // Each codec has a note of its own, and this Leto says the same of
+        // itself each time.
+        assert_ne!(note_of(Codec::H264), note_of(Codec::H265));
+        assert_ne!(note_of(Codec::H265), note_of(Codec::Av1));
+        assert_eq!(this_leto(), this_leto());
+        assert!(!this_leto().is_empty(), "the program of the tests has a size");
     }
 
     // The codecs, the two ways of using them and the preset are not numbers
