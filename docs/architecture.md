@@ -1065,8 +1065,13 @@ real screen, the encoders of real cards, the sound, and moving the keyboard
 and the mouse of a real PC were never run. Of the encoder of NVIDIA the
 pipeline checks the numbers it is set with, the places of the bits in its
 structures, and that a PC without the driver is told so and uses Windows'
-encoders: no machine that builds or tests Leto has such a card, and not
-one picture was encoded by it there. With
+encoders. It also runs that encoder whole with a stand-in in the driver's
+place (`nvenc/stand_in.rs`), which holds it to what NVIDIA's header asks:
+the order of what it asks, what it does when the driver refuses a call,
+when a picture is late or comes out empty, and that it gives everything
+back at the end. The stand-in was written from the same reading of the
+header as the encoder, and no machine that builds or tests Leto has such a
+card: not one picture was encoded by a card of NVIDIA there. With
 `LETO_HOST_SCREEN=card` in its environment the app streams the test card
 and its melody instead, on any system.
 

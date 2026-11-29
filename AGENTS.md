@@ -110,9 +110,15 @@ on its card made of software.
 On a card of NVIDIA the screen is encoded by the card's own encoder, spoken
 to itself (`crates/leto-media/src/screen/windows/nvenc.rs`, set as Apollo's
 `src/nvenc/nvenc_base.cpp` sets it). No machine that builds or tests Leto
-has such a card: what its tests check are the numbers it is set with, and a
-change to what it asks of the driver can only be tried on a PC that has
-one. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
+has such a card. Its tests check the numbers it is set with, and run it
+whole with a stand-in in the driver's place (`nvenc/stand_in.rs`): it holds
+the encoder to what the header asks, call by call, refuses a call or stays
+silent when a test says so, and tells afterwards what it was asked and what
+was left with it. The stand-in was written from the same reading of the
+header as the encoder, so it shows that the encoder does what was meant,
+not that a driver takes it: a change to what the encoder asks of the driver
+is made in the stand-in too, and can only be tried on a PC that has such a
+card. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
 Windows' encoders used, to compare the two; the log names the encoder of
 each stream. `nvenc/api.rs` is written by `bindgen` from NVIDIA's header and
 is not edited by hand: the command is at its top, with the version of the

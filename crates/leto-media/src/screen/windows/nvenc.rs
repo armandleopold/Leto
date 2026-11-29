@@ -14,7 +14,8 @@
 //! What is not done yet, and they do: telling the encoder which pictures a
 //! device lost, for it to go on without a whole one.
 //!
-//! Nothing here runs on a pipeline: no runner has such a card.
+//! No runner of the pipeline has such a card: there a stand-in answers in
+//! the driver's place (`nvenc/stand_in.rs`), and no card ever did.
 
 use std::{
     ffi::c_void,
@@ -66,6 +67,8 @@ use crate::{
 )]
 #[rustfmt::skip]
 mod api;
+#[cfg(test)]
+mod stand_in;
 
 /// The number of NVIDIA among the makers of cards.
 pub const NVIDIA: u32 = 0x10DE;
@@ -74,6 +77,12 @@ pub const NVIDIA: u32 = 0x10DE;
 /// driver since 2021 knows, and 12.0, the first that knows AV1.
 const WORDS_11: u32 = 11;
 const WORDS_12: u32 = 12;
+
+/// The words a codec is asked for in: the oldest that know it, as Apollo.
+const fn spoken(codec: Codec) -> u32 {
+    // 11.0 knows nothing of AV1.
+    if matches!(codec, Codec::Av1) { WORDS_12 } else { WORDS_11 }
+}
 
 /// How long the card may take over one picture. Apollo waits as long.
 const ENCODED_WITHIN: u32 = 100;
@@ -308,8 +317,8 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
     known
 }
 
-/// Takes two pictures of nothing through the encoder, and says what it is
-/// and how long the second took.
+/// Takes two pictures of nothing through the encoder of the card, and says
+/// what it is and how long the second took.
 fn trial(device: &ID3D11Device, codec: Codec) -> Result<(String, Duration), Error> {
     let wanted = Wanted {
         width: TRIAL.0,
@@ -320,9 +329,14 @@ fn trial(device: &ID3D11Device, codec: Codec) -> Result<(String, Duration), Erro
         colours: Colours::default(),
     };
     let mut encoder = Encoder::new(device, &wanted)?;
+    through(&mut encoder, device, &wanted)
+}
+
+/// A picture of nothing, of the kind the encoder is given.
+fn blank(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D, Error> {
     let described = D3D11_TEXTURE2D_DESC {
-        Width: wanted.width,
-        Height: wanted.height,
+        Width: width,
+        Height: height,
         MipLevels: 1,
         ArraySize: 1,
         Format: DXGI_FORMAT_NV12,
@@ -338,12 +352,21 @@ fn trial(device: &ID3D11Device, codec: Codec) -> Result<(String, Duration), Erro
     unsafe { device.CreateTexture2D(&described, None, Some(&mut picture)) }.map_err(|error| {
         Error::Screen(format!("the card has no room for a trial picture: {}", error.message()))
     })?;
-    let picture =
-        picture.ok_or_else(|| Error::Screen("the card made no trial picture".to_owned()))?;
+    picture.ok_or_else(|| Error::Screen("the card made no trial picture".to_owned()))
+}
+
+/// Takes two pictures of nothing through `encoder`, which was made for
+/// pictures as `wanted`: the first has to be one a decoder can start with.
+fn through(
+    encoder: &mut Encoder,
+    device: &ID3D11Device,
+    wanted: &Wanted,
+) -> Result<(String, Duration), Error> {
+    let picture = blank(device, wanted.width, wanted.height)?;
     encoder.encode(Input::OnCard(&picture), true)?;
     // A device starts with such a picture, and with nothing else.
     let starts = encoder.take().is_some_and(|(whole, first)| {
-        whole && nals::starts_anew(codec, first) && nals::says_how(codec, first)
+        whole && nals::starts_anew(wanted.codec, first) && nals::says_how(wanted.codec, first)
     });
     if !starts {
         return Err(Error::Screen(
@@ -490,8 +513,9 @@ type MaxSupportedVersion = unsafe extern "C" fn(*mut u32) -> api::NVENCSTATUS;
 
 /// One stream's pictures, encoded by the card of NVIDIA.
 pub struct Encoder {
-    /// The driver's own program, and what it can be asked.
-    module: HMODULE,
+    /// The driver's own program, to let go of at the end, and what it can
+    /// be asked.
+    module: Option<HMODULE>,
     calls: Box<api::NV_ENCODE_API_FUNCTION_LIST>,
     /// The words it is spoken to in.
     words: u32,
@@ -527,9 +551,21 @@ impl Encoder {
         if vendor(device) != Some(NVIDIA) {
             return Err(Error::Screen("the card that shows the screen is not NVIDIA's".into()));
         }
-        // 11.0 knows nothing of AV1.
-        let words = if wanted.codec == Codec::Av1 { WORDS_12 } else { WORDS_11 };
+        let words = spoken(wanted.codec);
         let (module, calls, speaks) = library(words)?;
+        Self::over(Some(module), calls, words, speaks, device, wanted)
+    }
+
+    /// An encoder that asks `calls` of a driver, in `words`: those of the
+    /// driver of the card, or those of the stand-in the tests have.
+    fn over(
+        module: Option<HMODULE>,
+        calls: Box<api::NV_ENCODE_API_FUNCTION_LIST>,
+        words: u32,
+        speaks: Option<u32>,
+        device: &ID3D11Device,
+        wanted: &Wanted,
+    ) -> Result<Self, Error> {
         let mut encoder = Self {
             module,
             calls,
@@ -849,7 +885,9 @@ impl Drop for Encoder {
             if !self.done.is_invalid() {
                 let _ = CloseHandle(self.done);
             }
-            let _ = FreeLibrary(self.module);
+            if let Some(module) = self.module {
+                let _ = FreeLibrary(module);
+            }
         }
     }
 }
@@ -893,7 +931,11 @@ fn library(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        super::tests::software_card,
+        stand_in::{Given, Plan},
+        *,
+    };
 
     const ASKED: Wanted = Wanted {
         width: 1920,
@@ -1081,5 +1123,351 @@ mod tests {
             }
             Err(error) => println!("{error}"),
         }
+    }
+
+    // The codecs, the two ways of using them and the preset are not numbers
+    // in the header but values `bindgen` leaves out, copied by hand into
+    // this file. Their bytes are those GCC of mingw-w64 makes of the
+    // header's own.
+    #[test]
+    fn the_codecs_and_the_preset_are_named_as_the_header_names_them() {
+        fn bytes(name: GUID) -> [u8; 16] {
+            // SAFETY: sixteen bytes of plain numbers, with none between
+            // them.
+            unsafe { mem::transmute(name) }
+        }
+        assert_eq!(
+            bytes(H264),
+            [
+                0x62, 0x27, 0xc8, 0x6b, 0x63, 0x4e, 0xa4, 0x4c, 0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21,
+                0xf6, 0xbf
+            ]
+        );
+        assert_eq!(
+            bytes(HEVC),
+            [
+                0x88, 0xdc, 0x0c, 0x79, 0x22, 0x45, 0x7b, 0x4d, 0x94, 0x25, 0xbd, 0xa9, 0x97, 0x5f,
+                0x76, 0x03
+            ]
+        );
+        assert_eq!(
+            bytes(AV1),
+            [
+                0x89, 0x22, 0x35, 0x0a, 0xa7, 0x0a, 0x59, 0x47, 0x86, 0x2d, 0x5d, 0x15, 0xcd, 0x16,
+                0xd2, 0x54
+            ]
+        );
+        assert_eq!(
+            bytes(PROFILE_LEFT_TO_IT),
+            [
+                0xe7, 0xf8, 0xd6, 0xbf, 0x3c, 0x23, 0x41, 0x43, 0x8b, 0x3e, 0x48, 0x18, 0x52, 0x38,
+                0x03, 0xf4
+            ]
+        );
+        assert_eq!(
+            bytes(H264_HIGH),
+            [
+                0x09, 0xc3, 0xcb, 0xe7, 0x7a, 0x4f, 0x89, 0x4b, 0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b,
+                0xe3, 0x10
+            ]
+        );
+        assert_eq!(
+            bytes(FASTEST),
+            [
+                0x3e, 0x8d, 0x0a, 0xfc, 0xf8, 0x45, 0xf8, 0x4c, 0x80, 0xc7, 0x29, 0x88, 0x71, 0x59,
+                0x0e, 0xbf
+            ]
+        );
+    }
+
+    // No test below needs a card of NVIDIA's: a stand-in answers in the
+    // driver's place (`nvenc/stand_in.rs`), holds the encoder to what the
+    // header asks, and says afterwards what it was told.
+
+    /// An encoder that speaks to the stand-in for a driver, which does as
+    /// `plan` says, on Windows' own card made of software; and that card.
+    fn stood_in(plan: Plan, wanted: &Wanted) -> (Result<Encoder, Error>, ID3D11Device) {
+        let device = software_card();
+        let calls = stand_in::calls(plan);
+        (Encoder::over(None, calls, spoken(wanted.codec), None, &device, wanted), device)
+    }
+
+    /// What the stand-in found wrong in what it was asked, and what is
+    /// still held of it: nothing of either, once an encoder is dropped.
+    fn left() -> (Vec<String>, Vec<&'static str>) {
+        (stand_in::told().wrong, stand_in::held())
+    }
+
+    const NOTHING: (Vec<String>, Vec<&'static str>) = (Vec::new(), Vec::new());
+
+    #[test]
+    fn a_driver_is_asked_what_apollo_asks_of_it_and_in_that_order() {
+        let (encoder, device) = stood_in(Plan::WORKS, &ASKED);
+        let mut encoder = encoder.expect("an encoder over a driver that works");
+        assert!(
+            encoder.described().starts_with("NVIDIA's own encoder, NVENC (H.264, fastest preset"),
+            "{}",
+            encoder.described()
+        );
+        // Four pictures used in turn, as a stream has them. The first is
+        // whole, and one more is asked for on the way.
+        let pictures: Vec<_> =
+            (0..4).map(|_| blank(&device, ASKED.width, ASKED.height).expect("a picture")).collect();
+        for number in 0..9 {
+            let asked = number == 0 || number == 6;
+            encoder
+                .encode(Input::OnCard(&pictures[number % 4]), asked)
+                .expect("a picture is encoded");
+            assert!(encoder.has_one());
+            let (whole, data) = encoder.take().expect("the picture is taken");
+            assert_eq!(whole, asked, "picture {number}");
+            assert_eq!(whole, nals::starts_anew(Codec::H264, data), "picture {number}");
+            assert!(!encoder.has_one() && encoder.take().is_none(), "a picture is taken once");
+        }
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+
+        let told = stand_in::told();
+        let started = told.started.expect("the encoder was started");
+        assert_eq!(started.words, WORDS_11);
+        assert_eq!((started.codec, started.preset), (H264, FASTEST));
+        assert_eq!(started.tuning, api::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY);
+        assert_eq!(
+            (started.size, started.shape, started.rate),
+            ((1920, 1080), (1920, 1080), (60, 1))
+        );
+        assert!(started.signals && started.decides);
+        // What the driver proposed was written over: it proposed a quality
+        // and no rate, pictures that wait, a whole picture now and then.
+        let config = &started.config;
+        assert_eq!(config.rcParams.rateControlMode, api::NV_ENC_PARAMS_RC_CBR);
+        assert_eq!(
+            (config.rcParams.averageBitRate, config.rcParams.vbvBufferSize),
+            (20_000_000, 333_333)
+        );
+        assert_eq!((config.rcParams.enableAQ(), config.rcParams.enableLookahead()), (0, 0));
+        assert_eq!((config.gopLength, config.frameIntervalP), (api::NVENC_INFINITE_GOPLENGTH, 1));
+        assert_eq!(config.profileGUID, H264_HIGH);
+
+        // Each picture came with its number, the two asked whole said so,
+        // and each was the one of the four whose turn it was.
+        let given: Vec<_> = (0..9)
+            .map(|number| Given {
+                whole: number == 0 || number == 6,
+                number,
+                shown: (number % 4) as usize,
+            })
+            .collect();
+        assert_eq!(told.given, given);
+
+        // The order of Apollo's `create_encoder`, `encode_frame` and
+        // `destroy_encoder`. A call repeated in a row is named once.
+        let count = |name: &str| told.calls.iter().filter(|call| **call == name).count();
+        let mut order = told.calls.clone();
+        order.dedup();
+        assert_eq!(
+            order[..14],
+            [
+                "nvEncOpenEncodeSessionEx",
+                "nvEncGetEncodeGUIDCount",
+                "nvEncGetEncodeGUIDs",
+                "nvEncGetEncodeCaps",
+                "nvEncGetEncodePresetConfigEx",
+                "nvEncInitializeEncoder",
+                "nvEncRegisterAsyncEvent",
+                "nvEncCreateBitstreamBuffer",
+                "nvEncRegisterResource",
+                "nvEncMapInputResource",
+                "nvEncEncodePicture",
+                "nvEncLockBitstream",
+                "nvEncUnlockBitstream",
+                "nvEncUnmapInputResource",
+            ]
+        );
+        assert_eq!(
+            order[order.len() - 4..],
+            [
+                "nvEncDestroyBitstreamBuffer",
+                "nvEncUnregisterAsyncEvent",
+                "nvEncUnregisterResource",
+                "nvEncDestroyEncoder",
+            ]
+        );
+        // Each of the four pictures was shown to the driver once, however
+        // often it was encoded, and forgotten once.
+        assert_eq!((count("nvEncRegisterResource"), count("nvEncUnregisterResource")), (4, 4));
+        assert_eq!((count("nvEncMapInputResource"), count("nvEncUnmapInputResource")), (9, 9));
+        assert_eq!((count("nvEncLockBitstream"), count("nvEncUnlockBitstream")), (9, 9));
+        assert_eq!(count("nvEncEncodePicture"), 9);
+    }
+
+    #[test]
+    fn each_codec_passes_the_trial_in_the_words_that_know_it() {
+        for (codec, name, words) in [
+            (Codec::H264, H264, WORDS_11),
+            (Codec::H265, HEVC, WORDS_11),
+            (Codec::Av1, AV1, WORDS_12),
+        ] {
+            let wanted = Wanted { codec, ..ASKED };
+            let (encoder, device) = stood_in(Plan::WORKS, &wanted);
+            let mut encoder = encoder.expect("an encoder");
+            // The two pictures every card of NVIDIA's is tried with.
+            through(&mut encoder, &device, &wanted).expect("two pictures go through");
+            drop(encoder);
+            assert_eq!(left(), NOTHING, "{}", codec.name());
+            let told = stand_in::told();
+            let started = told.started.expect("the encoder was started");
+            assert_eq!((started.words, started.codec), (words, name), "{}", codec.name());
+            assert_eq!(
+                told.given,
+                [
+                    Given { whole: true, number: 0, shown: 0 },
+                    Given { whole: false, number: 1, shown: 0 }
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_picture_no_decoder_can_start_with_fails_the_trial() {
+        let (encoder, device) = stood_in(Plan { whole: false, ..Plan::WORKS }, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        let error = through(&mut encoder, &device, &ASKED).expect_err("a trial that passed");
+        assert!(error.to_string().contains("no picture a decoder can start with"), "{error}");
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+    }
+
+    #[test]
+    fn what_a_driver_refuses_before_a_stream_is_said_and_the_rest_given_back() {
+        for refused in [
+            "nvEncOpenEncodeSessionEx",
+            "nvEncGetEncodeGUIDCount",
+            "nvEncGetEncodeGUIDs",
+            "nvEncGetEncodePresetConfigEx",
+            "nvEncInitializeEncoder",
+            "nvEncRegisterAsyncEvent",
+            "nvEncCreateBitstreamBuffer",
+        ] {
+            let (encoder, _device) =
+                stood_in(Plan { refuses: Some(refused), ..Plan::WORKS }, &ASKED);
+            let error = encoder.err().unwrap_or_else(|| panic!("an encoder without {refused}"));
+            assert!(error.to_string().contains(refused), "{error}");
+            assert_eq!(left(), NOTHING, "{refused} refused");
+        }
+        // What the card can do is not asked twice: a driver that does not
+        // say is one that cannot.
+        let plan = Plan { refuses: Some("nvEncGetEncodeCaps"), ..Plan::WORKS };
+        let (encoder, _device) = stood_in(plan, &ASKED);
+        let error = encoder.err().expect("an encoder of a card that says nothing of itself");
+        assert!(error.to_string().contains("up to 0x0"), "{error}");
+        assert_eq!(left(), NOTHING);
+    }
+
+    #[test]
+    fn what_a_driver_refuses_in_a_stream_is_said_and_the_rest_given_back() {
+        for refused in [
+            "nvEncRegisterResource",
+            "nvEncMapInputResource",
+            "nvEncEncodePicture",
+            "nvEncLockBitstream",
+        ] {
+            let (encoder, device) =
+                stood_in(Plan { refuses: Some(refused), ..Plan::WORKS }, &ASKED);
+            let mut encoder = encoder.expect("an encoder");
+            let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+            let error = encoder
+                .encode(Input::OnCard(&picture), true)
+                .expect_err("a picture that should not have been encoded");
+            assert!(error.to_string().contains(refused), "{error}");
+            assert!(!encoder.has_one() && encoder.take().is_none(), "{refused} refused");
+            drop(encoder);
+            assert_eq!(left(), NOTHING, "{refused} refused");
+        }
+    }
+
+    #[test]
+    fn a_picture_the_card_never_signals_is_given_up_after_a_tenth_of_a_second() {
+        let (encoder, device) = stood_in(Plan { late: Some(2), ..Plan::WORKS }, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        for number in 0..2 {
+            encoder.encode(Input::OnCard(&picture), number == 0).expect("a picture is encoded");
+            assert!(encoder.take().is_some());
+        }
+        let given = Instant::now();
+        let error = encoder
+            .encode(Input::OnCard(&picture), false)
+            .expect_err("a picture the card never said it had encoded");
+        let waited = given.elapsed();
+        assert!(error.to_string().contains("within 100 ms"), "{error}");
+        // Windows may end a wait a little before its time: half of it is enough
+        // to tell a wait from none.
+        assert!(waited >= Duration::from_millis(50), "given up after {waited:?}");
+        assert!(!encoder.has_one(), "nothing is taken of it");
+        // It was not read, and its picture is no longer mapped.
+        let calls = stand_in::told().calls;
+        assert_eq!(
+            calls[calls.len() - 3..],
+            ["nvEncMapInputResource", "nvEncEncodePicture", "nvEncUnmapInputResource"]
+        );
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+    }
+
+    #[test]
+    fn a_card_that_signals_nothing_is_waited_for_where_its_picture_is_read() {
+        let (encoder, device) = stood_in(Plan { signals: false, ..Plan::WORKS }, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        through(&mut encoder, &device, &ASKED).expect("two pictures go through");
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+        let told = stand_in::told();
+        assert!(!told.started.expect("the encoder was started").signals);
+        assert!(!told.calls.iter().any(|call| call.contains("AsyncEvent")), "{:?}", told.calls);
+    }
+
+    #[test]
+    fn a_picture_encoded_as_nothing_is_a_failure_and_is_given_back() {
+        let (encoder, device) = stood_in(Plan { empty: Some(1), ..Plan::WORKS }, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
+        assert!(encoder.take().is_some());
+        let error = encoder
+            .encode(Input::OnCard(&picture), false)
+            .expect_err("a picture of nothing that was taken for one");
+        assert!(error.to_string().contains("an empty picture"), "{error}");
+        assert!(!encoder.has_one());
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+    }
+
+    #[test]
+    fn a_card_is_not_asked_what_it_says_it_cannot_do() {
+        // A larger picture than its largest.
+        let (encoder, _device) = stood_in(Plan { largest: (1280, 720), ..Plan::WORKS }, &ASKED);
+        let error = encoder.err().expect("an encoder of pictures too large for the card");
+        assert!(error.to_string().contains("up to 1280x720, and 1920x1080 was asked"), "{error}");
+        assert_eq!(left(), NOTHING);
+        assert!(stand_in::told().started.is_none());
+
+        // A codec it has not.
+        let wanted = Wanted { codec: Codec::Av1, ..ASKED };
+        let (encoder, _device) = stood_in(Plan { codecs: &[H264, HEVC], ..Plan::WORKS }, &wanted);
+        let error = encoder.err().expect("an encoder of a codec the card has not");
+        assert!(error.to_string().contains("does not encode AV1"), "{error}");
+        assert_eq!(left(), NOTHING);
+
+        // The tighter way of packing H.264, and a room for bits of its own.
+        let (encoder, _device) =
+            stood_in(Plan { cabac: false, room: false, ..Plan::WORKS }, &ASKED);
+        drop(encoder.expect("an encoder"));
+        assert_eq!(left(), NOTHING);
+        let started = stand_in::told().started.expect("the encoder was started");
+        // SAFETY: the settings of H.264 were the ones written.
+        let h264 = unsafe { &started.config.encodeCodecConfig.h264Config };
+        assert_eq!(h264.entropyCodingMode, api::NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC);
+        assert_eq!(started.config.rcParams.vbvBufferSize, 0);
     }
 }

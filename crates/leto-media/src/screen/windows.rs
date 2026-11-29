@@ -377,7 +377,7 @@ mod tests {
 
     /// Windows' own card made of software, which every Windows has, the
     /// runners of the pipeline too.
-    fn software_card() -> ID3D11Device {
+    pub(super) fn software_card() -> ID3D11Device {
         let mut device = None;
         // SAFETY: a device asked of Windows, with room for it.
         unsafe {
