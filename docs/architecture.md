@@ -1018,11 +1018,14 @@ pairs with as with a Sunshine. It is made of four parts.
   stream would be started again for ever.
   While a codec is tried, a note of it lies in Windows' folder for what
   does not last (`leto-nvenc-trial-<codec>.txt`). A driver that takes Leto
-  down with it in the trial, or never answers, leaves that note behind:
-  the same Leto then uses Windows' encoders for that codec at its next
-  starts and says so in the log, until the note is deleted or a newer Leto
-  is run. Without it, a PC set to be streamed would lose its Leto at every
-  start, before anyone could switch that off.
+  down with it in the trial, or never answers, leaves that note behind,
+  and so does a Leto that is ended for any other reason while the trial
+  runs. The same Leto then leaves the encoder of NVIDIA alone at its next
+  starts, whatever the codec, uses Windows' encoders and says so in the
+  log, until the note is deleted or a newer Leto is run: what took Leto
+  down for one codec may well take it down for the next. Without the
+  note, a PC set to be streamed would lose its Leto at every start, before
+  anyone could switch that off.
   `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is
   the way to compare the two.
 - The sound is `leto_media::Played`: what the default sound output plays,

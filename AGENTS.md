@@ -133,10 +133,11 @@ Windows' encoders used, to compare the two; the log names the encoder of
 each stream, and again when a screen that was lost is captured again.
 After three failures in streams, none more than ten minutes after the one
 before, it is left alone until Leto starts again. A trial of it that takes
-Leto down leaves a note in the folder for temporary files
-(`leto-nvenc-trial-<codec>.txt`), and the same program then leaves that
-codec to Windows' encoders: a program built again tries again, and so does
-the same one once the note is deleted. `nvenc/api.rs` is written by
+Leto down, or during which Leto is ended, leaves a note in the folder for
+temporary files (`leto-nvenc-trial-<codec>.txt`), and the same program
+then leaves the encoder of NVIDIA alone, whatever the codec: a program
+built again tries again, and so does the same one once the note is deleted
+and it is started again. `nvenc/api.rs` is written by
 `bindgen` from NVIDIA's header and is not edited by hand: the command is at
 its top, with the version of the header. A new header must keep
 `the_bits_are_where_the_header_puts_them`
