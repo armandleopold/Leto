@@ -1017,13 +1017,21 @@ pairs with as with a Sunshine. It is made of four parts.
   forgive nothing, or an encoder that fails at the same picture of every
   stream would be started again for ever.
   While a codec is tried, a note of it lies in Windows' folder for what
-  does not last (`leto-nvenc-trial-<codec>.txt`). A driver that takes Leto
-  down with it in the trial, or never answers, leaves that note behind,
-  and so does a Leto that is ended for any other reason while the trial
-  runs. The same Leto then leaves the encoder of NVIDIA alone at its next
-  starts, whatever the codec, uses Windows' encoders and says so in the
-  log, until the note is deleted or a newer Leto is run: what took Leto
-  down for one codec may well take it down for the next. Without the
+  does not last, named after the codec and after the Leto that tries it,
+  by the size and the date of its program
+  (`leto-nvenc-trial-<codec>-<size>-<date>.txt`). Windows is asked to put
+  it on the disk before the trial starts. A driver that takes Leto down
+  with it in the trial, or the whole PC, or never answers, leaves that
+  note behind, and so does a Leto that is ended for any other reason while
+  the trial runs. The same Leto then leaves the encoder of NVIDIA alone at
+  its next starts, whatever the codec, uses Windows' encoders and says so
+  in the log, with the names of the notes, until they are deleted: what
+  took Leto down for one codec may well take it down for the next. A
+  newer Leto has notes of its own: it tries again by itself, and neither
+  writes over the notes of an older one nor takes them away, so that two
+  of them used in turn are each taken down once at most. A note that is
+  there and cannot be read counts as one left behind. One that cannot be
+  written keeps no trial from being run, and the log says so. Without the
   note, a PC set to be streamed would lose its Leto at every start, before
   anyone could switch that off.
   `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is

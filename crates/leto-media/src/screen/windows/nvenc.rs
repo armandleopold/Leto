@@ -22,7 +22,9 @@
 
 use std::{
     ffi::c_void,
-    fs, io, mem,
+    fs,
+    io::{self, Write as _},
+    mem,
     path::{Path, PathBuf},
     ptr,
     sync::{Mutex, Once, PoisonError},
@@ -280,31 +282,34 @@ impl Learnt {
         Self { failed: Failures::none(), proven: Mutex::new(Vec::new()), notes }
     }
 
-    /// Where it is written, for as long as a codec is tried, that it is: a
-    /// driver that brings Leto down in the trial, or never answers it,
-    /// leaves that note behind, and so does a Leto that is ended for any
-    /// other reason meanwhile. The Leto started next reads it. In Windows'
-    /// folder for what does not last, and one for each codec, so that the
-    /// note left says which was being tried.
-    fn note_of(&self, codec: Codec) -> PathBuf {
+    /// Where it is written, for as long as `this` Leto tries a codec, that
+    /// it does: a driver that brings Leto down in the trial, or never
+    /// answers it, leaves that note behind, and so does a Leto that is
+    /// ended for any other reason meanwhile. The Leto started next looks
+    /// for it. In Windows' folder for what does not last. One for each
+    /// codec, so that the note left says which was being tried, and for
+    /// each Leto, so that another one, run on the same PC, neither writes
+    /// over the notes of this one nor takes them away.
+    fn note_of(&self, codec: Codec, this: &str) -> PathBuf {
         let codec = match codec {
             Codec::H264 => "h264",
             Codec::H265 => "h265",
             Codec::Av1 => "av1",
         };
-        std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}{}.txt", self.notes))
+        std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}-{this}{}.txt", self.notes))
     }
 
-    /// The note `this` Leto left of a trial that never came back, and the
-    /// codec it was for. The codecs in `tried` are not looked at: their
+    /// The notes `this` Leto left of trials that never came back, and the
+    /// codecs they were for. The codecs in `tried` are not looked at: their
     /// trials came back in this run, and a note of one of them is one that
     /// could not be taken away.
-    fn left_by(&self, this: &str, tried: &[(Codec, bool)]) -> Option<(Codec, PathBuf)> {
+    fn left_by(&self, this: &str, tried: &[(Codec, bool)]) -> Vec<(Codec, PathBuf)> {
         Codec::BEST_FIRST
             .into_iter()
             .filter(|codec| !tried.iter().any(|(tried, _)| tried == codec))
-            .map(|codec| (codec, self.note_of(codec)))
-            .find(|(_, note)| left_behind(note, this))
+            .map(|codec| (codec, self.note_of(codec, this)))
+            .filter(|(_, note)| left_behind(note))
+            .collect()
     }
 }
 
@@ -364,40 +369,74 @@ pub fn note(encoded: bool) {
 /// The size of the pictures the encoder is tried with.
 const TRIAL: (u32, u32) = (1280, 720);
 
-/// What tells this Leto from another: the size of its program, and when
-/// it was written. A newer Leto tries again what an older one died of.
+/// What tells this Leto from another, in the names of its notes: the size
+/// of its program, and when it was written. A newer Leto tries again what
+/// an older one died of.
 fn this_leto() -> String {
-    std::env::current_exe()
-        .and_then(fs::metadata)
-        .map(|program| {
+    std::env::current_exe().and_then(fs::metadata).map_or_else(
+        // A program that cannot be read is the same one each time.
+        |_| "0-0".to_owned(),
+        |program| {
             let written = program
                 .modified()
                 .ok()
                 .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |since| since.as_secs());
-            format!("{} {written}", program.len())
-        })
-        .unwrap_or_default()
+            format!("{}-{written}", program.len())
+        },
+    )
 }
 
-/// Whether the note at `note` is one `this` Leto left: that of a trial
-/// that never came back.
-fn left_behind(note: &Path, this: &str) -> bool {
-    fs::read_to_string(note).is_ok_and(|left| left == this)
-}
+/// What a note says for as long as its trial runs, for whoever opens it.
+/// Leto itself only looks for what a note is made to say afterwards.
+const TRIED_NOW: &str = "Leto wrote this before it tried the encoder of NVIDIA, and takes it away \
+                         when the trial ends. A trial that never ends leaves it here, and that \
+                         Leto then leaves the encoder alone until this file is deleted.";
 
 /// What a note is made to say when its trial came back and it cannot be
-/// taken away. No Leto says that of itself.
+/// taken away.
 const CAME_BACK: &str = "came back";
 
-/// Runs `trial` with a note of it at `note` for as long as it runs, which
-/// says that `this` Leto runs it: a trial that never comes back leaves it
-/// behind.
-fn noted<T>(note: &Path, this: &str, trial: impl FnOnce() -> T) -> T {
+/// Whether the note at `note` is that of a trial that never came back: it
+/// is there, and was not made to say that its trial did. One that is there
+/// and cannot be read is taken for one: what cannot be known is not tried.
+fn left_behind(note: &Path) -> bool {
+    match fs::read(note) {
+        Ok(said) => said != CAME_BACK.as_bytes(),
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Writes the note at `note`, and has Windows put it on the disk before
+/// the trial starts: a driver that takes the whole PC down, and not Leto
+/// alone, would otherwise take with it a note that Windows still kept in
+/// memory.
+fn written(note: &Path) -> io::Result<()> {
+    let mut file = fs::File::create(note)?;
+    file.write_all(TRIED_NOW.as_bytes())?;
+    if let Err(error) = file.sync_all() {
+        // It is written all the same, which is enough when Leto alone goes
+        // down.
+        log::debug!(
+            "Windows did not say that the note of the trial at {} is on the disk: {error}",
+            note.display()
+        );
+    }
+    Ok(())
+}
+
+/// Runs `trial` with a note of it at `note` for as long as it runs: a trial
+/// that never comes back leaves it behind.
+fn noted<T>(note: &Path, trial: impl FnOnce() -> T) -> T {
     // Without a note the trial is run all the same: a folder that cannot
     // be written to is no reason to leave the card alone.
-    if let Err(error) = fs::write(note, this) {
-        log::debug!("no note of the trial at {}: {error}", note.display());
+    if let Err(error) = written(note) {
+        log::warn!(
+            "the note of a trial of the encoder of NVIDIA could not be written at {} ({error}): \
+             should the driver take Leto down in that trial, Leto may try it again at its next \
+             start. LETO_HOST_NVENC=0 leaves that encoder alone",
+            note.display()
+        );
     }
     let said = trial();
     // A note that stayed would say at the next start that this trial never
@@ -406,7 +445,7 @@ fn noted<T>(note: &Path, this: &str, trial: impl FnOnce() -> T) -> T {
     if let Err(error) = fs::remove_file(note)
         && error.kind() != io::ErrorKind::NotFound
         && fs::write(note, CAME_BACK).is_err()
-        && left_behind(note, this)
+        && left_behind(note)
     {
         log::warn!(
             "the note of a trial that ended is still at {} ({error}): until it is deleted, this \
@@ -440,16 +479,19 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
         return *known;
     }
     let this = this_leto();
-    if let Some((left, note)) = learnt.left_by(&this, &proven) {
+    let left = learnt.left_by(&this, &proven);
+    if !left.is_empty() {
+        let codecs: Vec<&str> = left.iter().map(|(codec, _)| codec.name()).collect();
+        let notes: Vec<String> = left.iter().map(|(_, note)| note.display().to_string()).collect();
         log::warn!(
             "the note of a trial of the encoder of NVIDIA, for {}, was still there from an \
-             earlier run of Leto: the driver took Leto down or never answered, Leto was ended \
-             while the trial ran, or the note could not be taken away when it ended. This Leto \
-             leaves that encoder alone, whatever the codec, and Windows' own encoders are used. \
-             A newer Leto tries it again, and so does this one once {} is deleted and Leto is \
-             started again",
-            left.name(),
-            note.display()
+             earlier run of Leto: the driver took Leto or the PC down or never answered, Leto \
+             was ended while the trial ran, or the note could not be taken away when it ended. \
+             This Leto leaves that encoder alone, whatever the codec, and Windows' own encoders \
+             are used. A newer Leto tries it again by itself. For this one to try it again, \
+             delete {} and start Leto again",
+            codecs.join(" and "),
+            notes.join(" and ")
         );
         // Every codec is answered for at once, and this is said once. A
         // codec that was only noted as it is asked would be passed over the
@@ -462,7 +504,7 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
         }
         return false;
     }
-    let known = match noted(&learnt.note_of(codec), &this, || trial(device, codec)) {
+    let known = match noted(&learnt.note_of(codec, &this), || trial(device, codec)) {
         Ok((said, took)) => {
             log::info!(
                 "{said} encoded two trial pictures of {}x{}, the second in {:.1} ms",
@@ -1167,9 +1209,12 @@ mod tests {
     };
 
     /// What Windows is told when a file is opened that others may still
-    /// read and write, and may not take away (`FILE_SHARE_READ` and
-    /// `FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`).
-    const READ_AND_WRITTEN: u32 = 0x1 | 0x2;
+    /// read, and may neither write to nor take away (`FILE_SHARE_READ`
+    /// alone).
+    const READ: u32 = 0x1;
+    /// The same, when others may write to it too (`FILE_SHARE_WRITE`), and
+    /// still not take it away (no `FILE_SHARE_DELETE`).
+    const READ_AND_WRITTEN: u32 = READ | 0x2;
 
     const ASKED: Wanted = Wanted {
         width: 1920,
@@ -1384,48 +1429,108 @@ mod tests {
 
     #[test]
     fn a_trial_that_never_came_back_leaves_its_note_to_the_same_leto() {
-        let note = std::env::temp_dir()
-            .join(format!("leto-nvenc-trial-of-the-tests-{}.txt", std::process::id()));
+        let learnt = Learnt::new(format!("-of-the-tests-{}", std::process::id()));
+        let note = learnt.note_of(Codec::H265, "this-Leto");
         let _ = fs::remove_file(&note);
+        assert!(!left_behind(&note));
 
         // A trial that comes back leaves nothing behind, whatever it says:
         // its note is there for as long as it runs, and no longer.
-        let said = noted(&note, "this Leto", || fs::read_to_string(&note).ok());
-        assert_eq!(said, Some("this Leto".to_owned()));
+        let said = noted(&note, || (left_behind(&note), fs::read_to_string(&note).ok()));
+        assert_eq!(said, (true, Some(TRIED_NOW.to_owned())));
         assert!(!note.exists());
-        assert!(!left_behind(&note, "this Leto"));
+        assert!(!left_behind(&note));
 
-        // One that never came back left its note: the same Leto knows it
-        // for its own, and a newer one does not.
-        fs::write(&note, "this Leto").expect("a note");
-        assert!(left_behind(&note, "this Leto"));
-        assert!(!left_behind(&note, "a newer Leto"));
+        // One that never came back left its note, were it an empty one
+        // that a full disk let nothing be written in.
+        for left in [TRIED_NOW, ""] {
+            fs::write(&note, left).expect("a note");
+            assert!(left_behind(&note), "{left:?}");
+        }
 
-        // The newer one runs its trial, and takes the note away.
-        assert_eq!(noted(&note, "a newer Leto", || 1), 1);
-        assert!(!note.exists());
+        // Another Leto has notes of its own: its trial neither writes over
+        // the note of this one nor takes it away.
+        let other = learnt.note_of(Codec::H265, "another-Leto");
+        assert_ne!(note, other);
+        assert!(!left_behind(&other));
+        assert_eq!(noted(&other, || 1), 1);
+        assert!(!other.exists());
+        assert_eq!(fs::read_to_string(&note).ok().as_deref(), Some(""));
+        assert!(left_behind(&note));
 
         // A note that something else holds cannot be taken away when its
         // trial comes back. It is made to say that it did, and is no longer
         // the note of a trial that never came back.
-        fs::write(&note, "an older Leto").expect("a note");
         let held = fs::OpenOptions::new()
             .read(true)
             .share_mode(READ_AND_WRITTEN)
             .open(&note)
             .expect("the note is held");
-        assert_eq!(noted(&note, "this Leto", || 2), 2);
+        assert!(noted(&note, || left_behind(&note)), "a trial that runs has its note");
         assert_eq!(fs::read_to_string(&note).ok().as_deref(), Some(CAME_BACK));
-        assert!(!left_behind(&note, "this Leto"));
+        assert!(!left_behind(&note));
         drop(held);
-        fs::remove_file(&note).expect("the note is taken away");
+        // The next trial writes over what it says, and takes it away.
+        assert!(noted(&note, || left_behind(&note)));
+        assert!(!note.exists());
 
-        // Each codec has a note of its own, and this Leto says the same of
-        // itself each time.
-        assert_ne!(LEARNT.note_of(Codec::H264), LEARNT.note_of(Codec::H265));
-        assert_ne!(LEARNT.note_of(Codec::H265), LEARNT.note_of(Codec::Av1));
+        // One that something else lets nobody write to, or lets nobody
+        // read, stays as it is when its trial comes back: it is the note
+        // of a trial that never came back to the Leto started next, which
+        // tries nothing that it cannot know of.
+        for shared in [READ, 0] {
+            let held =
+                noted(&note, || fs::OpenOptions::new().read(true).share_mode(shared).open(&note))
+                    .expect("the note is held");
+            assert!(left_behind(&note), "shared as {shared}");
+            drop(held);
+            assert_eq!(fs::read_to_string(&note).ok().as_deref(), Some(TRIED_NOW));
+            fs::remove_file(&note).expect("the note is taken away");
+        }
+
+        // Each codec has a note of its own, and so has each Leto. This one
+        // says the same of itself each time.
+        assert_ne!(learnt.note_of(Codec::H264, "a"), learnt.note_of(Codec::H265, "a"));
+        assert_ne!(learnt.note_of(Codec::H265, "a"), learnt.note_of(Codec::Av1, "a"));
+        assert_ne!(learnt.note_of(Codec::H265, "a"), learnt.note_of(Codec::H265, "b"));
         assert_eq!(this_leto(), this_leto());
-        assert!(!this_leto().is_empty(), "the program of the tests has a size");
+        assert_ne!(this_leto(), "0-0", "the program of the tests has a size");
+    }
+
+    #[test]
+    fn the_notes_this_leto_left_are_all_found_but_those_of_trials_that_came_back() {
+        let learnt = Learnt::new(format!("-of-the-tests-left-{}", std::process::id()));
+        let this = this_leto();
+        let note = |codec| learnt.note_of(codec, &this);
+        for codec in Codec::BEST_FIRST {
+            let _ = fs::remove_file(note(codec));
+        }
+        assert!(learnt.left_by(&this, &[]).is_empty());
+
+        // Two trials of this Leto never came back, and one of another Leto.
+        fs::write(note(Codec::H264), TRIED_NOW).expect("a note");
+        fs::write(note(Codec::H265), TRIED_NOW).expect("a note");
+        let other = learnt.note_of(Codec::Av1, "another-Leto");
+        fs::write(&other, TRIED_NOW).expect("a note");
+        // Both of this Leto are found, so that the log names both at once.
+        let h265 = (Codec::H265, note(Codec::H265));
+        let h264 = (Codec::H264, note(Codec::H264));
+        assert_eq!(learnt.left_by(&this, &[]), [h265.clone(), h264.clone()]);
+
+        // A codec whose trial came back in this run is not looked at: its
+        // note is one that could not be taken away, and it stops no other
+        // codec of that run.
+        assert_eq!(learnt.left_by(&this, &[(Codec::H265, true)]), [h264]);
+        assert!(learnt.left_by(&this, &[(Codec::H265, true), (Codec::H264, false)]).is_empty());
+
+        // A note that was made to say that its trial came back is not one
+        // that was left behind.
+        fs::write(note(Codec::H264), CAME_BACK).expect("a note");
+        assert_eq!(learnt.left_by(&this, &[]), [h265]);
+
+        for left in [note(Codec::H264), note(Codec::H265), other] {
+            fs::remove_file(left).expect("the note is taken away");
+        }
     }
 
     // The codecs, the two ways of using them and the preset are not numbers
@@ -1914,7 +2019,8 @@ mod tests {
             // Asked again, it is not tried again.
             assert!(proven(&device, codec), "{}", codec.name());
             assert_eq!(stand_in::told().calls.len(), told.calls.len(), "{}", codec.name());
-            assert!(!learnt.note_of(codec).exists(), "a note was left of a trial that ended");
+            let note = learnt.note_of(codec, &this_leto());
+            assert!(!note.exists(), "a note was left of a trial that ended");
         }
         assert_eq!(left(), NOTHING);
     }
@@ -1934,7 +2040,8 @@ mod tests {
             assert!(!proven(&device, codec), "{}", codec.name());
             assert_eq!(stand_in::told().calls.len(), calls, "{}", codec.name());
             stand_in::now(plan);
-            assert!(!learnt.note_of(codec).exists(), "a note was left of a trial that ended");
+            let note = learnt.note_of(codec, &this_leto());
+            assert!(!note.exists(), "a note was left of a trial that ended");
         }
         assert_eq!(left(), NOTHING);
         // A trial is not a stream: its failures are not counted as those
@@ -1956,8 +2063,8 @@ mod tests {
                 // A start of Leto: nothing is known yet of the driver.
                 let _stood_in = stand_in::in_place(Plan::WORKS);
                 let learnt = stand_in::learnt().expect("the stand-in is in place");
-                let note = learnt.note_of(tried);
-                fs::write(&note, this_leto()).expect("a note");
+                let note = learnt.note_of(tried, &this_leto());
+                fs::write(&note, TRIED_NOW).expect("a note");
                 for codec in order {
                     let story = format!("{} after a note for {}", codec.name(), tried.name());
                     assert!(!proven(&device, codec), "{story}");
@@ -1965,7 +2072,7 @@ mod tests {
                 }
                 assert!(stand_in::told().calls.is_empty(), "{:?}", stand_in::told().calls);
                 // The note stays for the next start.
-                assert!(left_behind(&note, &this_leto()));
+                assert!(left_behind(&note));
                 fs::remove_file(&note).expect("the note is taken away");
                 assert_eq!(left(), NOTHING);
             }
@@ -1977,14 +2084,15 @@ mod tests {
         let device = software_card();
         let _stood_in = stand_in::in_place(Plan::WORKS);
         let learnt = stand_in::learnt().expect("the stand-in is in place");
-        // What an older Leto left of the trial that took it down.
-        let note = learnt.note_of(Codec::H264);
-        fs::write(&note, "an older Leto").expect("a note");
+        // What another Leto left of the trial that took it down.
+        let note = learnt.note_of(Codec::H264, "another-Leto");
+        fs::write(&note, TRIED_NOW).expect("a note");
         assert!(proven(&device, Codec::H265));
-        // Not this Leto's to take away, until it tries that codec itself.
-        assert!(note.exists());
         assert!(proven(&device, Codec::H264));
-        assert!(!note.exists());
+        // Not this Leto's to write over or to take away: the other one
+        // still finds it at its next start.
+        assert_eq!(fs::read_to_string(&note).ok().as_deref(), Some(TRIED_NOW));
+        fs::remove_file(&note).expect("the note is taken away");
         assert_eq!(left(), NOTHING);
     }
 }
