@@ -1069,9 +1069,43 @@ It answers on port 48089, a hundred above the port of Apollo and Sunshine,
 with its other ports counted from it as theirs are, so both run on one PC.
 It calls itself by the computer's name followed by "(Leto)", announces
 itself on the network as they do, and keeps its certificate, its key and
-the devices paired with it in a `host` folder next to the settings: it is
-the same PC after a restart. A device pairs with a PIN typed on the card of
-"This PC". No administrator rights are needed.
+the devices paired with it, each with its name, in a `host` folder next to
+the settings: it is the same PC after a restart. No administrator rights
+are needed.
+
+A device pairs with the code it shows, typed on the PC. When one asks, a
+window comes over whatever Leto shows, except a stream of another PC
+(`apps/leto/src/host/own.rs`). It says who asks: the name the device
+gives, when that says anything, and its address. It takes the four digits
+in four large boxes, and a name for the device, proposed from what the
+device calls itself, or from the name it already has on this PC when it
+pairs again. A Leto put away beside the clock comes back in front
+(`leto_system::shown::raise`), and leaves the keyboard to what the person
+was doing unless Windows hands it over. The window then says how the
+pairing ended: paired, the code was not the one the device shows, the
+device said nothing more, or the device no longer asks. "Not now" puts the
+window away for that request, and for ten seconds for any other, so that a
+device that asks over and over does not keep it open. The card of "This
+PC" offers the window again for as long as the device waits.
+
+One device pairs at a time, and the one that asks last is the one the
+person holds. A device waits ninety seconds for its code and its Cancel
+does not end its request, so a PC that kept every request handed the code
+to one that had been given up, with a salt that was not that of the device
+in hand: seen on 2026-11-30, the first time a real PC was paired with.
+Here a request ends the one before it, a device that hangs up no longer
+waits, a code typed before a device asked is not kept for it, and a code
+typed in the window goes to the request the window shows and to no other
+(`Host::type_pin_for`). Sunshine and Apollo keep an attempt that never got
+its code, with its certificate. The stand-in host of the tests keeps it as
+they do (`Options::keeps_attempts`), since a client has to get past that
+on a real PC.
+
+A paired device has a card on the first screen, under the PCs, with those
+of the devices Apollo is paired with: its name, an icon, and whether it
+streams. Its page renames it, ends its stream, and unpairs it, which ends
+its stream as well. A device paired before devices had names is listed as
+"A device" until it is given one.
 
 What it does not do yet:
 
@@ -1094,8 +1128,9 @@ What it does not do yet:
 - Make a screen for a device, start apps, take a microphone or a camera
   (the companion still does, beside Apollo), HDR, 4:4:4, surround sound, or
   more than the main screen.
-- Tell paired devices apart by a name, or let its owner unpair one from the
-  PC: a device unpairs itself.
+- Let a device do less than everything. Apollo grants what a device may
+  see, hear and control one by one; here a paired device sees the screen,
+  hears the PC and uses its keyboard, its mouse and its gamepads.
 
 Of all this, the pipeline runs what needs no card of a maker: on Windows'
 card made of software, a screen is drawn as brightness and colours and
@@ -1103,8 +1138,13 @@ compared with the numbers, encoded by Windows and decoded again; the
 screen of the runner itself is captured, encoded and decoded; the host is
 paired with and restarted with the test card for a screen, and what a
 device does with its keyboard and mouse is seen handed over and let go.
-The screen of a PC someone looks at, the encoders of real cards, the
-sound, and moving the keyboard and the mouse of a real PC were never run.
+A PC someone looks at was streamed by it for the first time on 2026-11-30:
+Armand's, with a card of NVIDIA, to a Leto that paired with it, and it
+worked very well by his account. Which encoder made its pictures there is
+not known, and nothing was said of the sound, the keyboard, the mouse or
+the gamepads. The window that asks for a code was tried on Linux with a
+second Leto and never on Windows, where coming back in front from beside
+the clock was never run either.
 Of the encoder of NVIDIA the pipeline checks the numbers it is set with,
 the places of the bits in its structures, and that a PC without the driver
 is told so and uses Windows' encoders. It also runs that encoder with a

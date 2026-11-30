@@ -96,14 +96,23 @@ forget who signed in. `crates/leto-host/tests/pages.rs` tries all of it.
 of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
 a Windows PC, its keyboard and mouse, and the gamepads of a device plugged
 into it through the ViGEmBus driver (`leto_system::pads`; no runner has
-that driver, so only a PC that has it plugs one), with no Apollo. Anywhere
-else, `LETO_HOST_SCREEN=card` in the
-app's environment has it stream the test card and its melody, which is
-enough to try the card of "This PC" and its PIN: `leto-cli add
-127.0.0.1:48089`, `leto-cli pair 127.0.0.1:48089 --pin 1234`, type the PIN
-in the app, then `leto-cli play 127.0.0.1:48089 Desktop`. Give `leto-cli`
-its own `--settings` folder: the app holds the usual one. What it keeps is
-in the `host` folder next to the settings. The tests of capturing and
+that driver, so only a PC that has it plugs one), with no Apollo. When a
+device asks to pair, a window comes over whatever the app shows, except a
+stream, and asks for the code the device shows and for a name
+(`apps/leto/src/host/own.rs`); a Leto put away beside the clock comes back
+in front for it. Once paired, the device has its card under the PCs, with
+those of Apollo, and a page that renames it, ends its stream and unpairs
+it. Anywhere else than on Windows, `LETO_HOST_SCREEN=card` in the app's
+environment has it stream the test card and its melody, which is enough to
+try all of that: `leto-cli add 127.0.0.1:48089`, `leto-cli pair
+127.0.0.1:48089 --pin 1234`, type 1234 in the window, then `leto-cli play
+127.0.0.1:48089 Desktop`. Give `leto-cli` its own `--settings` folder: the
+app holds the usual one. What the host keeps is in the `host` folder next
+to the settings. On this host a device that asks to pair ends the request
+before it, and a PIN is only for the request it was typed for
+(`Options::keeps_attempts` is off). The stand-in host of the tests keeps
+what Sunshine and Apollo keep, since a client has to get past that on a
+real PC. The tests of capturing and
 encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only:
 on its card made of software, and on the screen of the PC that runs them,
 which the runners of the pipeline hand over. Windows hands a screen over

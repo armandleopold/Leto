@@ -257,32 +257,10 @@ impl Registered {
         let name = if known.name.is_empty() { "A device" } else { &known.name };
         let icon = icons.get(key).copied().unwrap_or_else(|| ClientIcon::guessed(&known.name));
 
-        ui.horizontal(|ui| {
-            let (tile, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-            ui.painter().rect_filled(tile, theme::CONTROL_RADIUS, theme::surface());
-            icons::client(icon)(ui.painter(), tile.shrink(11.0), theme::sun());
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                widgets::title(ui, name);
-                match doing {
-                    Some(doing) => ui.label(RichText::new(doing).color(theme::ready())),
-                    None => ui.label(widgets::dim("Paired with this PC")),
-                };
-            });
-        });
-        ui.add_space(8.0);
-
-        card(ui, "Icon", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                for choice in ClientIcon::ALL {
-                    if icon_choice(ui, choice, choice == icon) {
-                        icons.insert(key.to_owned(), choice);
-                    }
-                }
-            });
-        });
+        heading(ui, icon, name, doing, "Paired with this PC");
+        if let Some(chosen) = icon_card(ui, icon) {
+            icons.insert(key.to_owned(), chosen);
+        }
 
         // Its page of Apollo, once signed in: what can be changed.
         let client = self.session.as_ref().and_then(|session| {
@@ -496,6 +474,49 @@ impl Registered {
     }
 }
 
+/// The head of the page of a device: its icon, its name, and what it is
+/// doing at this moment or, when it does nothing, `otherwise`.
+pub(super) fn heading(
+    ui: &mut Ui,
+    icon: ClientIcon,
+    name: &str,
+    doing: Option<&str>,
+    otherwise: &str,
+) {
+    ui.horizontal(|ui| {
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+        ui.painter().rect_filled(tile, theme::CONTROL_RADIUS, theme::surface());
+        icons::client(icon)(ui.painter(), tile.shrink(11.0), theme::sun());
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            widgets::title(ui, name);
+            match doing {
+                Some(doing) => ui.label(RichText::new(doing).color(theme::ready())),
+                None => ui.label(widgets::dim(otherwise)),
+            };
+        });
+    });
+    ui.add_space(8.0);
+}
+
+/// The card where the owner gives a device its icon: `icon` is the one it
+/// has. Returns the one chosen, when one was.
+pub(super) fn icon_card(ui: &mut Ui, icon: ClientIcon) -> Option<ClientIcon> {
+    let mut chosen = None;
+    card(ui, "Icon", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for choice in ClientIcon::ALL {
+                if icon_choice(ui, choice, choice == icon) {
+                    chosen = Some(choice);
+                }
+            }
+        });
+    });
+    chosen
+}
+
 /// One icon a device can be given: lit when it is the one it has. Returns
 /// whether it was chosen.
 fn icon_choice(ui: &mut Ui, icon: ClientIcon, chosen: bool) -> bool {
@@ -581,7 +602,7 @@ fn chip(ui: &mut Ui, right: &Right, permissions: u32, changes: bool) -> bool {
 }
 
 /// A field to type in, as wide as said.
-fn field<'a>(text: &'a mut String, hint: &str, width: f32) -> egui::TextEdit<'a> {
+pub(super) fn field<'a>(text: &'a mut String, hint: &str, width: f32) -> egui::TextEdit<'a> {
     egui::TextEdit::singleline(text)
         .hint_text(hint)
         .desired_width(width)
@@ -590,7 +611,7 @@ fn field<'a>(text: &'a mut String, hint: &str, width: f32) -> egui::TextEdit<'a>
 
 /// A button of the size of a line of the card. `main` for the one a row
 /// wants pressed.
-fn small_button(text: &str, main: bool) -> Button<'_> {
+pub(super) fn small_button(text: &str, main: bool) -> Button<'_> {
     let button = if main {
         Button::new(RichText::new(text).color(theme::on_sun()))
             .fill(theme::sun())

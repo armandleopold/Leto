@@ -288,6 +288,8 @@ pub fn options(
         // No device wakes this PC through Leto's own host yet.
         card: "00:00:00:00:00:00".to_owned(),
         forgets_for_anyone: false,
+        // Whoever asks to pair is the device the person holds now.
+        keeps_attempts: false,
     })
 }
 

@@ -526,6 +526,10 @@ impl eframe::App for LetoApp {
                     bottom: bottom.round() as i8,
                     ..egui::Margin::ZERO
                 });
+                // Before the screen: a key that would go back a screen goes
+                // no further than the window that asks for a code.
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                self.sharing.ask_for_code(ui.ctx());
                 egui::CentralPanel::default().frame(ground).show(ui, |ui| {
                     top_bar(ui);
                     // Going back closes the settings, as their back button
@@ -612,17 +616,20 @@ impl eframe::App for LetoApp {
                             }
                             (Door::Open, Screen::Pcs) => {
                                 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-                                let (own, shared, clients) = (
+                                let (own, shared, streamed, clients) = (
                                     self.sharing.own(&self.state.hosts),
                                     self.sharing.shared(),
+                                    self.sharing.streamed(),
                                     self.sharing.clients(&self.settings.client_icons),
                                 );
                                 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-                                let (own, shared, clients) = (Vec::new(), false, None::<Vec<_>>);
+                                let (own, shared, streamed, clients) =
+                                    (Vec::new(), false, None, None::<Vec<_>>);
                                 let this_pc = ui::pcs::ThisPc {
                                     hosts: HOSTS,
                                     own: &own,
                                     shared,
+                                    streamed: streamed.as_ref(),
                                     clients: clients.as_deref(),
                                 };
                                 match ui::pcs::show(ui, &mut self.state, this_pc, now) {

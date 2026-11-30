@@ -26,7 +26,7 @@ mod stream;
 
 use std::{
     collections::HashMap,
-    fs,
+    fmt, fs,
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -64,7 +64,7 @@ pub use crate::camera::{CameraReport, Seen};
 pub use source::{Card, Controls, Screen, Sound, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
-use store::Store;
+use store::{Paired, Store};
 
 /// A tiny valid PNG: one transparent pixel.
 pub const COVER_PNG: &[u8] = &[
@@ -187,6 +187,15 @@ pub struct Options {
     /// of the clients expect. A host that is someone's PC forgets only the
     /// device that asks, and only once it has shown its certificate.
     pub forgets_for_anyone: bool,
+    /// Keep a pairing its device left before the PIN was typed, with the
+    /// certificate of that device, and a PIN typed before any device asked,
+    /// as Sunshine and Apollo do: the next device that asks then goes on
+    /// with what was kept. The tests of the clients expect it, since a
+    /// client has to get past it on a real PC. A host that is someone's PC
+    /// keeps neither: there every device that asks starts afresh, the
+    /// pairing of a device that hung up is over, and a PIN is only for the
+    /// device that waits when it is typed.
+    pub keeps_attempts: bool,
 }
 
 impl Options {
@@ -227,6 +236,7 @@ impl Default for Options {
             store: None,
             card: HOST_CARD.to_owned(),
             forgets_for_anyone: true,
+            keeps_attempts: true,
         }
     }
 }
@@ -241,6 +251,92 @@ struct HostIdentity {
     tls: Arc<ServerConfig>,
 }
 
+/// A device that waits for its PIN to be typed on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    /// Which request it is: every request for a PIN has a number of its
+    /// own, larger than the one before.
+    pub number: u64,
+    /// The name it goes by unless another is typed with its PIN: the one it
+    /// has here when it was paired before, or else what it calls itself,
+    /// when that says anything. A computer gives its name, a phone often
+    /// gives none.
+    pub name: String,
+    /// Where it asks from.
+    pub address: Option<IpAddr>,
+}
+
+/// How a pairing ended, once its PIN was typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    /// The request it was: see [`Asking::number`].
+    pub number: u64,
+    /// The device is paired. Otherwise the PIN typed on the host was not
+    /// the one the device showed.
+    pub paired: bool,
+}
+
+/// A device the host is paired with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    /// What tells it from the others, the same from one launch of the host
+    /// to the next: made from its certificate.
+    pub key: String,
+    /// The name it goes by: the one typed with its PIN or given since, or
+    /// else what it called itself. Empty when it has none.
+    pub name: String,
+    /// It is streaming at this moment.
+    pub streaming: bool,
+}
+
+/// What a device called itself when it asked to pair, as far as it is
+/// worth showing: without what a keyboard cannot type, not too long, and
+/// empty for the names that say nothing. Moonlight calls every device
+/// "roth", and a phone calls itself "localhost".
+fn said_name(query: &HashMap<&str, &str>) -> String {
+    let said = query.get("devicename").map(|said| unescape(said)).unwrap_or_default();
+    let said: String = said.chars().filter(|letter| !letter.is_control()).take(40).collect();
+    let said = said.trim();
+    if said.eq_ignore_ascii_case("roth") || said.eq_ignore_ascii_case("localhost") {
+        return String::new();
+    }
+    said.to_owned()
+}
+
+/// `text` as it was before it went into an address: `%20` is a space again.
+fn unescape(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut plain = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = (bytes[at] == b'%')
+            .then(|| text.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        match (escaped, bytes[at]) {
+            (Some(byte), _) => {
+                plain.push(byte);
+                at += 3;
+            }
+            (None, b'+') => {
+                plain.push(b' ');
+                at += 1;
+            }
+            (None, byte) => {
+                plain.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&plain).into_owned()
+}
+
+/// What tells a paired device from the others: the start of the SHA-256 of
+/// its certificate, in hexadecimal.
+fn key_of(certificate: &[u8]) -> String {
+    hex(&sha256(certificate)[..8]).to_lowercase()
+}
+
 /// What one pairing attempt has established so far.
 #[derive(Default)]
 struct Pairing {
@@ -250,6 +346,19 @@ struct Pairing {
     open: bool,
     /// The last step the attempt went through, from 1 to 4.
     step: u8,
+    /// The request that waits for the PIN of this attempt, by its number
+    /// ([`Shared::asked`]): the last that asked. An earlier one that still
+    /// waits finds another number here, and gives up.
+    waits: Option<u64>,
+    /// The number of the last request that asked for the PIN of this
+    /// attempt, kept once the PIN is there: see [`Outcome::number`].
+    number: u64,
+    /// What the device that asked last calls itself: see [`said_name`].
+    said_name: String,
+    /// Where it asked from.
+    address: Option<IpAddr>,
+    /// The name typed on the host with the PIN, if one was.
+    name: String,
     client_certificate: Option<pem::Pem>,
     key: [u8; 16],
     server_secret: [u8; 16],
@@ -259,11 +368,17 @@ struct Pairing {
 
 struct Shared {
     identity: Mutex<HostIdentity>,
-    /// The PIN typed on the host, once someone typed it.
-    typed_pin: Mutex<Option<Pin>>,
+    /// The PIN typed on the host, once someone typed it, and the name
+    /// typed with it for the device, or nothing.
+    typed_pin: Mutex<Option<(Pin, String)>>,
     pairing: Mutex<Pairing>,
-    /// Certificates of paired clients, DER encoded.
-    paired: Mutex<Vec<Vec<u8>>>,
+    /// How the last pairing that got its PIN ended.
+    outcome: Mutex<Option<Outcome>>,
+    /// How many requests asked for a PIN to be typed so far: each has its
+    /// number, for [`Pairing::waits`].
+    asked: AtomicU64,
+    /// The paired devices.
+    paired: Mutex<Vec<Paired>>,
     playing: Mutex<Playing>,
     /// See [`Options::permissions`]. The owner can change them at any time.
     permissions: Mutex<Option<u32>>,
@@ -307,6 +422,8 @@ struct Playing {
     /// The running app. It keeps running when the client leaves.
     app: Option<u32>,
     session: Option<stream::Session>,
+    /// The certificate of the device that asked for that stream.
+    device: Option<Vec<u8>>,
     /// What the last stream that ended had done.
     last: Option<StreamReport>,
     /// What the client of that stream had done with its keyboard, mouse and
@@ -376,6 +493,8 @@ impl Host {
             identity: Mutex::new(identity),
             typed_pin: Mutex::new(None),
             pairing: Mutex::new(Pairing::default()),
+            outcome: Mutex::new(None),
+            asked: AtomicU64::new(0),
             paired: Mutex::new(paired),
             playing: Mutex::new(Playing::default()),
             permissions: Mutex::new(options.permissions),
@@ -422,13 +541,129 @@ impl Host {
 
     /// Someone types a PIN in the host's pairing page.
     pub fn type_pin(&self, pin: Pin) {
-        *lock(&self.shared.typed_pin) = Some(pin);
+        self.type_pin_named(pin, "");
     }
 
-    /// Whether a device waits for its PIN to be typed here.
-    pub fn awaits_pin(&self) -> bool {
+    /// Someone types a PIN in the host's pairing page, with a name for the
+    /// device that shows it. Without a name, the device goes by what it
+    /// calls itself.
+    pub fn type_pin_named(&self, pin: Pin, name: &str) {
+        *lock(&self.shared.typed_pin) = Some((pin, name.trim().to_owned()));
+        // Never the PIN itself.
+        log::info!("a PIN was typed on this PC");
+    }
+
+    /// Someone types the PIN of one request, the one with this `number`
+    /// (see [`Asking::number`]), with a name for the device that shows it.
+    /// The PIN goes to that request and to no other: returns whether it
+    /// still waited.
+    pub fn type_pin_for(&self, number: u64, pin: Pin, name: &str) -> bool {
+        // Held until the PIN is there: no other request comes in between.
         let pairing = lock(&self.shared.pairing);
-        pairing.open && pairing.step == 0
+        if pairing.waits != Some(number) {
+            return false;
+        }
+        *lock(&self.shared.typed_pin) = Some((pin, name.trim().to_owned()));
+        drop(pairing);
+        // Never the PIN itself.
+        log::info!("a PIN was typed on this PC");
+        true
+    }
+
+    /// Whether a device waits for its PIN to be typed here, at this
+    /// moment: not one that asked and hung up since.
+    pub fn awaits_pin(&self) -> bool {
+        lock(&self.shared.pairing).waits.is_some()
+    }
+
+    /// The device that waits for its PIN to be typed here, if one does.
+    pub fn asking(&self) -> Option<Asking> {
+        let (number, said, address, certificate) = {
+            let pairing = lock(&self.shared.pairing);
+            let certificate = pairing.client_certificate.as_ref();
+            (
+                pairing.waits?,
+                pairing.said_name.clone(),
+                pairing.address,
+                certificate.map(|certificate| certificate.contents().to_vec()),
+            )
+        };
+        // A device that pairs again goes by the name it has here.
+        let kept = certificate.and_then(|certificate| {
+            let paired = lock(&self.shared.paired);
+            let known = paired.iter().find(|known| known.certificate == certificate);
+            known.map(|known| known.name.clone()).filter(|name| !name.is_empty())
+        });
+        Some(Asking { number, name: kept.unwrap_or(said), address })
+    }
+
+    /// How the last pairing that got its PIN ended, once it has.
+    pub fn outcome(&self) -> Option<Outcome> {
+        *lock(&self.shared.outcome)
+    }
+
+    /// The devices the host is paired with, in the order they paired.
+    pub fn devices(&self) -> Vec<PairedDevice> {
+        // The stream first, as everywhere: never both locks the other way.
+        let streaming = {
+            let playing = lock(&self.shared.playing);
+            playing
+                .session
+                .as_ref()
+                .is_some_and(stream::Session::alive)
+                .then(|| playing.device.clone())
+                .flatten()
+        };
+        lock(&self.shared.paired)
+            .iter()
+            .map(|device| PairedDevice {
+                key: key_of(&device.certificate),
+                name: device.name.clone(),
+                streaming: streaming.as_deref() == Some(device.certificate.as_slice()),
+            })
+            .collect()
+    }
+
+    /// The owner gives the device known as `key` another name. Returns
+    /// whether there is such a device.
+    pub fn rename_device(&self, key: &str, name: &str) -> bool {
+        let renamed = {
+            let mut paired = lock(&self.shared.paired);
+            let device = paired.iter_mut().find(|device| key_of(&device.certificate) == key);
+            device.map(|device| name.trim().clone_into(&mut device.name)).is_some()
+        };
+        if renamed {
+            self.shared.keep_devices();
+        }
+        renamed
+    }
+
+    /// The owner removes the device known as `key`: its stream ends, and
+    /// it has to pair again. Returns whether there was such a device.
+    pub fn forget_device(&self, key: &str) -> bool {
+        let forgotten = {
+            let mut paired = lock(&self.shared.paired);
+            let at = paired.iter().position(|device| key_of(&device.certificate) == key);
+            at.map(|at| paired.remove(at))
+        };
+        let Some(forgotten) = forgotten else { return false };
+        self.shared.keep_devices();
+        let mut playing = lock(&self.shared.playing);
+        if playing.device.as_deref() == Some(forgotten.certificate.as_slice()) {
+            playing.end_stream(true);
+            playing.device = None;
+        }
+        log::info!("a device was unpaired on this PC");
+        true
+    }
+
+    /// The owner ends the stream of the device known as `key`, if it has
+    /// one. The app keeps running.
+    pub fn end_stream_of(&self, key: &str) {
+        let mut playing = lock(&self.shared.playing);
+        if playing.device.as_deref().is_some_and(|device| key_of(device) == key) {
+            playing.end_stream(true);
+        }
     }
 
     /// The host's owner changes what paired devices may do. See
@@ -517,8 +752,8 @@ impl Host {
         let devices: Vec<_> = lock(&self.shared.paired)
             .iter()
             .enumerate()
-            .map(|(number, certificate)| {
-                let certificate = pem::Pem::new("CERTIFICATE", certificate.clone());
+            .map(|(number, device)| {
+                let certificate = pem::Pem::new("CERTIFICATE", device.certificate.clone());
                 let mut device = serde_json::json!({
                     "name": format!("Device {}", number + 1),
                     "cert": pem::encode(&certificate),
@@ -750,7 +985,7 @@ fn serve(
                                 // device it is paired with.
                                 let access = |device: &[u8]| {
                                     let paired = lock(&shared.paired);
-                                    if paired.iter().any(|known| known == device) {
+                                    if paired.iter().any(|known| known.certificate == device) {
                                         Access::Paired { camera: true }
                                     } else {
                                         Access::Stranger
@@ -771,7 +1006,13 @@ fn serve(
 fn handle_plain(mut stream: TcpStream, shared: &Shared) {
     let Some(target) = read_request(&mut stream) else { return };
     thread::sleep(shared.options.answer_after);
-    let (kind, body) = respond(shared, &target, None, local_ip(&stream));
+    let (kind, body) = {
+        let device = Caller {
+            address: stream.peer_addr().ok().map(|address| address.ip()),
+            hung_up: &|| hung_up(&stream),
+        };
+        respond(shared, &target, None, local_ip(&stream), &device)
+    };
     write_response(&mut stream, kind, &body);
 }
 
@@ -787,7 +1028,13 @@ fn handle_secure(stream: TcpStream, shared: &Shared) {
     let client =
         stream.conn.peer_certificates().and_then(|chain| chain.first()).map(|c| c.to_vec());
     thread::sleep(shared.options.answer_after);
-    let (kind, body) = respond(shared, &target, Some(client), local_ip(&stream.sock));
+    // Nothing waits for long over HTTPS: whether the device is still there
+    // is not looked at.
+    let device = Caller {
+        address: stream.sock.peer_addr().ok().map(|address| address.ip()),
+        hung_up: &|| false,
+    };
+    let (kind, body) = respond(shared, &target, Some(client), local_ip(&stream.sock), &device);
     write_response(&mut stream, kind, &body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
@@ -806,6 +1053,43 @@ fn resumed(connection: &ServerConnection) -> bool {
 /// The address of this machine the client reached.
 fn local_ip(stream: &TcpStream) -> IpAddr {
     stream.local_addr().map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |address| address.ip())
+}
+
+/// The device at the other end of a request, as far as the host looks at
+/// it while it answers.
+struct Caller<'a> {
+    /// Its address, for the log.
+    address: Option<IpAddr>,
+    /// Whether it hung up since it asked.
+    hung_up: &'a dyn Fn() -> bool,
+}
+
+impl fmt::Display for Caller<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.address {
+            Some(address) => write!(formatter, "the device at {address}"),
+            None => formatter.write_str("a device"),
+        }
+    }
+}
+
+/// Whether the device at the other end of `stream` hung up, or went away
+/// in a way the system heard of. Nothing is read: what the device may
+/// still send stays where it is.
+fn hung_up(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let gone = match stream.peek(&mut [0u8; 1]) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => !matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+        ),
+    };
+    let _ = stream.set_nonblocking(false);
+    gone
 }
 
 /// Reads one request and returns its target (path and query).
@@ -862,6 +1146,11 @@ fn unauthorized(path: &str) -> (&'static str, Vec<u8>) {
 
 const VIEW_OR_LAUNCH: u32 = permission::VIEW_STREAMS | permission::LAUNCH_APPS;
 
+/// Whether the host is paired with the device that shows `certificate`.
+fn knows(shared: &Shared, certificate: &[u8]) -> bool {
+    lock(&shared.paired).iter().any(|known| known.certificate == certificate)
+}
+
 /// Answers one request. `client` is `None` over plain HTTP, and over HTTPS it
 /// is the certificate the client presented, if any.
 fn respond(
@@ -869,14 +1158,14 @@ fn respond(
     target: &str,
     client: Option<Option<Vec<u8>>>,
     local: IpAddr,
+    device: &Caller<'_>,
 ) -> (&'static str, Vec<u8>) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let query: HashMap<&str, &str> =
         query.split('&').filter_map(|pair| pair.split_once('=')).collect();
     let secure = client.is_some();
     let client = client.flatten();
-    let authorized =
-        client.as_ref().is_some_and(|certificate| lock(&shared.paired).contains(certificate));
+    let authorized = client.as_ref().is_some_and(|certificate| knows(shared, certificate));
 
     if secure && !authorized {
         return unauthorized(path);
@@ -922,7 +1211,7 @@ fn respond(
                 if running.is_some() { "SUNSHINE_SERVER_BUSY" } else { "SUNSHINE_SERVER_FREE" },
             ))
         }
-        "/pair" => pair(shared, &query, secure),
+        "/pair" => pair(shared, &query, secure, device),
         "/unpair" if shared.options.forgets_for_anyone => {
             lock(&shared.paired).clear();
             shared.keep_devices();
@@ -932,8 +1221,23 @@ fn respond(
         // anyone on the network can send this.
         "/unpair" => {
             if let Some(certificate) = client.filter(|_| authorized) {
-                lock(&shared.paired).retain(|known| *known != certificate);
+                lock(&shared.paired).retain(|known| known.certificate != certificate);
                 shared.keep_devices();
+                log::info!("{device} asked to be unpaired from this PC, and is");
+            } else if !secure {
+                // A device ends this way a pairing it gives up, Moonlight
+                // as well as Leto. Once the PIN was typed, it gives up for
+                // one reason: that PIN is not the one it showed.
+                let mut pairing = lock(&shared.pairing);
+                if pairing.open && (1..4).contains(&pairing.step) {
+                    *lock(&shared.outcome) =
+                        Some(Outcome { number: pairing.number, paired: false });
+                    *pairing = Pairing::default();
+                    log::warn!(
+                        "{device} gave its pairing up: the PIN typed on this PC is not the one \
+                         it showed"
+                    );
+                }
             }
             xml("")
         }
@@ -973,7 +1277,7 @@ fn respond(
                 // As a host still busy with a client it has not missed yet.
                 return failure(503, "The host is busy");
             }
-            launch(shared, path == "/resume", &query, local)
+            launch(shared, path == "/resume", &query, local, client)
         }
         "/cancel" if secure && !allowed(permission::LAUNCH_APPS) => {
             failure(403, "Permission denied")
@@ -1000,6 +1304,7 @@ fn launch(
     resume: bool,
     query: &HashMap<&str, &str>,
     local: IpAddr,
+    device: Option<Vec<u8>>,
 ) -> (&'static str, Vec<u8>) {
     let mut playing = lock(&shared.playing);
     let app = match (resume, playing.app) {
@@ -1065,6 +1370,7 @@ fn launch(
     let url = session.url(local);
     playing.app = Some(app);
     playing.session = Some(session);
+    playing.device = device;
     if resume {
         xml(&format!("<sessionUrl0>{url}</sessionUrl0><resume>1</resume>"))
     } else {
@@ -1087,7 +1393,12 @@ fn codec_mode_support(encodes: Codecs) -> u32 {
 }
 
 /// The five pairing steps, as `nvhttp.cpp` does them.
-fn pair(shared: &Shared, query: &HashMap<&str, &str>, secure: bool) -> (&'static str, Vec<u8>) {
+fn pair(
+    shared: &Shared,
+    query: &HashMap<&str, &str>,
+    secure: bool,
+    device: &Caller<'_>,
+) -> (&'static str, Vec<u8>) {
     let crypto = RustCryptoBackend;
     let failed = || xml("<paired>0</paired>");
 
@@ -1111,39 +1422,86 @@ fn pair(shared: &Shared, query: &HashMap<&str, &str>, secure: bool) -> (&'static
             return failed();
         };
         let Ok(certificate) = pem::parse(certificate) else { return failed() };
+        let keeps = shared.options.keeps_attempts;
+        let mine = shared.asked.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut pairing = lock(&shared.pairing);
-            if pairing.open && pairing.step != 0 {
-                *pairing = Pairing::default();
-                return failed();
-            }
-            // An attempt that never got its PIN stays, with its certificate:
-            // this one goes on with it, as on Sunshine and Apollo.
-            if !pairing.open {
+            if keeps {
+                if pairing.open && pairing.step != 0 {
+                    *pairing = Pairing::default();
+                    log::info!("{device} asked to pair in the middle of a pairing: both are over");
+                    return failed();
+                }
+                // An attempt that never got its PIN stays, with its
+                // certificate: this one goes on with it, as on Sunshine and
+                // Apollo.
+                if !pairing.open {
+                    *pairing = Pairing {
+                        open: true,
+                        client_certificate: Some(certificate),
+                        ..Pairing::default()
+                    };
+                }
+            } else {
+                // The device that asks now is the one the person holds:
+                // whatever an earlier attempt left is over, and a PIN typed
+                // before this one asked was not typed for it.
                 *pairing = Pairing {
                     open: true,
                     client_certificate: Some(certificate),
                     ..Pairing::default()
                 };
+                *lock(&shared.typed_pin) = None;
             }
+            // The PIN answers the last request that asked for it, as on
+            // Sunshine and Apollo: an earlier one that still waits is over.
+            pairing.waits = Some(mine);
+            pairing.number = mine;
+            pairing.said_name = said_name(query);
+            pairing.address = device.address;
         }
+        log::info!("{device} asks to pair with this PC, and waits for its PIN to be typed here");
 
         let deadline = Instant::now() + shared.options.pin_patience;
-        let pin = loop {
-            if let Some(pin) = lock(&shared.typed_pin).take() {
-                break pin;
-            }
-            if Instant::now() > deadline {
-                return failed();
+        loop {
+            {
+                let mut pairing = lock(&shared.pairing);
+                if pairing.waits != Some(mine) {
+                    log::info!(
+                        "{device} no longer waits for its PIN: it asked again, another device \
+                         asked, or a step came out of order"
+                    );
+                    return failed();
+                }
+                if let Some((pin, name)) = lock(&shared.typed_pin).take() {
+                    let mut salted = salt;
+                    salted.extend(pin.to_string().bytes());
+                    pairing.waits = None;
+                    pairing.step = 1;
+                    pairing.name = name;
+                    pairing.key.copy_from_slice(&sha256(&salted)[..16]);
+                    log::info!("the PIN typed on this PC goes to {device}");
+                    break;
+                }
+                let gave_up = !keeps && (device.hung_up)();
+                if gave_up || Instant::now() > deadline {
+                    pairing.waits = None;
+                    if !keeps {
+                        *pairing = Pairing::default();
+                    }
+                    if gave_up {
+                        log::info!("{device} gave up before its PIN was typed on this PC");
+                    } else {
+                        log::info!(
+                            "nobody typed the PIN of {device} on this PC within {:?}",
+                            shared.options.pin_patience
+                        );
+                    }
+                    return failed();
+                }
             }
             thread::sleep(Duration::from_millis(10));
-        };
-
-        let mut salted = salt;
-        salted.extend(pin.to_string().bytes());
-        let mut pairing = lock(&shared.pairing);
-        pairing.step = 1;
-        pairing.key.copy_from_slice(&sha256(&salted)[..16]);
+        }
 
         let plain = lock(&shared.identity).certificate_pem.replace("\r\n", "\n");
         return xml(&format!("<paired>1</paired><plaincert>{}</plaincert>", hex(plain.as_bytes())));
@@ -1167,6 +1525,12 @@ fn pair(shared: &Shared, query: &HashMap<&str, &str>, secure: bool) -> (&'static
         return failed();
     };
     if pairing.step + 1 != step {
+        // A client of Leto starts every pairing with such a step, to end
+        // what an earlier one may have left.
+        log::info!(
+            "{device} sent step {step} of a pairing that was at step {}: that pairing is over",
+            pairing.step
+        );
         *pairing = Pairing::default();
         return failed();
     }
@@ -1244,16 +1608,42 @@ fn pair(shared: &Shared, query: &HashMap<&str, &str>, secure: bool) -> (&'static
             )
             .unwrap_or(false);
 
+        *lock(&shared.outcome) =
+            Some(Outcome { number: pairing.number, paired: pin_matched && signed });
         if pin_matched && signed {
-            {
+            let known = {
                 let mut paired = lock(&shared.paired);
                 let certificate = certificate.contents().to_vec();
-                if !paired.contains(&certificate) {
-                    paired.push(certificate);
+                // The name typed with the PIN, or else what the device
+                // calls itself. A device that pairs again keeps the name it
+                // had, unless one was typed this time.
+                let again = paired.iter_mut().find(|known| known.certificate == certificate);
+                match again {
+                    Some(known) if pairing.name.is_empty() => {
+                        if known.name.is_empty() {
+                            known.name.clone_from(&pairing.said_name);
+                        }
+                    }
+                    Some(known) => known.name.clone_from(&pairing.name),
+                    None => {
+                        let name = if pairing.name.is_empty() {
+                            pairing.said_name.clone()
+                        } else {
+                            pairing.name.clone()
+                        };
+                        paired.push(Paired { certificate, name });
+                    }
                 }
-            }
+                paired.len()
+            };
             shared.keep_devices();
+            log::info!("{device} is paired with this PC, which now knows {known} devices");
             return xml("<paired>1</paired>");
+        }
+        if pin_matched {
+            log::warn!("{device} is not paired: it did not sign with the key of its certificate");
+        } else {
+            log::warn!("{device} is not paired: the PIN typed on this PC is not the one it showed");
         }
         return failed();
     }
@@ -1281,4 +1671,46 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|index| u8::from_str_radix(text.get(index..index + 2)?, 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(name: &str) -> String {
+        said_name(&HashMap::from([("devicename", name)]))
+    }
+
+    #[test]
+    fn a_device_is_called_what_it_says_when_that_says_anything() {
+        assert_eq!(said("armand-laptop"), "armand-laptop");
+        assert_eq!(said("Pixel%209%20Pro"), "Pixel 9 Pro");
+        assert_eq!(said("Salon+du+bas"), "Salon du bas");
+        assert_eq!(said("T%C3%A9l%C3%A9"), "T\u{e9}l\u{e9}");
+        // What every Moonlight says, and what a phone says.
+        assert_eq!(said("roth"), "");
+        assert_eq!(said("Localhost"), "");
+        assert_eq!(said_name(&HashMap::new()), "");
+    }
+
+    #[test]
+    fn a_name_a_device_gives_is_shown_as_plain_short_text() {
+        assert_eq!(said("%20%20Bureau%0A%09"), "Bureau");
+        assert_eq!(said(&"a".repeat(200)).len(), 40);
+        // What is no escape stays as it is.
+        assert_eq!(said("100%"), "100%");
+        assert_eq!(said("%zz%4"), "%zz%4");
+        assert_eq!(said("50%\u{e9}"), "50%\u{e9}");
+    }
+
+    #[test]
+    fn a_device_is_known_by_its_certificate() {
+        let (one, other) = (key_of(&[1, 2, 3]), key_of(&[1, 2, 4]));
+        assert_eq!(one.len(), 16);
+        assert!(
+            one.bytes().all(|letter| letter.is_ascii_hexdigit() && !letter.is_ascii_uppercase())
+        );
+        assert_ne!(one, other);
+        assert_eq!(one, key_of(&[1, 2, 3]));
+    }
 }
