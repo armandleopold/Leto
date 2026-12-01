@@ -104,20 +104,21 @@ impl Default for Sharing {
 impl Sharing {
     /// Shares this PC or stops, as the setting says: called every frame,
     /// and does something when the setting changed. `stream` is the setting
-    /// that has Leto stream this PC itself, and `cable` the one of the sound
+    /// that has Leto stream this PC itself, which Leto's service keeps on
+    /// while it streams this PC, and `cable` the one of the sound
     /// output a device's microphone plays on. `window` is the handle of
     /// Leto's window, for the icon beside the clock to bring it back.
     pub fn follow(
         &mut self,
         wanted: bool,
-        stream: bool,
+        stream: &mut bool,
         cable: Option<&str>,
         window: Option<isize>,
         ctx: &egui::Context,
     ) {
         self.wanted = wanted;
-        self.streamed = stream;
         self.own_host.follow(stream, window, ctx);
+        self.streamed = *stream;
         if self.cable.as_deref() != cable {
             self.cable = cable.map(str::to_owned);
         }
@@ -161,7 +162,7 @@ impl Sharing {
     /// The PC of the list that is this one as Leto streams it itself, while
     /// it does.
     pub fn streamed(&self) -> Option<HostId> {
-        self.own_host.id().map(|id| HostId(id.to_owned()))
+        self.own_host.id().map(HostId)
     }
 
     /// The PCs of the list that are this very one: those at an address of

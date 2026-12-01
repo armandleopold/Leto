@@ -191,6 +191,9 @@ impl Capture {
     /// Starts capturing `output` with `device`, which is on the card that
     /// shows it.
     pub fn new(device: &ID3D11Device, output: &IDXGIOutput1) -> windows::core::Result<Self> {
+        // Windows may show the desktop where it asks for a password, or
+        // for an administrator: a host that runs as the system captures it.
+        leto_system::input_desktop::follow();
         // SAFETY: plain calls into the device and the screen.
         unsafe {
             let duplication = output.DuplicateOutput(device)?;
@@ -276,6 +279,9 @@ impl Capture {
     /// Asks Windows for the screen again. An error once it has kept it for
     /// too long.
     fn ask_again(&mut self) -> windows::core::Result<()> {
+        // Windows took it to show another desktop, which a host that runs
+        // as the system follows.
+        leto_system::input_desktop::follow();
         // SAFETY: a plain call into the screen.
         match unsafe { self.output.DuplicateOutput(&self.device) } {
             Ok(duplication) => {

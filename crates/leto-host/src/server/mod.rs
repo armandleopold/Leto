@@ -251,8 +251,19 @@ struct HostIdentity {
     tls: Arc<ServerConfig>,
 }
 
+/// Copies what a host keeps in the folder `from` (who it is, and the
+/// devices paired with it) to the folder `to`, where another host takes it
+/// up: the same PC to every device. Returns whether `from` held any.
+///
+/// # Errors
+///
+/// When a file cannot be read or written.
+pub fn copy_kept(from: &Path, to: &Path) -> io::Result<bool> {
+    store::copy(from, to)
+}
+
 /// A device that waits for its PIN to be typed on the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Asking {
     /// Which request it is: every request for a PIN has a number of its
     /// own, larger than the one before.
@@ -267,7 +278,7 @@ pub struct Asking {
 }
 
 /// How a pairing ended, once its PIN was typed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Outcome {
     /// The request it was: see [`Asking::number`].
     pub number: u64,
@@ -277,7 +288,7 @@ pub struct Outcome {
 }
 
 /// A device the host is paired with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PairedDevice {
     /// What tells it from the others, the same from one launch of the host
     /// to the next: made from its certificate.

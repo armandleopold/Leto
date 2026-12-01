@@ -10,7 +10,9 @@
 //!
 //! What Windows does not allow an ordinary program: reaching the windows of
 //! programs started as administrator, and the screens Windows keeps to
-//! itself, where it asks for a password or for an administrator.
+//! itself, where it asks for a password or for an administrator. The host
+//! that Leto's service runs as the system reaches them all
+//! (`input_desktop`).
 //!
 //! Elsewhere than on Windows nothing moves.
 
@@ -231,8 +233,11 @@ mod system {
 
     fn send(input: &INPUT) {
         // SAFETY: one input, described in full, and its size.
-        let taken = unsafe { SendInput(1, input, size_of::<INPUT>() as i32) };
-        if taken == 0 {
+        let send = || unsafe { SendInput(1, input, size_of::<INPUT>() as i32) };
+        // Windows shows another desktop: where it asks for a password, or
+        // for an administrator. A host that runs as the system follows it,
+        // and tries again there.
+        if send() == 0 && !(crate::input_desktop::follow() && send() != 0) {
             // Windows keeps the keyboard and the mouse from an ordinary
             // program while it shows a screen of its own.
             log::trace!("Windows did not take an input");

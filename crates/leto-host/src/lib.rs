@@ -17,14 +17,19 @@
 //!   made of it, and so is the host that will stand where Apollo does.
 //! - [`desktop`] is that host with the screen of this PC and what it plays:
 //!   a PC shared by Leto itself, being tried beside Apollo.
+//! - [`service`] runs that host apart from the app, as Windows' service
+//!   does from the moment the PC starts, and [`link`] is what the app says
+//!   to it: the code of a device, and the devices paired with it.
 
 /// The packets of a microphone, and how their frames are coded.
 pub use leto_return::voice;
 pub mod apollo;
 pub mod camera;
 pub mod desktop;
+pub mod link;
 pub mod pages;
 pub mod server;
+pub mod service;
 
 use std::{
     io,

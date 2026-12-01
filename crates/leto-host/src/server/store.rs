@@ -142,6 +142,35 @@ impl Store {
 
 /// Writes a file that only its owner may read, where the system has such a
 /// thing. On Windows it is as private as the folder it is in.
+/// Copies what a host keeps in `from` to `to`, for another host to take it
+/// up there: the same PC to every device. Returns whether `from` held any.
+/// Each file is written anew, and takes what the folder `to` allows.
+pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<bool> {
+    let key = match fs::read(from.join(KEY)) {
+        Ok(key) => key,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let certificate = fs::read(from.join(CERTIFICATE))?;
+    let state = match fs::read(from.join(STATE)) {
+        Ok(state) => Some(state),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    fs::create_dir_all(to)?;
+    write_private(&to.join(KEY), &key)?;
+    fs::write(to.join(CERTIFICATE), certificate)?;
+    match state {
+        Some(state) => fs::write(to.join(STATE), state)?,
+        // What is there would not go with the key.
+        None => match fs::remove_file(to.join(STATE)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        },
+    }
+    Ok(true)
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
 
@@ -153,6 +182,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // A file that was there keeps what it allowed, unless told.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -191,6 +226,36 @@ mod tests {
         assert_eq!(kept.id, "an id");
         assert_eq!(kept.devices, devices);
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_host_copied_elsewhere_is_the_same_host_there() {
+        let (from, to) = (folder("copied-from"), folder("copied-to"));
+        assert!(!copy(&from, &to).expect("nothing to copy is no error"));
+        assert!(!to.exists());
+
+        let store = Store::new(&from);
+        let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
+        let key = pem::Pem::new("PRIVATE KEY", vec![4, 5, 6]);
+        store.keep_identity(&certificate, &key).expect("the identity is kept");
+        let devices = [Paired { certificate: vec![7, 8], name: "Salon".to_owned() }];
+        store.keep_devices("an id", &devices).expect("the devices are kept");
+        // What another host left there goes.
+        fs::create_dir_all(&to).expect("made");
+        fs::write(to.join(KEY), "another key").expect("written");
+
+        assert!(copy(&from, &to).expect("copied"));
+        let kept = Store::new(&to).load().expect("the folder reads").expect("a host is there");
+        assert_eq!((kept.certificate, kept.key, kept.id), (certificate, key, "an id".to_owned()));
+        assert_eq!(kept.devices, devices);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(to.join(KEY)).expect("the key").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = fs::remove_dir_all(&from);
+        let _ = fs::remove_dir_all(&to);
     }
 
     /// Armand's PC paired its first device on 2026-11-30, before devices

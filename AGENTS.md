@@ -112,7 +112,24 @@ to the settings. On this host a device that asks to pair ends the request
 before it, and a PIN is only for the request it was typed for
 (`Options::keeps_attempts` is off). The stand-in host of the tests keeps
 what Sunshine and Apollo keep, since a client has to get past that on a
-real PC. The tests of capturing and
+real PC.
+
+On Windows, "Start with Windows" on its card sets up Leto's service, which
+starts that host with no window (`leto --host`) as the system, before
+anyone signs in (`leto_system::service`, `leto_host::service`); the app is
+then only its window, and reaches it through a pipe (`leto_host::link`).
+Setting it up and taking it away runs this same program as an
+administrator (`--install-service`, `--uninstall-service`), which writes
+its log in `C:\ProgramData\Leto\logs` with those of the service and its
+host. Elsewhere, `leto --host` with the same settings runs that host by
+itself, beside the app, which then leaves the PC to it: with
+`LETO_HOST_SCREEN=card` for both, start `leto --host` and then the app, and
+pair as above. End `leto --host`, the app and Xvfb when done.
+`apps/leto/tests/service.rs` tries `leto --host` on Linux and macOS, and on
+Windows sets the real service up and takes it away, only where
+`LETO_TRY_SERVICE` is set: the Windows job of the pipeline sets it, since
+its runner is an administrator and gone after. Never set it on a PC that is
+used. The tests of capturing and
 encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only:
 on its card made of software, and on the screen of the PC that runs them,
 which the runners of the pipeline hand over. Windows hands a screen over

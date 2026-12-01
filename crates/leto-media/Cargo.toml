@@ -33,7 +33,8 @@ thiserror = "2"
 # Cameras, through what each system has for them. Nothing is decoded by this
 # crate: Leto reads the pictures itself.
 [target.'cfg(windows)'.dependencies]
-# A clock that counts finely while the screen is captured.
+# A clock that counts finely while the screen is captured, and the desktop
+# that takes input, which a host that runs as the system follows.
 leto-system = { workspace = true }
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 # Pictures decoded by Windows itself, on the graphics card when it can: Media

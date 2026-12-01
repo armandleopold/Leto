@@ -12,6 +12,8 @@ mod clipboard;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod host;
 mod input;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod modes;
 mod settings;
 mod state;
 mod stats;
@@ -32,6 +34,12 @@ const STATUS_ID: &str = "leto_status";
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub fn run_desktop() -> eframe::Result {
     use leto_system::instance;
+
+    // Started by Windows as Leto's service, or by the app to set it up as
+    // an administrator: no window then, and no claim on the one of the app.
+    if let Some(code) = modes::run() {
+        std::process::exit(code);
+    }
 
     // The app has no terminal on Windows: what it says goes to a file.
     if let Ok(settings) = leto_client::default_directory() {

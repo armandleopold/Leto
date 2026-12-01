@@ -36,11 +36,11 @@ crates/
   leto-protocol/  Wire-level facts of the GameStream protocol. No networking
   leto-client/    The client engine: find a PC, pair, list its apps, stream one. Built on moonlight-common-rust
   leto-media/     Pictures and sound: video decoders (H.264 everywhere, H.265 and AV1 by Windows), Opus, the speakers, the microphone, the camera and its encoder, and, for a PC that is shared, its screen captured and encoded on its graphics card and the sound it plays (Windows only). No networking
-  leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, a pane inside the window for pictures shown without it, and the keyboard and the mouse of a shared PC moved for a device. Windows only for now, `unsafe` allowed
+  leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, a pane inside the window for pictures shown without it, the keyboard and the mouse of a shared PC moved for a device, and Leto's service of Windows with the pipe the app speaks to its host through. Windows only for now, `unsafe` allowed
   leto-tunnel/    A WireGuard tunnel inside Leto, for its own connections to a PC (boringtun and smoltcp). No administrator rights
   leto-return/    The part of the return channel that is Leto's own: the packets of the camera and the API it is asked on. No networking
   leto-bridge/    Lets browsers use the client engine: serves the web client and relays streams to it
-  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
+  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), that host run apart from the app by Leto's service and the link the app reaches it through (`service`, `link`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
   leto-testhost/  A stand-in for a Sunshine or Apollo host, for tests and for trying a client: Leto's own host with a test card for a screen
 xtask/            Project automation, run with `cargo xtask`
 assets/brand/     Logo, icons and colours
@@ -1071,7 +1071,7 @@ It calls itself by the computer's name followed by "(Leto)", announces
 itself on the network as they do, and keeps its certificate, its key and
 the devices paired with it, each with its name, in a `host` folder next to
 the settings: it is the same PC after a restart. No administrator rights
-are needed.
+are needed, but to start it with Windows (below).
 
 A device pairs with the code it shows, typed on the PC. When one asks, a
 window comes over whatever Leto shows, except a stream of another PC
@@ -1114,6 +1114,71 @@ takes a stream that ends while its app runs for a lost one, and a Leto
 would take it up again by itself a moment later. A device paired before
 devices had names is listed as "A device" until it is given one.
 
+### Started with Windows
+
+"Start with Windows", on the card of "This PC" on Windows, sets Leto's
+service up, as Apollo and Sunshine have theirs, once Windows asked for an
+administrator (`apps/leto/src/host/own/apart.rs`). The app has this same
+program do it as one (`leto_system::elevate::run_as_administrator`), with
+`--install-service` and who the person is. That copy of Leto:
+
+- empties `C:\ProgramData\Leto` the first time, which any program may have
+  made before, makes it the administrators' own with nothing left in it,
+  and writes its log there (`logs\leto-install.txt`);
+- copies itself, and the libraries beside it, to `C:\Program Files\Leto`,
+  where only an administrator writes;
+- takes over the host of the app the first time, its certificate, its key
+  and its devices, in `C:\ProgramData\Leto\host`, which only the system
+  and the administrators reach: the same PC to every device;
+- lets that program through Windows' firewall, and sets the service up to
+  start with Windows, as the system, and to be started again when it fails
+  (`leto_system::service`).
+
+The service, `leto --service`, does what Apollo's `sunshinesvc` does
+(`tools/sunshinesvc.cpp` there): it starts the host with no window,
+`leto --host`, as the system, in the session on the screen, and starts it
+again when it ends, and when another session comes on the screen. After a
+host that lived less than thirty seconds it waits longer each time, up to a
+minute. The host is in a job of Windows that ends it with the service.
+Being the system, it captures and controls the screens Windows keeps to
+itself, where it asks for a password and where it asks for an
+administrator. Before it asks for the screen, and when a key or a click is
+refused, it follows the screen Windows shows at that moment
+(`leto_system::input_desktop`, as Apollo's `syncThreadDesktop`). A device
+paired with this PC can therefore answer Windows when it asks for an
+administrator, as with Apollo: only devices of people trusted with the PC
+are to be paired.
+
+The app is then only the window of that host. It asks the host how it goes
+a few times a second, through a named pipe (`leto_host::link`,
+`leto_system::pipe`, `\\.\pipe\leto-host`): one question and one answer,
+each a line of JSON. Only the person who set the service up, the system and
+the administrators may open the pipe, and only from this PC. Through it the
+app sees a device ask, types its code with a name, and renames, unpairs and
+ends the stream of the devices, as with its own host. The code goes through
+it, and into no log. The app has to be open for a new device to pair. A Leto
+opened on another account of the PC is told that the service is another
+account's. When the service runs another copy of Leto than the app, a
+button brings it to the app's copy.
+
+Turning off "Start with Windows", or "Stream this PC with Leto itself",
+takes the service away once Windows asked again. The host goes back to the
+app, written in the person's settings only when no link or junction leads
+elsewhere from there, and the app streams the PC itself again, or not at
+all. The service, its host and the copy of Leto that sets it up log in
+`C:\ProgramData\Leto\logs`, which the people of the PC may read.
+
+Elsewhere than on Windows there is no service, but `leto --host` runs the
+same host with no window, with what is kept beside the person's settings
+and its link a socket there (`host.sock`) that only the person opens. An
+app that finds it answering leaves the PC to it, and takes the PC back when
+it ends: the way to try all of this on Linux. The pipeline does
+(`apps/leto/tests/service.rs`), with the test card for a screen. On its
+Windows runner, which is an administrator, it sets the service up, pairs a
+device through the link when the runner's screen can be streamed, and takes
+the service away (`LETO_TRY_SERVICE`). None of it ran on a PC someone looks
+at yet.
+
 What it does not do yet:
 
 - Take the touches of a device or its pen, or make its gamepads shake.
@@ -1130,8 +1195,8 @@ What it does not do yet:
   hands over. A Leto shows its own pointer by default; a Moonlight shows
   none unless it draws its own.
 - Capture the screens Windows keeps to itself, where it asks for a password
-  or for an administrator: the last picture stays, and the screen is asked
-  for again every second.
+  or for an administrator, unless Leto's service streams the PC: the last
+  picture stays, and the screen is asked for again every second.
 - Make a screen for a device, start apps, take a microphone or a camera
   (the companion still does, beside Apollo), HDR, 4:4:4, surround sound, or
   more than the main screen.
@@ -1194,7 +1259,11 @@ above, between itself and browsers.
 
 The app, the command line and the bridge each write a log in the `logs`
 folder beside Leto's settings: `leto.txt`, `leto-cli.txt` and
-`leto-bridge.txt` (`leto_client::logs`). `leto-cli about` prints where. Each
+`leto-bridge.txt` (`leto_client::logs`). `leto-cli about` prints where.
+Leto's service writes `leto-service.txt`, its host `leto-host.txt`, and the
+copy of Leto that sets it up or takes it away `leto-install.txt`, in
+`C:\ProgramData\Leto\logs`; `leto --host` elsewhere writes
+`leto-host.txt` beside the person's settings. Each
 run adds to its file; a file that reached 10 MB is set aside as
 `*.previous.txt` the next time its program starts. A bug that stops a program
 is written there too, which matters on Windows, where the app has no

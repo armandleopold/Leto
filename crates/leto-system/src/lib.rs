@@ -2,7 +2,8 @@
 //! for the PC being watched, Windows' own shortcuts too, what the screen a
 //! stream fills is like, a clock fine enough for a stream, and a pane inside
 //! the window for pictures drawn straight on the screen. On a PC that is
-//! shared, its keyboard and its mouse moved for a device. On Android, the
+//! shared, its keyboard and its mouse moved for a device, and the service
+//! of Windows that shares it before anyone signs in. On Android, the
 //! clipboard.
 //!
 //! Only Windows is asked for the rest for now. Elsewhere these find nothing, and a stream
@@ -28,6 +29,7 @@ pub mod elevate;
 #[cfg(target_os = "android")]
 pub mod gamepad;
 pub mod hands;
+pub mod input_desktop;
 pub mod instance;
 pub mod keyboard;
 #[cfg(target_os = "android")]
@@ -36,6 +38,8 @@ pub mod orientation;
 pub mod pads;
 pub mod pane;
 pub mod permission;
+pub mod pipe;
+pub mod service;
 pub mod shown;
 pub mod task;
 pub mod television;

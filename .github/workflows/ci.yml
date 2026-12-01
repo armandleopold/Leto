@@ -61,6 +61,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Tests
         run: cargo xtask test
+        env:
+          # The runner is an administrator, and gone after: Leto's service
+          # is set up on it, tried, and taken away (apps/leto/tests).
+          LETO_TRY_SERVICE: "1"
 
   # macOS runners are the most expensive, so real tests there run on `main`
   # and on demand. Pull requests still compile-check macOS from Linux.

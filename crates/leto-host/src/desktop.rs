@@ -24,13 +24,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use leto_core::{engine::Codecs, input::Input};
+use leto_core::{
+    engine::{Codec, Codecs},
+    input::Input,
+};
 use leto_media::{Colours, Played, ScreenStream, Wanted};
 use leto_system::{hands::Hands, pads::Pads};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::server::{
-    App, Host, Options,
+    App, Card, Host, Options, Tune,
     source::{
         Asked, Controls, Packets, Picture, Pictures, SOUND_BITRATE, SOUND_PACKET,
         SOUND_PACKET_BYTES, Screen, Sound, Watching,
@@ -378,6 +381,28 @@ impl Shared {
     pub fn encodes(&self) -> Codecs {
         self.encodes
     }
+}
+
+/// Shares this PC as [`Shared::start`] does. With `LETO_HOST_SCREEN=card`
+/// in the environment, the test card and its melody stand for the screen
+/// and the sound, as on the stand-in host: the way to try a PC shared by
+/// Leto itself on a computer that captures neither.
+///
+/// # Errors
+///
+/// As [`Shared::start`].
+pub fn start_here(folder: &Path, sharing: &Sharing) -> io::Result<Shared> {
+    if std::env::var("LETO_HOST_SCREEN").as_deref() == Ok("card") {
+        return Shared::start_with(
+            folder,
+            sharing,
+            Codecs::of(Codec::H264),
+            Arc::new(Card),
+            Arc::new(Tune),
+            None,
+        );
+    }
+    Shared::start(folder, sharing)
 }
 
 /// Says on the network that a host is at `port`, the way Sunshine and

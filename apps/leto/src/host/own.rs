@@ -4,15 +4,21 @@
 //! paired with it, for their cards on the first screen and their pages.
 //! See `leto_host::desktop`.
 //!
+//! The host runs in the app, or apart from it in Leto's service, which
+//! Windows starts with the PC before anyone signs in: see `apart`. The app
+//! then shows the same card, window and devices, through the link to that
+//! host.
+//!
 //! It is a trial beside Apollo, on ports of its own. A device watches,
 //! listens, uses the keyboard and the mouse, and plays with its gamepads
 //! where the PC has the driver that plugs them.
+
+mod apart;
 
 use std::{
     collections::BTreeMap,
     io,
     net::{IpAddr, UdpSocket},
-    path::Path,
     sync::{
         Arc,
         mpsc::{self, Receiver, TryRecvError},
@@ -25,17 +31,15 @@ use egui::{
     Align, Align2, Event, FontId, Key, Layout, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui,
     Vec2, WidgetInfo, vec2,
 };
-use leto_core::{
-    engine::{Codec, Codecs},
-    model::Pin,
-};
+use leto_core::model::Pin;
 use leto_host::{
-    desktop::{Shared, Sharing},
-    server::{Asking, Card, Outcome, Tune},
+    desktop::{self, Shared, Sharing},
+    link::{Running, Status},
+    server::{Asking, Outcome},
 };
-
 use leto_system::pads;
 
+use self::apart::{Apart, Change, Changed, Changing, Seen, Service};
 use super::{card, dot, registered};
 use crate::{
     settings::ClientIcon,
@@ -87,8 +91,81 @@ enum State {
     /// Shared with the thread that brings Leto's window back when a device
     /// asks to pair.
     Running(Arc<Shared>),
+    /// Streamed by the host apart from the app, in Leto's service.
+    Apart(Arc<Apart>),
     /// Asked to, and could not: why, in words for the person.
     Stopped(String),
+}
+
+/// Where the host that streams this PC is to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Nowhere: this PC is not streamed, or the host changes hands.
+    Nowhere,
+    /// In the app.
+    Here,
+    /// In Leto's service.
+    Apart,
+}
+
+/// The host that streams this PC, in the app or apart from it.
+enum Hosting<'a> {
+    Here(&'a Shared),
+    Apart(&'a Apart),
+}
+
+impl Hosting<'_> {
+    /// The host, as the card, the window and the pages show it: nothing
+    /// while the host apart from the app does not stream yet.
+    fn now(&self) -> Option<Running> {
+        match self {
+            Self::Here(shared) => Some(Running::of(shared)),
+            Self::Apart(apart) => apart.now(),
+        }
+    }
+
+    /// Types the code of the request `number`. Returns whether the request
+    /// still waited.
+    fn type_pin_for(&self, number: u64, pin: Pin, name: &str) -> bool {
+        match self {
+            Self::Here(shared) => shared.host().type_pin_for(number, pin, name),
+            Self::Apart(apart) => apart.type_pin_for(number, pin, name),
+        }
+    }
+
+    fn rename(&self, key: &str, name: &str) {
+        match self {
+            Self::Here(shared) => {
+                shared.host().rename_device(key, name);
+            }
+            Self::Apart(apart) => apart.rename(key, name),
+        }
+    }
+
+    fn forget(&self, key: &str) {
+        match self {
+            Self::Here(shared) => {
+                shared.host().forget_device(key);
+            }
+            Self::Apart(apart) => apart.forget(key),
+        }
+    }
+
+    fn end_stream_of(&self, key: &str) {
+        match self {
+            Self::Here(shared) => shared.host().end_stream_of(key),
+            Self::Apart(apart) => apart.end_stream_of(key),
+        }
+    }
+}
+
+/// The host that streams this PC, while one does.
+fn hosting(state: &State) -> Option<Hosting<'_>> {
+    match state {
+        State::Running(shared) => Some(Hosting::Here(shared)),
+        State::Apart(apart) => Some(Hosting::Apart(apart)),
+        State::Off | State::Starting(_) | State::Stopped(_) => None,
+    }
 }
 
 /// How far the window that asks for a code is.
@@ -255,6 +332,12 @@ pub struct Own {
     naming: Option<(String, String)>,
     /// The device the owner is asked again about before it is forgotten.
     unpairing: Option<String>,
+    /// What Windows says of Leto's service, looked at now and then.
+    service: Service,
+    /// Leto's service being set up or taken away, once Windows asked.
+    changing: Option<Changing>,
+    /// The last change of the service that was not made, and why.
+    unchanged: Option<(Change, Changed)>,
 }
 
 impl Default for Own {
@@ -266,39 +349,65 @@ impl Default for Own {
             window: Window::default(),
             naming: None,
             unpairing: None,
+            service: Service::default(),
+            changing: None,
+            unchanged: None,
         }
     }
 }
 
 impl Own {
     /// Streams this PC or stops, as the setting says: called every frame.
-    /// `window` is the handle of Leto's window, which comes back when a
-    /// device asks to pair.
-    pub fn follow(&mut self, wanted: bool, window: Option<isize>, ctx: &egui::Context) {
-        match (&self.state, wanted) {
-            (State::Off, true) => self.start(),
-            (State::Starting(_) | State::Running(_) | State::Stopped(_), false) => {
-                self.state = State::Off;
-                self.window = Window::default();
+    /// `wanted` is the setting, which stays on for as long as Leto's
+    /// service streams this PC. `window` is the handle of Leto's window,
+    /// which comes back when a device asks to pair.
+    pub fn follow(&mut self, wanted: &mut bool, window: Option<isize>, ctx: &egui::Context) {
+        self.service.look(false);
+        if let Some(changing) = &self.changing
+            && let Some(changed) = changing.over()
+        {
+            let what = changing.what;
+            self.changing = None;
+            self.service.look(true);
+            if changed == Changed::Done {
+                if what == (Change::TakeAway { then_off: true }) {
+                    *wanted = false;
+                }
+            } else {
+                self.unchanged = Some((what, changed));
             }
-            (State::Starting(started), true) => match started.try_recv() {
-                Ok(Ok(shared)) => {
-                    self.gamepads = !pads::possible() || pads::driver();
-                    if !self.gamepads {
-                        log::warn!("no ViGEmBus driver on this PC: gamepads will not be plugged");
-                    }
-                    let shared = Arc::new(shared);
-                    watch(&shared, window, ctx.clone());
-                    self.state = State::Running(shared);
-                }
-                Ok(Err(error)) => self.stopped(&error),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.state = State::Stopped("Leto could not start streaming this PC.".into());
-                }
-            },
-            _ => {}
         }
+        // The service streams this PC whatever the app does: the switch
+        // says so.
+        if cfg!(windows) && self.service.hosts() && self.changing.is_none() {
+            *wanted = true;
+        }
+        let place = match self.changing.as_ref().map(|changing| changing.what) {
+            // Neither the app nor the service holds the host while it
+            // changes hands.
+            Some(Change::SetUp | Change::TakeAway { .. }) => Place::Nowhere,
+            Some(Change::Update) => Place::Apart,
+            None if !*wanted => Place::Nowhere,
+            None if self.service.hosts() => Place::Apart,
+            None => Place::Here,
+        };
+        match (place, &self.state) {
+            (Place::Nowhere, State::Off) | (Place::Apart, State::Apart(_)) => {}
+            (Place::Nowhere, _) => self.off(),
+            (Place::Apart, _) => self.go_apart(window, ctx),
+            (Place::Here, State::Off) => self.start(),
+            (Place::Here, State::Apart(_)) => {
+                self.off();
+                self.start();
+            }
+            (Place::Here, State::Starting(_)) => self.started(window, ctx),
+            (Place::Here, State::Running(_) | State::Stopped(_)) => {}
+        }
+    }
+
+    fn off(&mut self) {
+        self.state = State::Off;
+        self.window = Window::default();
     }
 
     fn start(&mut self) {
@@ -307,13 +416,41 @@ impl Own {
         let spawned = thread::Builder::new().name("leto-host start".to_owned()).spawn(move || {
             let started = leto_client::default_directory()
                 .map_err(io::Error::other)
-                .and_then(|folder| share(&folder.join(FOLDER), &Sharing::default()));
+                .and_then(|folder| desktop::start_here(&folder.join(FOLDER), &Sharing::default()));
             let _ = tell.send(started);
         });
         match spawned {
             Ok(_) => self.state = State::Starting(told),
             Err(error) => self.stopped(&error),
         }
+    }
+
+    /// Takes the host that started, once it did.
+    fn started(&mut self, window: Option<isize>, ctx: &egui::Context) {
+        let State::Starting(started) = &self.state else { return };
+        match started.try_recv() {
+            Ok(Ok(shared)) => {
+                self.gamepads = gamepads();
+                let shared = Arc::new(shared);
+                watch(&shared, window, ctx.clone());
+                self.state = State::Running(shared);
+            }
+            Ok(Err(error)) => self.stopped(&error),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.state = State::Stopped("Leto could not start streaming this PC.".into());
+            }
+        }
+    }
+
+    /// Leaves this PC to the host apart from the app.
+    fn go_apart(&mut self, window: Option<isize>, ctx: &egui::Context) {
+        self.off();
+        let Some((at, _)) = apart::places() else { return };
+        log::info!("this PC is streamed by the host apart from the app: the app only shows it");
+        self.address = address_here();
+        self.gamepads = gamepads();
+        self.state = State::Apart(Apart::start(at, window, ctx));
     }
 
     fn stopped(&mut self, error: &io::Error) {
@@ -334,10 +471,24 @@ impl Own {
         self.state = State::Stopped(why);
     }
 
+    /// Has Leto's service changed as `what` says, once Windows asked the
+    /// person.
+    fn change(&mut self, what: Change, ctx: &egui::Context) {
+        if self.changing.is_some() {
+            return;
+        }
+        log::info!("Leto's service is asked to change: {what:?}");
+        self.unchanged = None;
+        let kept = apart::places().map(|(_, kept)| kept);
+        self.changing = Some(Changing::start(what, kept, ctx));
+    }
+
     /// The card. `wanted` is the setting.
     pub fn show(&mut self, ui: &mut Ui, wanted: &mut bool) {
         let mut again = false;
+        let mut change = None;
         card(ui, "Stream this PC with Leto itself", |ui| {
+            let was = *wanted;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 64.0).max(120.0));
@@ -352,30 +503,44 @@ impl Own {
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::switch(ui, wanted, "Stream this PC with Leto itself");
+                    ui.add_enabled_ui(self.changing.is_none(), |ui| {
+                        widgets::switch(ui, wanted, "Stream this PC with Leto itself");
+                    });
                 });
             });
+            // Leto's service streams this PC until it is taken away, which
+            // Windows asks the person first.
+            if was && !*wanted && cfg!(windows) && self.service.hosts() {
+                *wanted = true;
+                change = Some(Change::TakeAway { then_off: true });
+            }
+            if cfg!(windows) {
+                change = change.or(self.with_windows(ui));
+            }
             match &self.state {
                 State::Off => {}
                 State::Starting(_) => {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Looking for what encodes the screen of this PC…");
-                    });
-                    ui.ctx().request_repaint_after(GLANCE);
+                    waiting(ui, "Looking for what encodes the screen of this PC…")
                 }
                 State::Stopped(why) => {
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(why).color(theme::problem())).wrap());
+                    problem(ui, why);
                     ui.add_space(4.0);
                     again = widgets::primary_button(ui, "Try again").clicked();
                 }
                 State::Running(shared) => {
                     ui.add_space(6.0);
+                    let now = Running::of(shared);
                     // A device still asks, and its window was put away.
-                    let waits = self.window.shown.is_none() && shared.host().awaits_pin();
-                    if running(ui, shared, self.address, self.gamepads, waits) {
+                    let waits = self.window.shown.is_none() && now.asking.is_some();
+                    if running(ui, &now, self.address, self.gamepads, waits) {
+                        self.window.away = None;
+                    }
+                    ui.ctx().request_repaint_after(GLANCE);
+                }
+                State::Apart(apart) => {
+                    let shown = self.window.shown.is_some();
+                    if seen_apart(ui, apart, self.address, self.gamepads, shown) {
                         self.window.away = None;
                     }
                     ui.ctx().request_repaint_after(GLANCE);
@@ -385,6 +550,96 @@ impl Own {
         if again {
             self.start();
         }
+        if let Some(change) = change {
+            self.change(change, ui.ctx());
+        }
+    }
+
+    /// The switch that has Leto's service stream this PC from the moment
+    /// Windows starts, and how its last change went. Returns the change the
+    /// person asks for.
+    fn with_windows(&self, ui: &mut Ui) -> Option<Change> {
+        let changing = self.changing.as_ref().map(|changing| changing.what);
+        // While it changes, what it becomes.
+        let mut on = match changing {
+            Some(Change::SetUp | Change::Update) => true,
+            Some(Change::TakeAway { .. }) => false,
+            None => self.service.hosts(),
+        };
+        let was = on;
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 64.0).max(120.0));
+                ui.label("Start with Windows");
+                ui.add(
+                    egui::Label::new(widgets::dim(
+                        "Leto streams this PC from the moment Windows starts, before anyone \
+                         signs in: the screen where Windows asks for a password, and the one \
+                         where it asks for an administrator, too. Windows asks for an \
+                         administrator to set it up, once.",
+                    ))
+                    .wrap(),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(changing.is_none(), |ui| {
+                    widgets::switch(ui, &mut on, "Start with Windows");
+                });
+            });
+        });
+        let mut asked = match (was, on) {
+            (false, true) => Some(Change::SetUp),
+            (true, false) => Some(Change::TakeAway { then_off: false }),
+            _ => None,
+        };
+        if let Some(what) = changing {
+            let doing = match what {
+                Change::SetUp => {
+                    "Setting Leto's service up. Windows asks for an administrator first…"
+                }
+                Change::Update => {
+                    "Bringing Leto's service to this copy of Leto. Windows asks for an \
+                     administrator first…"
+                }
+                Change::TakeAway { .. } => {
+                    "Taking Leto's service away. Windows asks for an administrator first…"
+                }
+            };
+            waiting(ui, doing);
+        } else if let Some((what, changed)) = &self.unchanged {
+            ui.add_space(6.0);
+            let said = match (what, changed) {
+                (_, Changed::Refused) => {
+                    "Nothing changed: an administrator did not allow it.".to_owned()
+                }
+                (Change::TakeAway { .. }, Changed::Failed(why)) => {
+                    format!("Leto's service could not be taken away: {why}")
+                }
+                (_, Changed::Failed(why)) => format!("Leto's service could not be set up: {why}"),
+                (_, Changed::Done) => String::new(),
+            };
+            problem(ui, &said);
+        } else if self.service.stopped() {
+            ui.add_space(6.0);
+            problem(ui, "Leto's service is set up, and stopped. Windows starts it with the PC.");
+            if widgets::quiet_button(ui, "Start it now").clicked() {
+                asked = Some(Change::Update);
+            }
+        } else if self.service.other_copy() {
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(widgets::dim(
+                    "Leto's service runs another copy of Leto than this one. Bring it to this \
+                     copy for both to go together.",
+                ))
+                .wrap(),
+            );
+            if widgets::quiet_button(ui, "Bring it to this copy").clicked() {
+                asked = Some(Change::Update);
+            }
+        }
+        asked
     }
 
     /// The window that asks for the code of a device that wants to pair,
@@ -392,17 +647,16 @@ impl Own {
     /// a stream, before the screen: what would go back a screen goes no
     /// further than the window.
     pub fn ask(&mut self, ctx: &egui::Context) {
-        let State::Running(shared) = &self.state else { return };
-        let host = shared.host();
+        let Some(hosting) = hosting(&self.state) else { return };
+        let Some(host) = hosting.now() else { return };
         let now = Instant::now();
-        let asking = host.asking();
-        let opened = self.window.follow(asking.as_ref(), host.outcome(), now);
+        let opened = self.window.follow(host.asking.as_ref(), host.outcome, now);
         if opened && !ctx.input(|input| input.focused) {
             // Said on the taskbar, where another window is in front.
             let attention = egui::UserAttentionType::Informational;
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(attention));
         }
-        if let Some(wait) = self.window.opens_in(asking.as_ref(), now) {
+        if let Some(wait) = self.window.opens_in(host.asking.as_ref(), now) {
             ctx.request_repaint_after(wait);
         }
         let Some(request) = &mut self.window.shown else { return };
@@ -412,7 +666,7 @@ impl Own {
         match window(ctx, request) {
             Some(Pressed::Pair) => {
                 let Ok(pin) = request.code.parse::<Pin>() else { return };
-                let taken = host.type_pin_for(request.asking.number, pin, &request.name);
+                let taken = hosting.type_pin_for(request.asking.number, pin, &request.name);
                 request.step = if taken { Step::Sent(now) } else { Step::Over(End::Left, now) };
             }
             Some(Pressed::Away | Pressed::Close) => self.window.close(now),
@@ -422,18 +676,19 @@ impl Own {
 
     /// What devices know this PC by while Leto streams it itself: the PC of
     /// that id, in the list of PCs, is this one.
-    pub fn id(&self) -> Option<&str> {
+    pub fn id(&self) -> Option<String> {
         match &self.state {
-            State::Running(shared) => Some(shared.host().id()),
-            _ => None,
+            State::Running(shared) => Some(shared.host().id().to_owned()),
+            State::Apart(apart) => apart.now().map(|now| now.id),
+            State::Off | State::Starting(_) | State::Stopped(_) => None,
         }
     }
 
     /// The devices paired with Leto itself, for their cards on the first
     /// screen. `None` while Leto does not stream this PC itself.
     pub fn clients(&self, icons: &BTreeMap<String, ClientIcon>) -> Option<Vec<Client>> {
-        let State::Running(shared) = &self.state else { return None };
-        let devices = shared.host().devices().into_iter().map(|device| Client {
+        let now = hosting(&self.state)?.now()?;
+        let devices = now.devices.into_iter().map(|device| Client {
             icon: icons
                 .get(&icon_key(&device.key))
                 .copied()
@@ -455,9 +710,9 @@ impl Own {
         key: &str,
         icons: &mut BTreeMap<String, ClientIcon>,
     ) -> bool {
-        let State::Running(shared) = &self.state else { return true };
-        let host = shared.host();
-        let Some(device) = host.devices().into_iter().find(|device| device.key == key) else {
+        let Some(hosting) = hosting(&self.state) else { return true };
+        let Some(now) = hosting.now() else { return true };
+        let Some(device) = now.devices.into_iter().find(|device| device.key == key) else {
             return true;
         };
         let name = if device.name.is_empty() { "A device" } else { &device.name };
@@ -485,7 +740,7 @@ impl Own {
                 let save =
                     ui.add_enabled(changed, registered::small_button("Save", true)).clicked();
                 if changed && (save || entered) {
-                    host.rename_device(key, new);
+                    hosting.rename(key, new);
                 }
             });
         });
@@ -515,7 +770,7 @@ impl Own {
             ui.horizontal(|ui| {
                 if self.unpairing.as_deref() == Some(key) {
                     if ui.add(registered::small_button("Unpair", true)).clicked() {
-                        host.forget_device(key);
+                        hosting.forget(key);
                         self.unpairing = None;
                         gone = true;
                     }
@@ -527,7 +782,7 @@ impl Own {
                 }
                 let ends = registered::small_button("End its stream", false);
                 if device.streaming && ui.add(ends).clicked() {
-                    host.end_stream_of(key);
+                    hosting.end_stream_of(key);
                 }
                 if ui.add(registered::small_button("Unpair", false)).clicked() {
                     self.unpairing = Some(key.to_owned());
@@ -544,13 +799,22 @@ fn icon_key(key: &str) -> String {
     format!("leto:{key}")
 }
 
+/// Whether the gamepads of a device can be plugged into this PC, said in
+/// the log when they cannot.
+fn gamepads() -> bool {
+    let can = !pads::possible() || pads::driver();
+    if !can {
+        log::warn!("no ViGEmBus driver on this PC: gamepads will not be plugged");
+    }
+    can
+}
+
 /// Has Leto's window come back, and drawn again, when a device asks to
-/// pair. A window that was put away draws nothing: nothing in it would see
-/// the device ask. On a thread of its own, which ends with the host.
+/// pair. On a thread of its own, which ends with the host.
 fn watch(shared: &Arc<Shared>, window: Option<isize>, ctx: egui::Context) {
     let shared = Arc::downgrade(shared);
     let watching = move || {
-        let (mut seen, mut brought, mut raised) = (None, None, None::<Instant>);
+        let mut raiser = Raiser::default();
         loop {
             thread::sleep(GLANCE);
             // Held for the time of a look: the host ends when the person
@@ -558,21 +822,7 @@ fn watch(shared: &Arc<Shared>, window: Option<isize>, ctx: egui::Context) {
             let Some(shared) = shared.upgrade() else { return };
             let asking = shared.host().asking().map(|asking| asking.number);
             drop(shared);
-            if asking != seen {
-                seen = asking;
-                ctx.request_repaint();
-            }
-            let Some(number) = asking else { continue };
-            // Once for each request, and not at every one of a device that
-            // asks again and again.
-            if brought == Some(number) || raised.is_some_and(|at| at.elapsed() < RAISED_EVERY) {
-                continue;
-            }
-            (brought, raised) = (Some(number), Some(Instant::now()));
-            if let Some(window) = window {
-                leto_system::shown::raise(window);
-            }
-            ctx.request_repaint();
+            raiser.saw(asking, window, &ctx);
         }
     };
     if let Err(error) = thread::Builder::new().name("leto-host asks".to_owned()).spawn(watching) {
@@ -580,21 +830,114 @@ fn watch(shared: &Arc<Shared>, window: Option<isize>, ctx: egui::Context) {
     }
 }
 
-/// Streams this PC. With `LETO_HOST_SCREEN=card` in the environment, the
-/// test card and its melody stand for the screen and the sound, as on the
-/// stand-in host: the way to try this on a computer that captures neither.
-fn share(folder: &Path, sharing: &Sharing) -> io::Result<Shared> {
-    if std::env::var("LETO_HOST_SCREEN").as_deref() == Ok("card") {
-        return Shared::start_with(
-            folder,
-            sharing,
-            Codecs::of(Codec::H264),
-            Arc::new(Card),
-            Arc::new(Tune),
-            None,
-        );
+/// Brings Leto's window back when a device asks to pair, and has it draw
+/// again: a window that was put away draws nothing, and nothing in it would
+/// see the device ask.
+#[derive(Debug, Default)]
+struct Raiser {
+    seen: Option<u64>,
+    brought: Option<u64>,
+    raised: Option<Instant>,
+}
+
+impl Raiser {
+    /// Follows the request that waits for its code, `asking`.
+    fn saw(&mut self, asking: Option<u64>, window: Option<isize>, ctx: &egui::Context) {
+        if asking != self.seen {
+            self.seen = asking;
+            ctx.request_repaint();
+        }
+        let Some(number) = asking else { return };
+        // Once for each request, and not at every one of a device that asks
+        // again and again.
+        if self.brought == Some(number) || self.raised.is_some_and(|at| at.elapsed() < RAISED_EVERY)
+        {
+            return;
+        }
+        (self.brought, self.raised) = (Some(number), Some(Instant::now()));
+        if let Some(window) = window {
+            leto_system::shown::raise(window);
+        }
+        ctx.request_repaint();
     }
-    Shared::start(folder, sharing)
+}
+
+/// Something under way, with a spinner.
+fn waiting(ui: &mut Ui, doing: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.add(egui::Label::new(doing).wrap());
+    });
+    ui.ctx().request_repaint_after(GLANCE);
+}
+
+/// Something that went wrong, in words for the person.
+fn problem(ui: &mut Ui, said: &str) {
+    ui.add(egui::Label::new(RichText::new(said).color(theme::problem())).wrap());
+}
+
+/// What the host apart from the app says of itself. `shown` is whether the
+/// window that asks for a code shows: returns whether the person asks for
+/// it, as [`running`] does.
+fn seen_apart(
+    ui: &mut Ui,
+    apart: &Apart,
+    address: Option<IpAddr>,
+    gamepads: bool,
+    shown: bool,
+) -> bool {
+    match apart.seen() {
+        Seen::Status(Status::Running(now)) => {
+            ui.add_space(6.0);
+            let asked = running(ui, &now, address, gamepads, !shown && now.asking.is_some());
+            let said = if cfg!(windows) {
+                "Started with Windows: devices reach this PC even before anyone signs in. Leto \
+                 has to be open on this PC for a new device to pair."
+            } else {
+                "Streamed by the host started apart from the app. Leto has to be open on this PC \
+                 for a new device to pair."
+            };
+            ui.add(egui::Label::new(widgets::dim(said).size(theme::SMALL)).wrap());
+            return asked;
+        }
+        Seen::Status(Status::Starting) | Seen::Nothing => {
+            waiting(ui, "Leto's service starts, and looks for what encodes the screen…");
+        }
+        Seen::Silent if apart.may_be_starting() => waiting(ui, "Leto's service starts…"),
+        Seen::Status(Status::Failed { why }) => {
+            ui.add_space(6.0);
+            problem(
+                ui,
+                &format!(
+                    "Leto's service does not stream this PC yet: {why}. It tries again by \
+                     itself."
+                ),
+            );
+        }
+        Seen::Refused => {
+            ui.add_space(6.0);
+            problem(
+                ui,
+                "Leto's service was set up from another account of this PC: only that account \
+                 sees it here.",
+            );
+        }
+        Seen::Silent => {
+            ui.add_space(6.0);
+            let logs = apart::logs();
+            let said = if cfg!(windows) {
+                format!(
+                    "Leto's service does not answer. Windows starts it again by itself, and \
+                     what it went through is in {logs}."
+                )
+            } else {
+                format!("The host started apart from the app does not answer: see {logs}.")
+            };
+            problem(ui, &said);
+        }
+    }
+    false
 }
 
 /// What a PC that is streamed says of itself. `waits` says that a device
@@ -602,18 +945,16 @@ fn share(folder: &Path, sharing: &Sharing) -> io::Result<Shared> {
 /// the person asks for that window.
 fn running(
     ui: &mut Ui,
-    shared: &Shared,
+    now: &Running,
     address: Option<IpAddr>,
     gamepads: bool,
     waits: bool,
 ) -> bool {
-    let host = shared.host();
     ui.horizontal(|ui| {
         dot(ui, theme::ready());
-        ui.label(format!("Streaming as \u{201c}{}\u{201d} on port {}", shared.name(), host.port()));
+        ui.label(format!("Streaming as \u{201c}{}\u{201d} on port {}", now.name, now.port));
     });
-    let codecs: Vec<&str> = shared.encodes().best_first().map(|codec| codec.name()).collect();
-    let paired = match host.paired_clients() {
+    let paired = match now.devices.len() {
         0 => "No device is paired with it yet.".to_owned(),
         1 => "1 device is paired with it: its card is on the first screen, under your PCs."
             .to_owned(),
@@ -625,7 +966,7 @@ fn running(
     ui.add(
         egui::Label::new(widgets::dim(format!(
             "{paired} This PC encodes its screen as {}.",
-            codecs.join(", ")
+            now.encodes.join(", ")
         )))
         .wrap(),
     );
@@ -633,12 +974,12 @@ fn running(
         Some(address) => format!(
             "On a device, Leto finds this PC on your network under that name. Elsewhere, add \
              it by its address: {address}:{}.",
-            host.port()
+            now.port
         ),
         None => format!(
             "On a device, Leto finds this PC on your network under that name. Elsewhere, add \
              it by the address of this PC, followed by :{}.",
-            host.port()
+            now.port
         ),
     };
     ui.add(egui::Label::new(widgets::dim(reached)).wrap());
@@ -650,7 +991,7 @@ fn running(
         .wrap(),
     );
     if !gamepads {
-        ui.add(egui::Label::new(RichText::new(NO_GAMEPADS).color(theme::problem())).wrap());
+        problem(ui, NO_GAMEPADS);
     }
     if !waits {
         return false;
