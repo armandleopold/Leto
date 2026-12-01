@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use leto_client::{Client, Counter, HostSummary, Pin, StreamSettings};
+use leto_client::{Client, Counter, Ended, HostSummary, Pin, StreamSettings};
 use leto_core::{
     engine::{Codec, Codecs},
     input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
@@ -574,6 +574,45 @@ fn the_pc_says_which_device_streams_and_ends_its_stream_when_it_is_unpaired() {
     drop(session);
     assert!(host.devices().is_empty());
     assert!(client.apps(&paired.id).is_err());
+}
+
+#[test]
+fn a_stream_the_owner_ends_is_over_for_the_device() {
+    let (kept, settings) = (Folder::new("ended"), Folder::new("ending"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let paired = pair(&client, host);
+    let key = host.devices()[0].key.clone();
+
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let (tell, told) = std::sync::mpsc::channel();
+    let ended = move |why| {
+        let _ = tell.send(why);
+    };
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), ended).unwrap();
+    until(|| host.devices()[0].streaming, "the PC never said that the device streams");
+
+    // A stream that ends while its app runs is a lost one, which a Leto
+    // takes up again by itself: the one the owner ends is over.
+    host.end_stream_of(&key);
+    let why = told.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    assert_eq!(why, Ended::ByHost);
+    drop(session);
+    // The device stays paired, and streams again when it asks.
+    assert!(!host.devices()[0].streaming);
+    assert!(client.apps(&paired.id).is_ok());
 }
 
 #[test]

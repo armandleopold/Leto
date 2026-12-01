@@ -658,11 +658,14 @@ impl Host {
     }
 
     /// The owner ends the stream of the device known as `key`, if it has
-    /// one. The app keeps running.
+    /// one. The app closes with it: a device takes a stream that ends while
+    /// its app runs for a lost one, and a Leto would take it up again by
+    /// itself a moment later.
     pub fn end_stream_of(&self, key: &str) {
         let mut playing = lock(&self.shared.playing);
         if playing.device.as_deref().is_some_and(|device| key_of(device) == key) {
             playing.end_stream(true);
+            playing.app = None;
         }
     }
 

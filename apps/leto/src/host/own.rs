@@ -116,15 +116,15 @@ enum End {
 
 impl End {
     /// How long the window says it before it goes by itself, where it
-    /// does.
+    /// does: a window that goes while the person reaches for it hands their
+    /// Enter, or their click, to the screen under it.
     const fn said_for(self) -> Option<Duration> {
         match self {
-            Self::Paired => Some(Duration::from_secs(3)),
             // Nobody may be there to close it.
             Self::Left => Some(Duration::from_secs(8)),
-            // The person typed a code a moment ago, and reads why it did
-            // nothing.
-            Self::WrongCode | Self::Silent => None,
+            // The person typed a code a moment ago, and reads what came of
+            // it.
+            Self::Paired | Self::WrongCode | Self::Silent => None,
         }
     }
 }
@@ -999,7 +999,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_says_how_a_pairing_ended_and_goes_once_paired() {
+    fn the_window_says_how_a_pairing_ended_until_it_is_read() {
         let (mut window, now) = (Window::default(), Instant::now());
         window.follow(Some(&asking(4)), None, now);
         window.shown.as_mut().expect("the window shows").step = Step::Sent(now);
@@ -1016,15 +1016,12 @@ mod tests {
         window.follow(
             None,
             Some(Outcome { number: 4, paired: true }),
-            later + Duration::from_secs(2),
+            later + Duration::from_secs(3600),
         );
-        assert_eq!(shown(&window), Some(4));
-        window.follow(
-            None,
-            Some(Outcome { number: 4, paired: true }),
-            later + Duration::from_secs(3),
-        );
-        assert_eq!(shown(&window), None);
+        assert_eq!(step(&window), Some(Step::Over(End::Paired, later)));
+        // Read, and closed: nothing is put away for that.
+        window.close(later + Duration::from_secs(3600));
+        assert_eq!((shown(&window), window.away), (None, None));
     }
 
     #[test]

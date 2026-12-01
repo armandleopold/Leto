@@ -1083,10 +1083,15 @@ pairs again. A Leto put away beside the clock comes back in front
 (`leto_system::shown::raise`), and leaves the keyboard to what the person
 was doing unless Windows hands it over. The window then says how the
 pairing ended: paired, the code was not the one the device shows, the
-device said nothing more, or the device no longer asks. "Not now" puts the
+device said nothing more, or the device no longer asks. It says so until
+it is read, but for the last, said for eight seconds since nobody may be
+there: a window that went by itself as the person reached for it would
+hand their Enter or their click to the screen under it. "Not now" puts the
 window away for that request, and for ten seconds for any other, so that a
 device that asks over and over does not keep it open. The card of "This
-PC" offers the window again for as long as the device waits.
+PC" offers the window again for as long as the device waits. While the
+window shows, what the keyboard, a gamepad or a remote presses goes to it:
+Enter closes it once the pairing ended, and opens nothing under it.
 
 One device pairs at a time, and the one that asks last is the one the
 person holds. A device waits ninety seconds for its code and its Cancel
@@ -1104,8 +1109,10 @@ on a real PC.
 A paired device has a card on the first screen, under the PCs, with those
 of the devices Apollo is paired with: its name, an icon, and whether it
 streams. Its page renames it, ends its stream, and unpairs it, which ends
-its stream as well. A device paired before devices had names is listed as
-"A device" until it is given one.
+its stream as well. The desktop closes with a stream ended there: a device
+takes a stream that ends while its app runs for a lost one, and a Leto
+would take it up again by itself a moment later. A device paired before
+devices had names is listed as "A device" until it is given one.
 
 What it does not do yet:
 
