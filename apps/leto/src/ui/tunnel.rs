@@ -12,6 +12,8 @@ use crate::{state::TunnelForm, theme};
 pub enum Asked {
     /// Use the file in the form.
     Use,
+    /// Change the file in use.
+    Edit,
     Remove,
 }
 
@@ -57,13 +59,12 @@ pub fn show(ui: &mut Ui, form: &mut TunnelForm) -> Option<Asked> {
         asked = file_form(ui, form);
     } else {
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!form.busy, |ui| {
-                let name = if form.summary.is_some() {
-                    "Replace the file"
-                } else {
-                    "Add a WireGuard file"
-                };
-                if widgets::quiet_button(ui, name).clicked() {
+            ui.add_enabled_ui(!form.busy && !form.loading, |ui| {
+                if form.summary.is_some() {
+                    if widgets::quiet_button(ui, "Edit").clicked() {
+                        asked = Some(Asked::Edit);
+                    }
+                } else if widgets::quiet_button(ui, "Add a WireGuard file").clicked() {
                     form.open = true;
                     form.refused = None;
                 }
@@ -73,6 +74,9 @@ pub fn show(ui: &mut Ui, form: &mut TunnelForm) -> Option<Asked> {
                 }
             });
         });
+        if form.loading {
+            widgets::waiting(ui, "Reading the file…");
+        }
         if let Some(why) = &form.refused {
             ui.add(egui::Label::new(RichText::new(why).color(theme::problem())).wrap());
         }

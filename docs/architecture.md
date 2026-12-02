@@ -889,6 +889,24 @@ address there; any other way, the address alone. Its stream asks for
 video packets of 1024 bytes, as Moonlight does for a PC far away, so that
 each fits in a WireGuard packet.
 
+A PC that is a peer of the same WireGuard server has an address inside the
+tunnel (`10.8.0.3` beside this device's `10.8.0.2`) that neither Sunshine
+nor Apollo tells: they give one address, the one at home. So when a paired
+PC answers at none of the addresses Leto knows, none of them inside the
+tunnel, Leto looks for it there: it knocks, through the tunnel, at the
+port of the PC on each address that shares this device's first three
+numbers, 64 at a time and for a second and a half each, then asks those
+that took the knock who they are. The PC that answers keeps that address
+among its own, for the next times. It looks at most once a minute for a
+port, since a WireGuard server drops what goes to a peer it lacks and a
+round takes a few seconds. A tunnel whose `AllowedIPs` lead only to a
+network at home has no such addresses: there, the address at home is
+reached through it, as above.
+
+The tunnel's card has "Edit": the file in use comes back into the form, to
+be changed and used again. A browser cannot ask for it through the bridge:
+it holds the private key.
+
 The tunnel opens the first time a PC it leads to is looked for, and tries
 again ten seconds after a failure. The settings show whether the other end
 answers, this device's address in the tunnel and its public key, which the

@@ -31,7 +31,7 @@ mod tunnel;
 pub mod wake;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt, io,
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -108,6 +108,9 @@ const AROUND_PATIENCE: Duration = Duration::from_millis(300);
 /// How long the direct ways to a PC have to answer before the one through
 /// Leto's tunnel asks: at home, the local network answers within it.
 const TUNNEL_HEAD_START: Duration = Duration::from_millis(150);
+/// How often Leto looks inside its tunnel for a PC it cannot reach
+/// elsewhere: it knocks at every address there, which takes seconds.
+const TUNNEL_SEARCH_EVERY: Duration = Duration::from_secs(60);
 /// The largest video packet through the tunnel, which must carry it whole
 /// with its own headers: what Moonlight uses for a PC far away.
 const TUNNEL_PACKET: u32 = 1024;
@@ -263,6 +266,9 @@ pub struct Client {
     names_asked: Mutex<Option<Instant>>,
     /// The local networks Leto looked around on since it started.
     looked_around: Mutex<BTreeSet<discovery::Around>>,
+    /// When Leto last looked for PCs inside its tunnel, by the port it
+    /// knocked at.
+    tunnel_searched: Mutex<HashMap<u16, Instant>>,
 }
 
 impl Client {
@@ -341,6 +347,7 @@ impl Client {
             ways: Arc::new(tunnel::Ways::open(directory)),
             names_asked: Mutex::new(None),
             looked_around: Mutex::new(BTreeSet::new()),
+            tunnel_searched: Mutex::new(HashMap::new()),
         })
     }
 
@@ -953,6 +960,12 @@ impl Client {
         Ok(summary)
     }
 
+    /// The WireGuard file of the tunnel, as kept, for the person to change
+    /// it. It holds a private key: never log it.
+    pub fn tunnel_file(&self) -> Option<String> {
+        self.ways.file()
+    }
+
     /// Stops using the tunnel and forgets its file.
     pub fn remove_tunnel(&self) -> Result<(), Error> {
         self.ways.remove()?;
@@ -1038,6 +1051,52 @@ impl Client {
             let entry = hosts.get(id).ok_or(Error::UnknownHost)?;
             (entry.addresses.clone(), entry.certificate.is_some())
         };
+        let reached = self.reach_at(id, addresses.clone(), paired);
+        if reached.is_ok() || !paired {
+            return reached;
+        }
+        // Not at home, and not at the addresses Leto knows: a PC that is a
+        // peer of the same WireGuard server answers inside the tunnel, at
+        // an address no PC tells.
+        let Some(port) = addresses.first().map(|(_, port)| *port) else { return reached };
+        let known_inside = addresses.iter().any(|(address, _)| self.ways.inside(address));
+        if known_inside || !self.ways.exists() || !self.may_search_tunnel(port) {
+            return reached;
+        }
+        let found: Vec<_> = self
+            .ways
+            .listening(port)
+            .into_iter()
+            .map(|address| (address.to_string(), port))
+            .collect();
+        log::info!("{} things answer at port {port} inside the WireGuard tunnel", found.len());
+        if found.is_empty() {
+            return reached;
+        }
+        self.reach_at(id, found, paired).or(reached)
+    }
+
+    /// Whether to look inside the tunnel for PCs at `port` now: once in a
+    /// while only, since it knocks at every address there.
+    fn may_search_tunnel(&self, port: u16) -> bool {
+        let mut searched = self.tunnel_searched.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        match searched.get(&port) {
+            Some(last) if now.duration_since(*last) < TUNNEL_SEARCH_EVERY => false,
+            _ => {
+                searched.insert(port, now);
+                true
+            }
+        }
+    }
+
+    /// Asks a host at `addresses`, every way at once, as [`Client::reach`].
+    fn reach_at(
+        &self,
+        id: &HostId,
+        addresses: Vec<(String, u16)>,
+        paired: bool,
+    ) -> Result<HostSummary, Error> {
         let answers = self.ask_every_way(addresses);
 
         // An answer that does not prove the pairing is kept for when no

@@ -246,3 +246,44 @@ fn a_file_that_is_no_wireguard_file_is_refused_and_changes_nothing() {
     assert!(client.tunnel().is_none());
     assert!(!settings.0.join("wireguard.conf").exists());
 }
+
+/// A PC paired with is known by addresses that lead nowhere any more, as
+/// its address at home seen from outside: Leto looks for it inside the
+/// tunnel, finds it at its own address there, and keeps that address.
+#[test]
+fn a_pc_known_only_by_its_address_at_home_is_found_inside_the_tunnel() {
+    let settings = Settings::new();
+    let home = Home::new();
+    let client = Client::open(&settings.0).unwrap();
+    client.use_tunnel(&home.file()).unwrap();
+    // The file in use is given back as it was, to be changed.
+    assert_eq!(client.tunnel_file().as_deref(), Some(home.file().as_str()));
+    let added = client.add(&home.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    home.host.type_pin(pin);
+    let paired = client.pair(&added.id, pin).unwrap();
+    drop(client);
+
+    // Leto knew it only at home, at an address no network here leads to.
+    let path = settings.0.join("client.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    for host in saved["hosts"].as_array_mut().unwrap() {
+        host["address"] = "198.51.100.7".into();
+        host.as_object_mut().unwrap().remove("other_addresses");
+    }
+    fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+
+    let client = Client::open(&settings.0).unwrap();
+    let start = Instant::now();
+    let found = client.refresh().into_iter().find(|host| host.id == paired.id).unwrap();
+    assert!(found.paired && found.tunnel, "{found:?}");
+    assert_eq!(found.address, PC.to_string());
+    assert_eq!(found.tunnel_address.as_deref(), Some(PC.to_string().as_str()));
+    assert!(start.elapsed() < Duration::from_secs(30), "took {:?}", start.elapsed());
+
+    // Kept, for the next look.
+    drop(client);
+    let kept = fs::read_to_string(&path).unwrap();
+    assert!(kept.contains(&format!("\"{PC}\"")), "{kept}");
+}
