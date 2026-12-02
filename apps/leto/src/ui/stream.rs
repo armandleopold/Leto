@@ -317,6 +317,7 @@ impl Player {
         }
         window::keep_keyboard(false);
         leto_system::bars::hide(false);
+        window::keep_awake(false);
         *self = Self::default();
     }
 
@@ -388,6 +389,10 @@ pub fn show(
     player.keyboard_kept = keep;
     // A phone's bars, and its desktop's, leave the screen to the PC.
     leto_system::bars::hide(view.connected);
+    // Someone who only watches, or plays with a gamepad, gives this device
+    // no sign of being there: its power plan is not to put it or its screen
+    // to sleep while a stream is shown, nor while it comes back after a cut.
+    window::keep_awake(true);
     player.strokes.extend(window::keys().into_iter().map(KeyStroke::System));
 
     player.hole = None;

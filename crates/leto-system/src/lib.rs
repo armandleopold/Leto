@@ -1,8 +1,8 @@
 //! What Leto asks of the system itself, beyond what a window gets: every key
 //! for the PC being watched, Windows' own shortcuts too, what the screen a
 //! stream fills is like, a clock fine enough for a stream, and a pane inside
-//! the window for pictures drawn straight on the screen. On Android, the
-//! clipboard.
+//! the window for pictures drawn straight on the screen, and to stay awake
+//! while a stream is watched. On Android, the clipboard.
 //!
 //! Only Windows is asked for the rest for now. Elsewhere these find nothing, and a stream
 //! gets the keys its window gets.
@@ -12,6 +12,7 @@
 
 #![allow(unsafe_code)]
 
+pub mod awake;
 pub mod bars;
 #[cfg(target_os = "android")]
 pub mod camera;
