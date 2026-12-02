@@ -13,7 +13,7 @@ use std::{
     net::{Ipv4Addr, TcpListener, UdpSocket},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
     thread,
@@ -122,10 +122,16 @@ struct Home {
     port: u16,
     tunnel: Arc<Tunnel>,
     _relay: Relay,
+    /// One home at a time: two stand-in hosts would take each other's
+    /// ports, which a host opens only when a stream starts. Last, so that
+    /// it is let go after the host.
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Home {
     fn new() -> Self {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         // The PC is on this machine, at the ports of a real one, and so is
         // the door that leads to it: each needs a local address of its own.
         assert!(
@@ -145,7 +151,7 @@ impl Home {
         let tcp = [port, port - 5, port + 13, port + 21];
         let udp = [port + 9, port + 10, port + 11, port + 13];
         let relay = Relay::start(&tunnel, Ipv4Addr::LOCALHOST, &tcp, &udp).unwrap();
-        Self { host, port, tunnel, _relay: relay }
+        Self { host, port, tunnel, _relay: relay, _turn: turn }
     }
 
     /// The WireGuard file the owner of this home hands to the laptop.
