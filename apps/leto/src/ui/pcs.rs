@@ -38,20 +38,26 @@ pub enum Asked {
     Client(Opened),
 }
 
-/// A page about the devices that reach this PC.
+/// A page about the devices that reach this PC. Only a computer has such
+/// devices: a phone and a browser open none of these pages.
+#[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
-    /// The page of one device, by what the PC knows it by.
+    /// The page of one device Apollo is paired with, by what Apollo knows
+    /// it by.
     Client(String),
-    /// The page that pairs one more.
+    /// The page of one device paired with Leto itself, where Leto streams
+    /// this PC with no Apollo, by what Leto knows it by.
+    Own(String),
+    /// The page that pairs one more with Apollo.
     Pairing,
 }
 
 /// A device that reaches this PC, as its card shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Client {
-    /// What the PC knows it by.
-    pub key: String,
+    /// The page its card opens.
+    pub opens: Opened,
     pub name: String,
     pub icon: ClientIcon,
     /// What it is doing at this moment, when it does anything.
@@ -70,8 +76,12 @@ pub struct ThisPc<'a> {
     pub own: &'a [HostId],
     /// It is shared at this moment.
     pub shared: bool,
+    /// The PC of the list that is this one as Leto streams it itself,
+    /// while it does: its card says so.
+    pub streamed: Option<&'a HostId>,
     /// The devices that reach it, each with a card under the PCs. `None`
-    /// while it is not shared: nothing is known of them then.
+    /// while it is neither shared nor streamed by Leto itself: nothing is
+    /// known of them then.
     pub clients: Option<&'a [Client]>,
 }
 
@@ -97,7 +107,9 @@ pub fn show(ui: &mut Ui, state: &mut State, this_pc: ThisPc<'_>, now: f64) -> Op
         chosen
     };
     let chosen = match this_pc.clients {
-        Some(clients) => chosen.or(registered(ui, clients)),
+        // One more is paired from here with an Apollo, which takes the PIN
+        // on a page of its own. Leto itself asks for it when a device asks.
+        Some(clients) => chosen.or(registered(ui, clients, this_pc.shared)),
         None => chosen,
     };
 
@@ -204,7 +216,14 @@ fn cards(
                 let first = index == 0 && column == 0;
                 let clicked = match slot {
                     Some(host) if this_pc.own.contains(&host.id) => {
-                        own_card(ui, host, this_pc.shared, size, first).then_some(Chosen::ThisPc)
+                        let how = if this_pc.streamed == Some(&host.id) {
+                            Own::Streamed
+                        } else if this_pc.shared {
+                            Own::Shared
+                        } else {
+                            Own::NotShared
+                        };
+                        own_card(ui, host, how, size, first).then_some(Chosen::ThisPc)
                     }
                     Some(host) => host_card(ui, host, waking.contains(&host.id), size, first),
                     None => add_card(ui, size, first, "Add a PC", "by its address")
@@ -311,12 +330,28 @@ fn host_card(
     }
 }
 
+/// What the card of the PC Leto runs on says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Own {
+    /// The Apollo or the Sunshine of this PC, with Leto beside it.
+    Shared,
+    /// The same, with no Leto beside it.
+    NotShared,
+    /// This PC as Leto streams it itself.
+    Streamed,
+}
+
 /// The card of the PC Leto runs on: it is not streamed to itself, it is
 /// shared. Returns whether it was clicked.
-fn own_card(ui: &mut Ui, host: &HostSummary, shared: bool, size: Vec2, first: bool) -> bool {
+fn own_card(ui: &mut Ui, host: &HostSummary, how: Own, size: Vec2, first: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let started = first && widgets::first_choice(ui, &response);
-    let state_text = if shared { "Shared with your devices" } else { "Not shared" };
+    let shared = how != Own::NotShared;
+    let state_text = match how {
+        Own::Shared => "Shared with your devices",
+        Own::NotShared => "Not shared",
+        Own::Streamed => "Streamed by Leto itself",
+    };
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, format!("{}, {THIS_PC}, {state_text}", host.name))
     });
@@ -351,7 +386,9 @@ fn own_card(ui: &mut Ui, host: &HostSummary, shared: bool, size: Vec2, first: bo
     let size = theme::SMALL + 0.5;
     widgets::line(painter, state_pos, state_text, size, theme::text(), text_width - 17.0);
 
-    let detail = format!("{THIS_PC} · {}", host.kind.name());
+    // A device takes Leto's own host for a Sunshine, which it speaks as.
+    let kind = if how == Own::Streamed { "Leto" } else { host.kind.name() };
+    let detail = format!("{THIS_PC} · {kind}");
     let detail_pos = rect.min + vec2(16.0, 122.0);
     widgets::line(painter, detail_pos, &detail, theme::SMALL - 0.5, theme::dim(), text_width);
 
@@ -359,8 +396,8 @@ fn own_card(ui: &mut Ui, host: &HostSummary, shared: bool, size: Vec2, first: bo
 }
 
 /// The devices that reach this PC, each with its card, ending with the
-/// card that pairs one more.
-fn registered(ui: &mut Ui, clients: &[Client]) -> Option<Chosen> {
+/// card that pairs one more where `pairs` says there is a page for it.
+fn registered(ui: &mut Ui, clients: &[Client], pairs: bool) -> Option<Chosen> {
     ui.add_space(12.0);
     ui.label(RichText::new("Registered clients").size(21.0).color(theme::text()));
     let line = match clients.len() {
@@ -374,15 +411,15 @@ fn registered(ui: &mut Ui, clients: &[Client]) -> Option<Chosen> {
     let (columns, size) = grid(ui);
     let mut chosen = None;
     let mut slots: Vec<Option<&Client>> = clients.iter().map(Some).collect();
-    slots.push(None);
+    if pairs {
+        slots.push(None);
+    }
     for row in slots.chunks(columns) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             for slot in row {
                 let opened = match slot {
-                    Some(client) => {
-                        client_card(ui, client, size).then(|| Opened::Client(client.key.clone()))
-                    }
+                    Some(client) => client_card(ui, client, size).then(|| client.opens.clone()),
                     None => add_card(ui, size, false, "Pair a device", "by its PIN")
                         .then_some(Opened::Pairing),
                 };
@@ -495,29 +532,18 @@ fn nothing_found(ui: &mut Ui, state: &mut State, now: f64) {
         // Two buttons side by side, centred as a pair.
         let width = 150.0 * 2.0 + 10.0;
         ui.allocate_ui_with_layout(vec2(width, 40.0), Layout::left_to_right(Align::Center), |ui| {
-            let add = ui.add_sized([150.0, 40.0], primary("Add a PC"));
+            let add = ui.add_sized([150.0, 40.0], widgets::primary("Add a PC"));
             if add.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 state.open_add_form();
             }
             ui.add_enabled_ui(!state.searching, |ui| {
-                let again = ui.add_sized([150.0, 40.0], quiet("Search again"));
+                let again = ui.add_sized([150.0, 40.0], widgets::quiet("Search again"));
                 if again.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     state.search_by_hand(now);
                 }
             });
         });
     });
-}
-
-fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(theme::on_sun()))
-        .fill(theme::sun())
-        .stroke(Stroke::NONE)
-        .corner_radius(theme::CONTROL_RADIUS)
-}
-
-fn quiet(text: &str) -> egui::Button<'_> {
-    egui::Button::new(text).fill(egui::Color32::TRANSPARENT).corner_radius(theme::CONTROL_RADIUS)
 }
 
 fn add_form(ui: &mut Ui, state: &mut State) {

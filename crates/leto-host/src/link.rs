@@ -1,0 +1,360 @@
+//! What the app asks of a host that runs apart from it, and what the host
+//! answers: the host that Leto's service runs as the system, which has no
+//! window, while the app has the window that asks for the code of a device
+//! and the list of the devices paired with it. One question, one answer,
+//! each a line of JSON, through `leto_system::pipe`.
+//!
+//! The code a person types for a device goes through it, and is never
+//! logged, on either side.
+
+use std::{
+    fmt,
+    io::{self, BufRead as _, BufReader, Read as _, Write as _},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    thread,
+    time::Duration,
+};
+
+use leto_core::model::Pin;
+use leto_system::pipe::{self, Connection, Listener};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    desktop::Shared,
+    server::{Asking, Outcome, PairedDevice},
+};
+
+/// The longest line either side reads. A question is a few names; an
+/// answer lists the devices, which fit many times over.
+const LONGEST: u64 = 1024 * 1024;
+
+/// How long the app waits for an answer.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// A question of the app.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "snake_case")]
+pub enum Ask {
+    /// How the host goes, and all the app shows of it.
+    Status,
+    /// The code the device of the request `number` shows, typed on this
+    /// PC, with a name for it: see `Host::type_pin_for`.
+    TypePin { number: u64, pin: String, name: String },
+    /// The device known as `key` goes by another name.
+    Rename { key: String, name: String },
+    /// The device known as `key` is forgotten.
+    Forget { key: String },
+    /// The stream of the device known as `key` ends.
+    EndStream { key: String },
+}
+
+impl fmt::Debug for Ask {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status => formatter.write_str("Status"),
+            // Never the code itself.
+            Self::TypePin { number, name, .. } => formatter
+                .debug_struct("TypePin")
+                .field("number", number)
+                .field("name", name)
+                .finish_non_exhaustive(),
+            Self::Rename { key, name } => {
+                formatter.debug_struct("Rename").field("key", key).field("name", name).finish()
+            }
+            Self::Forget { key } => formatter.debug_struct("Forget").field("key", key).finish(),
+            Self::EndStream { key } => {
+                formatter.debug_struct("EndStream").field("key", key).finish()
+            }
+        }
+    }
+}
+
+/// How a host goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    /// Finding out what this PC encodes its screen with.
+    Starting,
+    /// It could not start, and tries again in a moment: why, in words for
+    /// the person.
+    Failed { why: String },
+    /// Streaming this PC.
+    Running(Running),
+}
+
+/// A host that streams this PC, as the app shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    /// What devices know it by.
+    pub id: String,
+    /// The name devices see.
+    pub name: String,
+    /// The port devices ask on.
+    pub port: u16,
+    /// The codecs it encodes the screen in, best first, by name.
+    pub encodes: Vec<String>,
+    /// The device that waits for its code, if one does.
+    pub asking: Option<Asking>,
+    /// How the last pairing whose code was typed ended.
+    pub outcome: Option<Outcome>,
+    /// The devices paired with it.
+    pub devices: Vec<PairedDevice>,
+}
+
+impl Running {
+    /// What `shared` is at this moment.
+    pub fn of(shared: &Shared) -> Self {
+        let host = shared.host();
+        Self {
+            id: host.id().to_owned(),
+            name: shared.name().to_owned(),
+            port: host.port(),
+            encodes: shared.encodes().best_first().map(|codec| codec.name().to_owned()).collect(),
+            asking: host.asking(),
+            outcome: host.outcome(),
+            devices: host.devices(),
+        }
+    }
+}
+
+/// What came of a question that changes something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {
+    pub done: bool,
+}
+
+/// A host as it answers through the link, from its start.
+#[derive(Default)]
+pub struct Served(Mutex<Serving>);
+
+#[derive(Default)]
+enum Serving {
+    #[default]
+    Starting,
+    Failed(String),
+    Running(Arc<Shared>),
+}
+
+impl Served {
+    /// The host could not start: why, in words for the person.
+    pub fn failed(&self, why: String) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Serving::Failed(why);
+    }
+
+    /// The host streams this PC.
+    pub fn running(&self, shared: Shared) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Serving::Running(Arc::new(shared));
+    }
+
+    /// The host, once it streams this PC.
+    fn shared(&self) -> Option<Arc<Shared>> {
+        match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            Serving::Running(shared) => Some(Arc::clone(shared)),
+            _ => None,
+        }
+    }
+
+    /// The answer to `ask`.
+    fn answer(&self, ask: Ask) -> String {
+        let shared = self.shared();
+        let done = |done: bool| to_line(&Done { done });
+        match (ask, shared) {
+            (Ask::Status, Some(shared)) => to_line(&Status::Running(Running::of(&shared))),
+            (Ask::Status, None) => {
+                let status = match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+                    Serving::Failed(why) => Status::Failed { why: why.clone() },
+                    _ => Status::Starting,
+                };
+                to_line(&status)
+            }
+            (Ask::TypePin { number, pin, name }, Some(shared)) => {
+                let Ok(pin) = pin.parse::<Pin>() else { return done(false) };
+                done(shared.host().type_pin_for(number, pin, &name))
+            }
+            (Ask::Rename { key, name }, Some(shared)) => {
+                done(shared.host().rename_device(&key, &name))
+            }
+            (Ask::Forget { key }, Some(shared)) => done(shared.host().forget_device(&key)),
+            (Ask::EndStream { key }, Some(shared)) => {
+                shared.host().end_stream_of(&key);
+                done(true)
+            }
+            // Nothing to change before the host runs.
+            (_, None) => done(false),
+        }
+    }
+}
+
+fn to_line(value: &impl Serialize) -> String {
+    let mut line = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
+    line.push('\n');
+    line
+}
+
+/// Answers whoever connects to `listener` about the host in `served`, each
+/// on a thread of its own, for as long as this program runs.
+pub fn serve(listener: &Listener, served: &Arc<Served>) {
+    loop {
+        let connection = match listener.accept() {
+            Ok(connection) => connection,
+            Err(error) => {
+                log::warn!("the app could not connect to the host: {error}");
+                // Not in a tight loop, in case it lasts.
+                thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        };
+        let served = Arc::clone(served);
+        let spawned = thread::Builder::new()
+            .name("leto-host link".to_owned())
+            .spawn(move || answer(connection, &served));
+        if let Err(error) = spawned {
+            log::warn!("the host cannot answer the app: {error}");
+        }
+    }
+}
+
+/// Answers the questions of one connection until it ends.
+fn answer(connection: Connection, served: &Served) {
+    let mut reader = BufReader::new(connection);
+    loop {
+        let mut line = String::new();
+        match (&mut reader).take(LONGEST).read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let answer = match serde_json::from_str::<Ask>(&line) {
+            Ok(ask) => served.answer(ask),
+            Err(error) => {
+                log::warn!("the host was asked what it does not know: {error}");
+                return;
+            }
+        };
+        if reader.get_mut().write_all(answer.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+/// The app's end of the link to a host.
+#[derive(Debug, Clone)]
+pub struct Link {
+    at: PathBuf,
+}
+
+impl Link {
+    /// The host that listens at `at`.
+    pub fn new(at: &Path) -> Self {
+        Self { at: at.to_owned() }
+    }
+
+    /// How the host goes.
+    ///
+    /// # Errors
+    ///
+    /// When no host listens, this program may not connect, or the host
+    /// does not answer.
+    pub fn status(&self) -> io::Result<Status> {
+        self.ask(&Ask::Status)
+    }
+
+    /// Types the code of the request `number`, with a name for the device.
+    /// Returns whether the request still waited.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn type_pin(&self, number: u64, pin: Pin, name: &str) -> io::Result<bool> {
+        let ask = Ask::TypePin { number, pin: pin.to_string(), name: name.to_owned() };
+        Ok(self.ask::<Done>(&ask)?.done)
+    }
+
+    /// Gives the device known as `key` another name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn rename(&self, key: &str, name: &str) -> io::Result<bool> {
+        let ask = Ask::Rename { key: key.to_owned(), name: name.to_owned() };
+        Ok(self.ask::<Done>(&ask)?.done)
+    }
+
+    /// Forgets the device known as `key`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn forget(&self, key: &str) -> io::Result<bool> {
+        Ok(self.ask::<Done>(&Ask::Forget { key: key.to_owned() })?.done)
+    }
+
+    /// Ends the stream of the device known as `key`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn end_stream(&self, key: &str) -> io::Result<()> {
+        self.ask::<Done>(&Ask::EndStream { key: key.to_owned() }).map(drop)
+    }
+
+    fn ask<T: DeserializeOwned>(&self, ask: &Ask) -> io::Result<T> {
+        let mut connection = pipe::connect(&self.at)?;
+        connection.set_patience(Some(PATIENCE))?;
+        connection.write_all(to_line(ask).as_bytes())?;
+        let mut line = String::new();
+        BufReader::new(connection).take(LONGEST).read_line(&mut line)?;
+        if line.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the host said nothing"));
+        }
+        serde_json::from_str(&line)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_and_its_answers_are_lines_both_sides_read() {
+        let asks = [
+            Ask::Status,
+            Ask::TypePin { number: 3, pin: "1234".to_owned(), name: "Pixel".to_owned() },
+            Ask::Rename { key: "ab12".to_owned(), name: "Salon".to_owned() },
+            Ask::Forget { key: "ab12".to_owned() },
+            Ask::EndStream { key: "ab12".to_owned() },
+        ];
+        for ask in asks {
+            let line = to_line(&ask);
+            assert!(line.ends_with('\n') && !line.trim_end().contains('\n'));
+            assert_eq!(serde_json::from_str::<Ask>(&line).expect("read back"), ask);
+        }
+        let running = Status::Running(Running {
+            id: "id".to_owned(),
+            name: "Bureau (Leto)".to_owned(),
+            port: 48_089,
+            encodes: vec!["H.264".to_owned()],
+            asking: Some(Asking {
+                number: 4,
+                name: "Pixel".to_owned(),
+                address: Some("192.168.1.42".parse().expect("an address")),
+            }),
+            outcome: Some(Outcome { number: 3, paired: true }),
+            devices: vec![PairedDevice {
+                key: "ab12".to_owned(),
+                name: "Salon".to_owned(),
+                streaming: true,
+            }],
+        });
+        for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {
+            assert_eq!(serde_json::from_str::<Status>(&to_line(&status)).expect("read"), status);
+        }
+    }
+
+    #[test]
+    fn the_code_of_a_device_is_never_written_out() {
+        let ask = Ask::TypePin { number: 3, pin: "8642".to_owned(), name: "Pixel".to_owned() };
+        assert!(!format!("{ask:?}").contains("8642"));
+    }
+}

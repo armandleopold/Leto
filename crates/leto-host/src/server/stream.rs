@@ -57,7 +57,7 @@ use opus_decoder::OpusDecoder;
 
 use super::{
     media::Hands,
-    source::{Asked, SOUND_PACKET, SOUND_PACKET_BYTES, Screen, Sound, Watching},
+    source::{Asked, Controls, SOUND_PACKET, SOUND_PACKET_BYTES, Screen, Sound, Watching},
 };
 use crate::camera::Cameras;
 
@@ -101,6 +101,9 @@ pub(crate) struct Launch {
     /// Where the pictures and the sound of the stream come from.
     pub screen: Arc<dyn Screen>,
     pub sound: Arc<dyn Sound>,
+    /// What the keyboard and the mouse of the client are handed to. Without
+    /// it they are only kept, for a test to read.
+    pub controls: Option<Arc<dyn Controls>>,
     /// Take the microphone of a client that offers it.
     pub microphone: bool,
     /// Where the camera of a client arrives, when the host takes one: the
@@ -174,6 +177,7 @@ struct Negotiated {
     min_fec_packets: usize,
     encryption: u32,
     codec: Codec,
+    csc_mode: u32,
 }
 
 struct Inner {
@@ -580,6 +584,26 @@ fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
     response
 }
 
+/// Recovery packets added to those of each picture, for a hundred of them.
+const RECOVERY_PERCENT: u32 = 20;
+
+/// What the encoder is asked for when a device configured `kbps`. A device
+/// that sends `x-ml-video.configuredBitrateKbps` means all of its stream,
+/// and leaves it to the host to keep the pictures to their share of it. The
+/// shares are those Sunshine and Apollo count (`rtsp.cpp`): the recovery
+/// packets first, then the sound, which is two channels at 96 kbit/s to
+/// them and a fifth at most, then what wraps every packet, 500 kbit/s and
+/// a tenth at most.
+fn encoded_kbps(configured: u32) -> u32 {
+    let pictures = u64::from(configured) * u64::from(100 - RECOVERY_PERCENT) / 100;
+    // No more than what was configured, so it fits.
+    let mut kbps = u32::try_from(pictures).unwrap_or(configured);
+    kbps -= (96 * 2).min(kbps / 5);
+    kbps -= 500.min(kbps / 10);
+    // Next to nothing configured is still not nothing.
+    kbps.max(1)
+}
+
 /// Reads the settings a client announces. Returns `None` when one the stream
 /// cannot start without is missing.
 fn parse_announce(payload: &str) -> Option<Negotiated> {
@@ -589,14 +613,18 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
         .map(|(key, value)| (key, value.trim()))
         .collect();
     let number = |key: &str| attributes.get(key).and_then(|value| value.parse::<u32>().ok());
+    let rate = |key: &str| number(key).filter(|kbps| *kbps > 0);
 
     Some(Negotiated {
         width: number("x-nv-video[0].clientViewportWd")?,
         height: number("x-nv-video[0].clientViewportHt")?,
         fps: number("x-nv-video[0].maxFPS")?.clamp(1, 240),
         packet_size: number("x-nv-video[0].packetSize")? as usize,
-        bitrate_kbps: number("x-ml-video.configuredBitrateKbps")
-            .or_else(|| number("x-nv-vqos[0].bw.maximumBitrateKbps"))
+        // What a device configured is shared out here. The other number is
+        // what it worked out for the pictures alone, and none is no number.
+        bitrate_kbps: rate("x-ml-video.configuredBitrateKbps")
+            .map(encoded_kbps)
+            .or_else(|| rate("x-nv-vqos[0].bw.maximumBitrateKbps"))
             .unwrap_or(10_000),
         min_fec_packets: number("x-nv-vqos[0].fec.minRequiredFecPackets").unwrap_or(2) as usize,
         encryption: number("x-ss-general.encryptionEnabled").unwrap_or(0),
@@ -606,6 +634,7 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
             Some(2) => Codec::Av1,
             _ => Codec::H264,
         },
+        csc_mode: number("x-nv-video[0].encoderCscMode").unwrap_or(0),
     })
 }
 
@@ -679,6 +708,8 @@ fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
 /// The control connection: where the client asks for keyframes and sends
 /// input, and where the host says the stream is over.
 fn serve_control(inner: &Inner, negotiated: Negotiated) {
+    // However this ends, a key the client held does not stay down.
+    let _let_go = LetGo(inner.launch.controls.as_deref());
     let clock = Instant::now();
     let now = || ProtocolInstant::from_std(clock);
     let encrypted = negotiated.encryption & ENCRYPT_CONTROL != 0;
@@ -738,7 +769,12 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                         inner.keyframes_requested.fetch_add(1, Ordering::SeqCst);
                     } else if let Some(input) = understood(&packet) {
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
-                        lock(&inner.inputs).push(input);
+                        match &inner.launch.controls {
+                            Some(controls) => controls.take(input),
+                            // A list that grows for as long as the stream
+                            // lasts: for the streams of a test only.
+                            None => lock(&inner.inputs).push(input),
+                        }
                     }
                 }
                 ControlHostEvent::Disconnected { id } => {
@@ -768,6 +804,17 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
 
         if leaving.is_some_and(|since| since.elapsed() > Duration::from_millis(150)) {
             break;
+        }
+    }
+}
+
+/// Lets go of what a client held, when its stream ends.
+struct LetGo<'a>(Option<&'a dyn Controls>);
+
+impl Drop for LetGo<'_> {
+    fn drop(&mut self) {
+        if let Some(controls) = self.0 {
+            controls.let_go();
         }
     }
 }
@@ -912,7 +959,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
             max_data_shards_per_block: 90,
             fec: Some(VideoPayloaderFecConfig {
                 min_required_fec_packets: negotiated.min_fec_packets,
-                fec_percentage: 20,
+                fec_percentage: RECOVERY_PERCENT as usize,
             }),
             encryption: encrypted.then_some((inner.launch.key, inner.launch.key_id)),
         },
@@ -924,6 +971,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
         fps: negotiated.fps,
         bitrate_kbps: negotiated.bitrate_kbps,
         codec: negotiated.codec,
+        csc_mode: negotiated.csc_mode,
     };
     let Some(mut pictures) = inner.launch.screen.open(asked) else {
         log::warn!("no pictures for this stream: nothing to show as {asked:?}");
@@ -1105,4 +1153,56 @@ fn hex(bytes: &[u8]) -> String {
 
 fn ascii(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a device announces, with `rates` among it.
+    fn announced(rates: &str) -> String {
+        format!(
+            "v=0\r\na=x-nv-video[0].clientViewportWd:1920 \r\n\
+             a=x-nv-video[0].clientViewportHt:1080 \r\na=x-nv-video[0].maxFPS:60 \r\n\
+             a=x-nv-video[0].packetSize:1392 \r\n{rates}"
+        )
+    }
+
+    // The numbers of Sunshine and Apollo, worked out by hand from their
+    // `rtsp.cpp`: 20000 / 1.25 = 16000, less 192 for the sound, less 500.
+    #[test]
+    fn the_pictures_get_their_share_of_what_a_device_configured() {
+        assert_eq!(encoded_kbps(20_000), 15_308);
+        // 150000 / 1.25 = 120000, less 192, less 500.
+        assert_eq!(encoded_kbps(150_000), 119_308);
+        // The sound takes a fifth at most, and what wraps the packets a
+        // tenth: 1000 / 1.25 = 800, less 160, less 64.
+        assert_eq!(encoded_kbps(1000), 576);
+        assert_eq!(encoded_kbps(1), 1);
+        assert_eq!(encoded_kbps(u32::MAX), 3_435_973_144);
+    }
+
+    #[test]
+    fn what_a_device_configured_is_shared_out_and_what_it_worked_out_is_taken() {
+        let both = announced(
+            "a=x-nv-vqos[0].bw.maximumBitrateKbps:16000 \r\n\
+             a=x-ml-video.configuredBitrateKbps:20000 \r\n",
+        );
+        let negotiated = parse_announce(&both).expect("a stream");
+        assert_eq!((negotiated.width, negotiated.height, negotiated.fps), (1920, 1080, 60));
+        assert_eq!(negotiated.bitrate_kbps, 15_308);
+
+        // A device that says nothing of what was configured worked out the
+        // share of the pictures itself.
+        let worked_out = announced("a=x-nv-vqos[0].bw.maximumBitrateKbps:16000 \r\n");
+        assert_eq!(parse_announce(&worked_out).expect("a stream").bitrate_kbps, 16_000);
+
+        // None configured is said as nothing, and is not a stream of nothing.
+        let none = announced(
+            "a=x-nv-vqos[0].bw.maximumBitrateKbps:16000 \r\n\
+             a=x-ml-video.configuredBitrateKbps:0 \r\n",
+        );
+        assert_eq!(parse_announce(&none).expect("a stream").bitrate_kbps, 16_000);
+        assert_eq!(parse_announce(&announced("")).expect("a stream").bitrate_kbps, 10_000);
+    }
 }

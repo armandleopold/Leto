@@ -5,6 +5,8 @@
 
 use std::{
     fs,
+    io::{Read, Write},
+    net::TcpStream,
     path::PathBuf,
     sync::atomic::{AtomicU32, Ordering},
     thread,
@@ -131,6 +133,77 @@ fn an_attempt_left_without_its_pin_does_not_spoil_the_next_one() {
     let client = second.open();
     assert!(pair(&client, &host).paired);
     assert_eq!(host.paired_clients(), 1);
+}
+
+/// A device that asks to pair as every Moonlight does, and does nothing
+/// more: its request, which waits for a PIN for as long as it is kept.
+fn ask_to_pair(host: &FakeHost) -> TcpStream {
+    let mut asking = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+    let certificate = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let certificate: String = certificate.bytes().map(|byte| format!("{byte:02x}")).collect();
+    write!(
+        asking,
+        "GET /pair?uniqueid=0123456789ABCDEF&devicename=roth&phrase=getservercert&salt={}\
+         &clientcert={certificate} HTTP/1.1\r\nHost: pc\r\n\r\n",
+        "00".repeat(16)
+    )
+    .unwrap();
+    asking
+}
+
+/// Whether the host answered a request to pair that it is over, within ten
+/// seconds.
+fn was_refused(mut asking: TcpStream) -> bool {
+    asking.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut answer = String::new();
+    // The host hangs up once it has answered.
+    asking.read_to_string(&mut answer).is_ok() && answer.contains("<paired>0</paired>")
+}
+
+/// A host takes one PIN, for the request that asked for it last. Requests
+/// that still waited took the PIN of the next device on Armand's PC on
+/// 2026-11-30, with a salt that was not its own: the device he held could
+/// not pair until the others had waited their time.
+#[test]
+fn requests_that_still_wait_do_not_take_the_pin_of_the_device_that_asks_last() {
+    // Long enough for every request below to wait until it is told.
+    let host = FakeHost::start_with(Options {
+        pin_patience: Duration::from_secs(60),
+        ..Options::default()
+    });
+    let settings = Settings::new();
+    let client = settings.open();
+    let asked = |what: &str| {
+        let patience = Instant::now() + Duration::from_secs(10);
+        while !host.awaits_pin() {
+            assert!(Instant::now() < patience, "{what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // Devices that ask one after the other, and wait: each is told that it
+    // is over as soon as the next has asked.
+    let mut waiting = ask_to_pair(&host);
+    asked("the host never asked for a PIN");
+    for _ in 0..4 {
+        let next = ask_to_pair(&host);
+        assert!(was_refused(waiting), "an earlier request still waited");
+        waiting = next;
+    }
+    assert!(host.awaits_pin(), "the last one waits");
+
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    let paired = thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        assert!(was_refused(waiting), "the request before it still waited");
+        asked("the device never asked");
+        host.type_pin(pin);
+        pairing.join().unwrap().unwrap()
+    });
+    assert!(paired.paired);
+    assert_eq!(host.paired_clients(), 1);
+    assert!(!host.awaits_pin());
 }
 
 #[test]

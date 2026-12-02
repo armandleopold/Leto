@@ -123,6 +123,13 @@ pub fn plus(painter: &Painter, rect: Rect, color: Color32) {
     painter.line_segment([at(rect, 0.12, 0.5), at(rect, 0.88, 0.5)], stroke);
 }
 
+/// A tick: done, and well.
+#[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
+pub fn check(painter: &Painter, rect: Rect, color: Color32) {
+    let points = vec![at(rect, 0.14, 0.54), at(rect, 0.4, 0.8), at(rect, 0.88, 0.22)];
+    painter.line(points, stroke(rect, color));
+}
+
 /// An arrowhead pointing left: back.
 pub fn back(painter: &Painter, rect: Rect, color: Color32) {
     let points = vec![at(rect, 0.62, 0.14), at(rect, 0.28, 0.5), at(rect, 0.62, 0.86)];

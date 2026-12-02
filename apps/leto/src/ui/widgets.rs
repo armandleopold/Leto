@@ -39,23 +39,27 @@ pub fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::TITLE));
 }
 
-/// The one button a screen wants pressed.
-pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    let button = Button::new(RichText::new(text).color(theme::on_sun()))
+/// The one button a screen wants pressed, for whoever gives it its size.
+pub fn primary(text: &str) -> Button<'_> {
+    Button::new(RichText::new(text).color(theme::on_sun()))
         .fill(theme::sun())
         .stroke(Stroke::NONE)
         .corner_radius(theme::CONTROL_RADIUS)
-        .min_size(vec2(88.0, 40.0));
-    ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A button for everything else, for whoever gives it its size.
+pub fn quiet(text: &str) -> Button<'_> {
+    Button::new(text).fill(Color32::TRANSPARENT).corner_radius(theme::CONTROL_RADIUS)
+}
+
+/// The one button a screen wants pressed.
+pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(primary(text).min_size(vec2(88.0, 40.0))).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A button for everything else.
 pub fn quiet_button(ui: &mut Ui, text: &str) -> Response {
-    let button = Button::new(text)
-        .fill(Color32::TRANSPARENT)
-        .corner_radius(theme::CONTROL_RADIUS)
-        .min_size(vec2(88.0, 40.0));
-    ui.add(button).on_hover_cursor(CursorIcon::PointingHand)
+    ui.add(quiet(text).min_size(vec2(88.0, 40.0))).on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A square button that shows only an icon. `name` is what it does, for the

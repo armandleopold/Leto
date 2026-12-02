@@ -16,6 +16,10 @@
 //! the graphics card as the window draws them. On Windows, a picture
 //! decoded on the graphics card can stay there until it is drawn: a
 //! [`Kept`], which is being tried.
+//!
+//! On a PC that is shared, it goes the other way too: a [`ScreenStream`] is
+//! the screen of the PC, captured and encoded on its graphics card, and a
+//! [`Played`] is what the PC plays, encoded as well.
 
 pub mod cable;
 mod camera;
@@ -31,7 +35,9 @@ mod feed;
 mod kept;
 // Direct3D is a C interface.
 mod microphone;
+mod played;
 mod queue;
+mod screen;
 mod sound;
 mod speaker;
 #[cfg(windows)]
@@ -48,6 +54,8 @@ pub use endpoints::{microphones, speakers};
 pub use feed::{CameraFeed, Carrier, Fed, Feeding, Limits};
 pub use kept::Kept;
 pub use microphone::Microphone;
+pub use played::{PLAYED_RATE, Played};
+pub use screen::{Colours, ScreenStream, Shot, Standard, Wanted};
 pub use sound::SoundDecoder;
 pub use speaker::Speaker;
 pub use video::{Pane, Picture, VideoDecoder, decodable};
@@ -66,4 +74,6 @@ pub enum Error {
     Microphone(String),
     #[error("the camera could not be used: {0}")]
     Camera(String),
+    #[error("the screen could not be shared: {0}")]
+    Screen(String),
 }

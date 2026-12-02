@@ -5,7 +5,8 @@
 //! which only the person who shares the PC may read. `host-cert.pem` is the
 //! certificate that goes with it, the one every paired device remembers:
 //! lose it and every device has to pair again. `host.json` holds the id the
-//! host gives itself and the certificates of the paired devices.
+//! host gives itself, and the paired devices: the certificate of each, and
+//! the name it goes by.
 
 use std::{
     fs, io,
@@ -24,9 +25,33 @@ struct State {
     /// The id the host reports. Clients tell hosts apart by it.
     #[serde(default)]
     id: String,
-    /// The certificates of the paired devices, as PEM.
+    /// The paired devices.
     #[serde(default)]
-    devices: Vec<String>,
+    devices: Vec<Written>,
+}
+
+/// A paired device, as `host.json` holds it.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Written {
+    /// As it was written before devices had names: the certificate alone,
+    /// as PEM. Still read, so that no device has to pair again.
+    Certificate(String),
+    Named {
+        /// As PEM.
+        certificate: String,
+        #[serde(default)]
+        name: String,
+    },
+}
+
+/// A device the host is paired with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paired {
+    /// Its certificate, DER encoded: what it shows to be let in.
+    pub certificate: Vec<u8>,
+    /// The name it goes by on the host, when it has one.
+    pub name: String,
 }
 
 /// The folder a host keeps its files in.
@@ -40,8 +65,7 @@ pub(crate) struct Kept {
     pub certificate: pem::Pem,
     pub key: pem::Pem,
     pub id: String,
-    /// The certificates of the paired devices, DER encoded.
-    pub devices: Vec<Vec<u8>>,
+    pub devices: Vec<Paired>,
 }
 
 impl Store {
@@ -72,9 +96,15 @@ impl Store {
             key: pem::parse(key).map_err(|_| unreadable(KEY))?,
             id,
             devices: devices
-                .iter()
-                .filter_map(|device| pem::parse(device).ok())
-                .map(|device| device.into_contents())
+                .into_iter()
+                .filter_map(|device| {
+                    let (certificate, name) = match device {
+                        Written::Certificate(certificate) => (certificate, String::new()),
+                        Written::Named { certificate, name } => (certificate, name),
+                    };
+                    let certificate = pem::parse(certificate).ok()?.into_contents();
+                    Some(Paired { certificate, name })
+                })
                 .collect(),
         }))
     }
@@ -87,12 +117,18 @@ impl Store {
     }
 
     /// Keeps the id and the paired devices, whenever they change.
-    pub fn keep_devices(&self, id: &str, devices: &[Vec<u8>]) -> io::Result<()> {
+    pub fn keep_devices(&self, id: &str, devices: &[Paired]) -> io::Result<()> {
         let state = State {
             id: id.to_owned(),
             devices: devices
                 .iter()
-                .map(|device| pem::encode(&pem::Pem::new("CERTIFICATE", device.clone())))
+                .map(|device| Written::Named {
+                    certificate: pem::encode(&pem::Pem::new(
+                        "CERTIFICATE",
+                        device.certificate.clone(),
+                    )),
+                    name: device.name.clone(),
+                })
                 .collect(),
         };
         let text = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
@@ -106,6 +142,35 @@ impl Store {
 
 /// Writes a file that only its owner may read, where the system has such a
 /// thing. On Windows it is as private as the folder it is in.
+/// Copies what a host keeps in `from` to `to`, for another host to take it
+/// up there: the same PC to every device. Returns whether `from` held any.
+/// Each file is written anew, and takes what the folder `to` allows.
+pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<bool> {
+    let key = match fs::read(from.join(KEY)) {
+        Ok(key) => key,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let certificate = fs::read(from.join(CERTIFICATE))?;
+    let state = match fs::read(from.join(STATE)) {
+        Ok(state) => Some(state),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    fs::create_dir_all(to)?;
+    write_private(&to.join(KEY), &key)?;
+    fs::write(to.join(CERTIFICATE), certificate)?;
+    match state {
+        Some(state) => fs::write(to.join(STATE), state)?,
+        // What is there would not go with the key.
+        None => match fs::remove_file(to.join(STATE)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        },
+    }
+    Ok(true)
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
 
@@ -117,6 +182,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // A file that was there keeps what it allowed, unless told.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -146,10 +217,61 @@ mod tests {
         assert_eq!((kept.certificate, kept.key), (certificate, key));
         assert!(kept.id.is_empty() && kept.devices.is_empty());
 
-        store.keep_devices("an id", &[vec![7, 8], vec![9]]).expect("the devices are kept");
+        let devices = [
+            Paired { certificate: vec![7, 8], name: "Salon".to_owned() },
+            Paired { certificate: vec![9], name: String::new() },
+        ];
+        store.keep_devices("an id", &devices).expect("the devices are kept");
         let kept = store.load().expect("the folder reads").expect("a host was here");
         assert_eq!(kept.id, "an id");
-        assert_eq!(kept.devices, [vec![7, 8], vec![9]]);
+        assert_eq!(kept.devices, devices);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_host_copied_elsewhere_is_the_same_host_there() {
+        let (from, to) = (folder("copied-from"), folder("copied-to"));
+        assert!(!copy(&from, &to).expect("nothing to copy is no error"));
+        assert!(!to.exists());
+
+        let store = Store::new(&from);
+        let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
+        let key = pem::Pem::new("PRIVATE KEY", vec![4, 5, 6]);
+        store.keep_identity(&certificate, &key).expect("the identity is kept");
+        let devices = [Paired { certificate: vec![7, 8], name: "Salon".to_owned() }];
+        store.keep_devices("an id", &devices).expect("the devices are kept");
+        // What another host left there goes.
+        fs::create_dir_all(&to).expect("made");
+        fs::write(to.join(KEY), "another key").expect("written");
+
+        assert!(copy(&from, &to).expect("copied"));
+        let kept = Store::new(&to).load().expect("the folder reads").expect("a host is there");
+        assert_eq!((kept.certificate, kept.key, kept.id), (certificate, key, "an id".to_owned()));
+        assert_eq!(kept.devices, devices);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(to.join(KEY)).expect("the key").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = fs::remove_dir_all(&from);
+        let _ = fs::remove_dir_all(&to);
+    }
+
+    /// Armand's PC paired its first device on 2026-11-30, before devices
+    /// had names: that device stays paired.
+    #[test]
+    fn devices_kept_before_they_had_names_are_still_paired() {
+        let folder = folder("unnamed");
+        let store = Store::new(&folder);
+        let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
+        store.keep_identity(&certificate, &pem::Pem::new("PRIVATE KEY", vec![4])).expect("kept");
+        let device = pem::encode(&pem::Pem::new("CERTIFICATE", vec![7, 8]));
+        let older = serde_json::json!({ "id": "an id", "devices": [device] });
+        fs::write(folder.join(STATE), older.to_string()).expect("written");
+
+        let kept = store.load().expect("the folder reads").expect("a host was here");
+        assert_eq!(kept.devices, [Paired { certificate: vec![7, 8], name: String::new() }]);
         let _ = fs::remove_dir_all(&folder);
     }
 

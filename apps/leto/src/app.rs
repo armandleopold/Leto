@@ -288,7 +288,7 @@ impl eframe::App for LetoApp {
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             crate::clipboard::shortcuts(raw_input);
-            let nothing_chosen = ctx.memory(|memory| memory.focused().is_none());
+            let nothing_chosen = nothing_chosen(ctx);
             if std::mem::take(&mut self.choose_first) && nothing_chosen {
                 raw_input.events.extend(pressed(egui::Key::Tab));
             }
@@ -408,8 +408,10 @@ impl eframe::App for LetoApp {
         // Leto goes on beside the clock.
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         {
-            let (share, cable) = (self.settings.share_this_pc, self.settings.cable.as_deref());
-            self.sharing.follow(share, cable, window_of(window), ui.ctx());
+            let settings = &mut self.settings;
+            let (share, stream, cable) =
+                (settings.share_this_pc, &mut settings.stream_this_pc, settings.cable.as_deref());
+            self.sharing.follow(share, stream, cable, window_of(window), ui.ctx());
         }
         let put_away = self.put_away(window);
         let close = ui.input(|input| input.viewport().close_requested());
@@ -522,6 +524,10 @@ impl eframe::App for LetoApp {
                     bottom: bottom.round() as i8,
                     ..egui::Margin::ZERO
                 });
+                // Before the screen: a key that would go back a screen goes
+                // no further than the window that asks for a code.
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                self.sharing.ask_for_code(ui.ctx());
                 egui::CentralPanel::default().frame(ground).show(ui, |ui| {
                     top_bar(ui);
                     // Going back closes the settings, as their back button
@@ -579,9 +585,12 @@ impl eframe::App for LetoApp {
                             _ if self.host_open => {
                                 let back_to = back_to(&self.state.screen).to_owned();
                                 let settings = &mut self.settings;
-                                let (share, cable) =
-                                    (&mut settings.share_this_pc, &mut settings.cable);
-                                if self.sharing.show(ui, share, cable, &back_to) {
+                                let (share, stream, cable) = (
+                                    &mut settings.share_this_pc,
+                                    &mut settings.stream_this_pc,
+                                    &mut settings.cable,
+                                );
+                                if self.sharing.show(ui, share, stream, cable, &back_to) {
                                     self.host_open = false;
                                 }
                             }
@@ -605,17 +614,20 @@ impl eframe::App for LetoApp {
                             }
                             (Door::Open, Screen::Pcs) => {
                                 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-                                let (own, shared, clients) = (
+                                let (own, shared, streamed, clients) = (
                                     self.sharing.own(&self.state.hosts),
                                     self.sharing.shared(),
+                                    self.sharing.streamed(),
                                     self.sharing.clients(&self.settings.client_icons),
                                 );
                                 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-                                let (own, shared, clients) = (Vec::new(), false, None::<Vec<_>>);
+                                let (own, shared, streamed, clients) =
+                                    (Vec::new(), false, None, None::<Vec<_>>);
                                 let this_pc = ui::pcs::ThisPc {
                                     hosts: HOSTS,
                                     own: &own,
                                     shared,
+                                    streamed: streamed.as_ref(),
                                     clients: clients.as_deref(),
                                 };
                                 match ui::pcs::show(ui, &mut self.state, this_pc, now) {
@@ -820,6 +832,14 @@ impl LetoApp {
     }
 }
 
+/// Whether nothing on screen is chosen, for a gamepad or a remote to start
+/// from the first choice of the screen. A window over the screen, as the
+/// one that asks for the code of a device, counts as chosen: what is
+/// pressed goes to it, and never opens what is under it.
+fn nothing_chosen(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused().is_none() && memory.top_modal_layer().is_none())
+}
+
 /// What a gamepad pressed outside a stream, as the keyboard would ask it:
 /// the arrows go from one choice to the next, A opens what is chosen, B
 /// goes back. While `nothing_chosen`, pointing or choosing starts from the
@@ -955,12 +975,54 @@ mod tests {
         assert_eq!(raw.events.len(), 2);
     }
 
+    /// Runs one frame of what was pressed, taken as the app takes it, with
+    /// a window over the screen when `over`: nothing in it is chosen, as in
+    /// the window that says how a pairing ended. Returns whether the first
+    /// choice of the screen, under the window, opened, and whether the
+    /// window heard Enter.
+    fn frame_under_a_window(
+        ctx: &egui::Context,
+        events: &[egui::Event],
+        over: bool,
+    ) -> (bool, bool) {
+        let mut raw = egui::RawInput { events: events.to_vec(), ..egui::RawInput::default() };
+        let nothing_chosen = nothing_chosen(ctx);
+        if nothing_chosen {
+            for press in remote_presses(&mut raw) {
+                gamepad_press(ctx, &mut raw, press, nothing_chosen);
+            }
+        }
+        let (mut opened, mut heard) = (false, false);
+        let mut output = ctx.run_ui(raw, |ui| {
+            if over {
+                egui::Modal::new(Id::unique("over the screen")).show(ui.ctx(), |ui| {
+                    ui.label("Paired");
+                    heard = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                });
+            }
+            let first = ui.button("First choice");
+            opened = widgets::first_choice(ui, &first) || first.clicked();
+        });
+        output.textures_delta.clear();
+        (opened, heard)
+    }
+
+    #[test]
+    fn a_window_over_the_screen_hears_enter_and_opens_nothing_under_it() {
+        let ctx = egui::Context::default();
+        frame_under_a_window(&ctx, &[], true);
+        assert_eq!(frame_under_a_window(&ctx, &pressed(egui::Key::Enter), true), (false, true));
+        // Once it is gone, Enter starts from the screen's first choice again.
+        frame_under_a_window(&ctx, &[], false);
+        assert_eq!(frame_under_a_window(&ctx, &pressed(egui::Key::Enter), false), (true, false));
+    }
+
     /// Runs one frame with what a gamepad pressed, over two buttons, the
     /// first of which is the screen's first choice. Returns which button
     /// was clicked, and which is chosen after the frame.
     fn pads_frame(ctx: &egui::Context, presses: &[Press]) -> (Option<usize>, Option<usize>) {
         let mut raw = egui::RawInput::default();
-        let nothing_chosen = ctx.memory(|memory| memory.focused().is_none());
+        let nothing_chosen = nothing_chosen(ctx);
         for press in presses {
             gamepad_press(ctx, &mut raw, *press, nothing_chosen);
         }

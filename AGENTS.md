@@ -92,6 +92,86 @@ name `leto`, password `leto`); `streaming <uuid>`, `await <pin>` and
 `sign out` typed there make them say a device streams, wait for a PIN, and
 forget who signed in. `crates/leto-host/tests/pages.rs` tries all of it.
 
+"Stream this PC with Leto itself", on the same screen, makes the app a host
+of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
+a Windows PC, its keyboard and mouse, and the gamepads of a device plugged
+into it through the ViGEmBus driver (`leto_system::pads`; no runner has
+that driver, so only a PC that has it plugs one), with no Apollo. When a
+device asks to pair, a window comes over whatever the app shows, except a
+stream, and asks for the code the device shows and for a name
+(`apps/leto/src/host/own.rs`); a Leto put away beside the clock comes back
+in front for it. Once paired, the device has its card under the PCs, with
+those of Apollo, and a page that renames it, ends its stream and unpairs
+it. Anywhere else than on Windows, `LETO_HOST_SCREEN=card` in the app's
+environment has it stream the test card and its melody, which is enough to
+try all of that: `leto-cli add 127.0.0.1:48089`, `leto-cli pair
+127.0.0.1:48089 --pin 1234`, type 1234 in the window, then `leto-cli play
+127.0.0.1:48089 Desktop`. Give `leto-cli` its own `--settings` folder: the
+app holds the usual one. What the host keeps is in the `host` folder next
+to the settings. On this host a device that asks to pair ends the request
+before it, and a PIN is only for the request it was typed for
+(`Options::keeps_attempts` is off). The stand-in host of the tests keeps
+what Sunshine and Apollo keep, since a client has to get past that on a
+real PC.
+
+On Windows, "Start with Windows" on its card sets up Leto's service, which
+starts that host with no window (`leto --host`) as the system, before
+anyone signs in (`leto_system::service`, `leto_host::service`); the app is
+then only its window, and reaches it through a pipe (`leto_host::link`).
+Setting it up and taking it away runs this same program as an
+administrator (`--install-service`, `--uninstall-service`), which writes
+its log in `C:\ProgramData\Leto\logs` with those of the service and its
+host. Elsewhere, `leto --host` with the same settings runs that host by
+itself, beside the app, which then leaves the PC to it: with
+`LETO_HOST_SCREEN=card` for both, start `leto --host` and then the app, and
+pair as above. End `leto --host`, the app and Xvfb when done.
+`apps/leto/tests/service.rs` tries `leto --host` on Linux and macOS, and on
+Windows sets the real service up and takes it away, only where
+`LETO_TRY_SERVICE` is set: the Windows job of the pipeline sets it, since
+its runner is an administrator and gone after. Never set it on a PC that is
+used. The tests of capturing and
+encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only:
+on its card made of software, and on the screen of the PC that runs them,
+which the runners of the pipeline hand over. Windows hands a screen over
+to a program once at a time, so a test that captures it takes its turn
+(`captured`).
+
+On a card of NVIDIA the screen is encoded by the card's own encoder, spoken
+to itself (`crates/leto-media/src/screen/windows/nvenc.rs`, set as Apollo's
+`src/nvenc/nvenc_base.cpp` sets it). No machine that builds or tests Leto
+has such a card. Its tests check the numbers it is set with, and run it
+with a stand-in in the driver's place (`nvenc/stand_in.rs`), from the list
+of what a driver can be asked to the end of a session: it holds the encoder
+to what the header asks and to the order Apollo keeps, call by call,
+refuses a call or stays silent when a test says so, and tells afterwards
+what it was asked and what was left with it. `stand_in::in_place` puts it
+where an encoder looks for the driver, so that the trial before a stream,
+a stream of the captured screen, and the giving way to Windows' encoders
+after three failures run as on a PC that has the card. What only such a PC
+runs is kept small: finding the driver's program in Windows' folder and
+its two functions (`library`), and telling a card of NVIDIA's from another
+(`of_nvidia`). The stand-in was written from the same reading of the
+header as the encoder, so it shows that the encoder does what was meant,
+not that a driver takes it: a change to what the encoder asks of the driver
+is made in the stand-in too, and can only be tried on a PC that has such a
+card. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
+Windows' encoders used, to compare the two; the log names the encoder of
+each stream, and again when a screen that was lost is captured again.
+After three failures in streams, none more than ten minutes after the one
+before, it is left alone until Leto starts again. A trial of it that takes
+Leto or the PC down, or during which Leto is ended, leaves a note in the
+folder for temporary files (`leto-nvenc-trial-<codec>-<size and date of
+the program>.txt`, on the disk before the trial starts), and the same
+program then leaves the encoder of NVIDIA alone, whatever the codec: a
+program built again has notes of its own and tries again, and so does the
+same one once its notes are deleted and it is started again. `nvenc/api.rs`
+is written by
+`bindgen` from NVIDIA's header and is not edited by hand: the command is at
+its top, with the version of the header. A new header must keep
+`the_bits_are_where_the_header_puts_them`
+green, and the versions of the structures in `nvenc.rs` are then read
+again from it.
+
 The app that shares a PC takes a microphone when the PC has a virtual cable
 to play it on, which only Windows has. Anywhere else, `LETO_CABLE=<name of
 a sound output>` in the app's environment names one: with PulseAudio, a

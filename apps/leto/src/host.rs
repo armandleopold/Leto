@@ -1,9 +1,10 @@
 //! This PC, shared: Leto as the host, in the same window as the client.
 //!
-//! For now it is the companion of `docs/return-channel.md`: beside an
-//! Apollo or a Sunshine that streams the screen as before, Leto takes the
-//! camera and the microphone of the devices they are paired with. See the
-//! `leto-host` crate.
+//! It is the companion of `docs/return-channel.md`: beside an Apollo or a
+//! Sunshine that streams the screen as before, Leto takes the camera and
+//! the microphone of the devices they are paired with. And it is, as a
+//! trial, a host of its own that streams this PC with neither: see `own`.
+//! Both are in the `leto-host` crate.
 //!
 //! While this PC is shared, closing the window puts it away and Leto goes
 //! on beside the clock, on Windows, where an icon brings it back.
@@ -30,6 +31,7 @@ use crate::{
     },
 };
 
+mod own;
 mod registered;
 
 /// How often the screen looks at what changed while nobody touches it.
@@ -59,6 +61,8 @@ pub struct Sharing {
     state: State,
     devices: Vec<Device>,
     devices_read: Instant,
+    /// Leto streaming this PC itself, with no Apollo.
+    own_host: own::Own,
     /// Apollo's devices and what each may do, as the screen shows them.
     registered: registered::Registered,
     /// What the camera that is being sent sees, and how many pictures had
@@ -66,6 +70,8 @@ pub struct Sharing {
     camera: Option<(TextureHandle, u64)>,
     /// The person asked for this PC to be shared, running or not.
     wanted: bool,
+    /// The person asked for Leto to stream this PC itself.
+    streamed: bool,
     /// The sound output the person chose for a device's microphone.
     cable: Option<String>,
     /// Whether an address of the list of PCs is one of this very PC, for
@@ -82,9 +88,11 @@ impl Default for Sharing {
             state: State::Off,
             devices: Vec::new(),
             devices_read: Instant::now(),
+            own_host: own::Own::default(),
             registered: registered::Registered::default(),
             camera: None,
             wanted: false,
+            streamed: false,
             cable: None,
             own: HashMap::new(),
             #[cfg(windows)]
@@ -95,18 +103,22 @@ impl Default for Sharing {
 
 impl Sharing {
     /// Shares this PC or stops, as the setting says: called every frame,
-    /// and does something when the setting changed. `cable` is the setting
-    /// of the sound output a device's microphone plays on. `window` is the
-    /// handle of Leto's window, for the icon beside the clock to bring it
-    /// back.
+    /// and does something when the setting changed. `stream` is the setting
+    /// that has Leto stream this PC itself, which Leto's service keeps on
+    /// while it streams this PC, and `cable` the one of the sound
+    /// output a device's microphone plays on. `window` is the handle of
+    /// Leto's window, for the icon beside the clock to bring it back.
     pub fn follow(
         &mut self,
         wanted: bool,
+        stream: &mut bool,
         cable: Option<&str>,
         window: Option<isize>,
         ctx: &egui::Context,
     ) {
         self.wanted = wanted;
+        self.own_host.follow(stream, window, ctx);
+        self.streamed = *stream;
         if self.cable.as_deref() != cable {
             self.cable = cable.map(str::to_owned);
         }
@@ -137,7 +149,7 @@ impl Sharing {
     /// window back.
     pub fn stays(&self) -> bool {
         #[cfg(windows)]
-        return self.wanted && self.tray.is_some();
+        return (self.wanted || self.streamed) && self.tray.is_some();
         #[cfg(not(windows))]
         false
     }
@@ -145,6 +157,12 @@ impl Sharing {
     /// This PC is shared at this moment.
     pub const fn shared(&self) -> bool {
         matches!(self.state, State::Beside(..))
+    }
+
+    /// The PC of the list that is this one as Leto streams it itself, while
+    /// it does.
+    pub fn streamed(&self) -> Option<HostId> {
+        self.own_host.id().map(HostId)
     }
 
     /// The PCs of the list that are this very one: those at an address of
@@ -198,31 +216,35 @@ impl Sharing {
         }
     }
 
+    /// The window that asks for the code of a device that wants to pair
+    /// with Leto itself, over whatever Leto shows: see [`own::Own::ask`].
+    pub fn ask_for_code(&mut self, ctx: &egui::Context) {
+        self.own_host.ask(ctx);
+    }
+
     /// The devices that reach this PC, for their cards on the first screen:
-    /// the ones Apollo is paired with. `None` while this PC is not shared,
-    /// when nothing is read of Apollo.
+    /// the ones Apollo is paired with, then the ones paired with Leto
+    /// itself. `None` while this PC is neither shared nor streamed by Leto
+    /// itself, when nothing is known of any.
     pub fn clients(&mut self, icons: &BTreeMap<String, ClientIcon>) -> Option<Vec<Client>> {
         if self.devices_read.elapsed() >= DEVICES_EVERY {
             self.read_devices();
         }
-        let State::Beside(companion, ..) = &self.state else { return None };
+        let own = self.own_host.clients(icons);
+        let State::Beside(companion, ..) = &self.state else { return own };
         let (sender, speaker) = (companion.sender(), companion.speaker());
         let listed = self.registered.listed(&self.devices);
-        Some(
-            listed
-                .iter()
-                .map(|known| Client {
-                    key: known.key().to_owned(),
-                    name: known.name.clone(),
-                    icon: icons
-                        .get(known.key())
-                        .copied()
-                        .unwrap_or_else(|| ClientIcon::guessed(&known.name)),
-                    doing: doing(known, sender.as_deref(), speaker.as_deref()),
-                    may: known.may(),
-                })
-                .collect(),
-        )
+        let of_apollo = listed.iter().map(|known| Client {
+            opens: Opened::Client(known.key().to_owned()),
+            name: known.name.clone(),
+            icon: icons
+                .get(known.key())
+                .copied()
+                .unwrap_or_else(|| ClientIcon::guessed(&known.name)),
+            doing: doing(known, sender.as_deref(), speaker.as_deref()),
+            may: known.may(),
+        });
+        Some(of_apollo.chain(own.into_iter().flatten()).collect())
     }
 
     /// The page of one device that reaches this PC, or the one that pairs
@@ -238,11 +260,19 @@ impl Sharing {
         if self.devices_read.elapsed() >= DEVICES_EVERY {
             self.read_devices();
         }
+        if let Opened::Own(key) = opened {
+            let back = widgets::back_button(ui, back_to).clicked();
+            ui.add_space(4.0);
+            ui.ctx().request_repaint_after(GLANCE);
+            return self.own_host.page(ui, key, icons) || back;
+        }
         let State::Beside(companion, ..) = &self.state else { return true };
         let back = widgets::back_button(ui, back_to).clicked();
         ui.add_space(4.0);
         ui.ctx().request_repaint_after(GLANCE);
         match opened {
+            // Shown above.
+            Opened::Own(_) => true,
             Opened::Pairing => {
                 self.registered.pairing(ui, companion.apollo());
                 back
@@ -263,12 +293,13 @@ impl Sharing {
         }
     }
 
-    /// The screen. `share` and `cable` are the settings. Returns whether the
-    /// person asked to go back to `back_to`.
+    /// The screen. `share`, `stream` and `cable` are the settings. Returns
+    /// whether the person asked to go back to `back_to`.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         share: &mut bool,
+        stream: &mut bool,
         cable: &mut Option<String>,
         back_to: &str,
     ) -> bool {
@@ -391,6 +422,7 @@ impl Sharing {
         if again {
             self.start();
         }
+        self.own_host.show(ui, stream);
         back
     }
 }

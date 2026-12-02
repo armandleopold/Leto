@@ -35,12 +35,12 @@ crates/
   leto-core/      Shared types: brand, platforms, what the interface shows. No platform code
   leto-protocol/  Wire-level facts of the GameStream protocol. No networking
   leto-client/    The client engine: find a PC, pair, list its apps, stream one. Built on moonlight-common-rust
-  leto-media/     Pictures and sound: video decoders (H.264 everywhere, H.265 and AV1 by Windows), Opus, the speakers, the microphone, the camera and its encoder. No networking
-  leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, and a pane inside the window for pictures shown without it. Windows only for now, `unsafe` allowed
+  leto-media/     Pictures and sound: video decoders (H.264 everywhere, H.265 and AV1 by Windows), Opus, the speakers, the microphone, the camera and its encoder, and, for a PC that is shared, its screen captured and encoded on its graphics card and the sound it plays (Windows only). No networking
+  leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, a pane inside the window for pictures shown without it, the keyboard and the mouse of a shared PC moved for a device, and Leto's service of Windows with the pipe the app speaks to its host through. Windows only for now, `unsafe` allowed
   leto-tunnel/    A WireGuard tunnel inside Leto, for its own connections to a PC (boringtun and smoltcp). No administrator rights
   leto-return/    The part of the return channel that is Leto's own: the packets of the camera and the API it is asked on. No networking
   leto-bridge/    Lets browsers use the client engine: serves the web client and relays streams to it
-  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
+  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), that host run apart from the app by Leto's service and the link the app reaches it through (`service`, `link`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
   leto-testhost/  A stand-in for a Sunshine or Apollo host, for tests and for trying a client: Leto's own host with a test card for a screen
 xtask/            Project automation, run with `cargo xtask`
 assets/brand/     Logo, icons and colours
@@ -947,6 +947,293 @@ router that forwards one of those ports to the PC's network as a broadcast,
 or a device at home that is awake and passes it on: a tunnel that ends on
 the sleeping PC itself is asleep with it.
 
+## A PC shared by Leto itself
+
+Being tried, beside Apollo: "Stream this PC with Leto itself" on the "This
+PC" screen, off by default. Leto is then a host of its own
+(`leto_host::desktop::Shared`), which a Leto, a Moonlight or an Artemis
+pairs with as with a Sunshine. It is made of four parts.
+
+- What speaks to a device is `leto_host::server`, the same code the
+  stand-in host of the tests is made of: pairing, the apps, the RTSP
+  handshake, the control connection and the packets of pictures and sound,
+  encrypted for a device that asks. It is given a `Screen` and a `Sound`
+  and knows nothing of where they come from. Of the bits a second a device
+  configured, the encoder is asked for the share of the pictures, counted
+  as Sunshine and Apollo count it: what is left once the recovery packets
+  (a fifth more packets), the sound and what wraps each packet have theirs,
+  15,308 kbit/s of 20,000. The stream then takes of the network what was
+  configured, and no more.
+- The screen is `leto_media::ScreenStream`, on Windows. Windows hands over
+  each picture of the main screen as the graphics card shows it (DXGI
+  desktop duplication, `screen/windows/capture.rs`), the card draws it as
+  brightness and colours (NV12) at the size the device asked for, fitted in
+  the middle when the shapes differ (`convert.rs`), in the colours the
+  device asked for (`encoderCscMode`; BT.2020 goes with pictures of ten
+  bits, which are not made yet, and BT.709 is given in its place, as
+  Sunshine and Apollo do), and an encoder takes it from there, with the
+  picture never leaving the card. On a card of NVIDIA that is the
+  card's own encoder, spoken to itself (NVENC, `nvenc.rs`, described
+  below). On the other cards, and when that one fails, it is an encoder of
+  Media Foundation (`encode.rs`): the one the maker of the card ships with
+  its driver, which reaches NVIDIA's, AMD's and Intel's alike, and
+  otherwise Microsoft's own H.264 encoder on the processor, which reads the
+  picture back to memory. H.264 and H.265 are offered where an encoder
+  starts; AV1 only with `LETO_HOST_AV1` set, until it was seen from a real
+  card. A picture is sent when the screen changes, no more often than the
+  device asked, and a still screen ten times a second. The first picture
+  of a stream is asked whole, as Apollo asks its first; after it a whole
+  picture is made when a device asks for one, and otherwise never: one
+  that is asked for while the encoder still holds a picture back is made
+  right after that one. The card is asked to be able to do what Apollo
+  asks of it (Direct3D 11.1 first). A PC that shows no screen when it is
+  asked, or encodes nothing then, is asked again at the next try.
+- The encoder of an NVIDIA card (`screen/windows/nvenc.rs`) is a program of
+  its driver, `nvEncodeAPI64.dll`, loaded from Windows' own folder when the
+  card that shows the screen is NVIDIA's. Leto sets it as Apollo and
+  Sunshine do (`src/nvenc/nvenc_base.cpp` there), whose settings years of
+  streams have tuned: the fastest preset (P1) tuned for the least delay
+  (ultra low latency), a first look at a quarter of the size (two passes),
+  the same number of bits every second (CBR) with room for one picture
+  only, so that no picture is larger than its share and waits on the
+  network for the one before, no picture that waits for a later one, one
+  slice a picture, the colours said in the stream as the device asked for
+  them, and a whole picture only when one is asked for. Each picture is
+  made from the one before and from no older one. As they do, Leto speaks
+  the oldest version of the driver's interface that knows the codec, 11.0,
+  and 12.0 for AV1, so that a driver of some years ago answers. The
+  structures of that interface are not written by hand: `bindgen` writes
+  them from NVIDIA's header (`nvenc/api.rs`, which says how at its top),
+  and their sizes and the places of their fields are checked when Leto is
+  compiled. Before a stream uses it, the encoder takes two pictures of
+  nothing all the way through, once for each codec, and the first must be
+  one a decoder can start with. When that fails, Windows' encoders are
+  used as before until Leto starts again, and the log says which call the
+  driver refused. A picture that fails in a stream ends that encoder, which
+  encodes no other, and the screen is asked for again a second later.
+  After three such failures, none more than ten minutes after the one
+  before, the encoder of NVIDIA is left alone until Leto starts again and
+  Windows' encoders are used instead: the pictures encoded in between
+  forgive nothing, or an encoder that fails at the same picture of every
+  stream would be started again for ever.
+  While a codec is tried, a note of it lies in Windows' folder for what
+  does not last, named after the codec and after the Leto that tries it,
+  by the size and the date of its program
+  (`leto-nvenc-trial-<codec>-<size>-<date>.txt`). Windows is asked to put
+  it on the disk before the trial starts. A driver that takes Leto down
+  with it in the trial, or the whole PC, or never answers, leaves that
+  note behind, and so does a Leto that is ended for any other reason while
+  the trial runs. The same Leto then leaves the encoder of NVIDIA alone at
+  its next starts, whatever the codec, uses Windows' encoders and says so
+  in the log, with the names of the notes, until they are deleted: what
+  took Leto down for one codec may well take it down for the next. A
+  newer Leto has notes of its own: it tries again by itself, and neither
+  writes over the notes of an older one nor takes them away, so that two
+  of them used in turn are each taken down once at most. A note that is
+  there and cannot be read counts as one left behind. One that cannot be
+  written keeps no trial from being run, and the log says so. Without the
+  note, a PC set to be streamed would lose its Leto at every start, before
+  anyone could switch that off.
+  `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is
+  the way to compare the two.
+- The sound is `leto_media::Played`: what the default sound output plays,
+  as Windows hands it over (WASAPI loopback, through cpal), mixed to two
+  channels, brought to 48 kHz and encoded with Opus in packets of five
+  milliseconds. An output that plays nothing hands nothing over, and
+  silence is sent then.
+
+- The keyboard and the mouse of a device become the PC's own
+  (`leto_system::hands`, through `SendInput`). A key arrives as its place
+  on a US keyboard and is handed on as that place, its scan code, so the PC
+  applies its own layout and games that read the keyboard below Windows'
+  letters see it, as with Sunshine. A position of the pointer is brought
+  from the picture to the main screen, past the black around a screen of
+  another shape. What a device held is let go when its stream ends. An
+  ordinary program does not reach the windows of programs started as
+  administrator: Leto started as administrator does.
+- The gamepads of a device are plugged into the PC (`leto_system::pads`).
+  Windows lets no ordinary program be a gamepad: the ViGEmBus driver is one
+  for it, the driver Sunshine and Apollo use and install, which Leto talks
+  to itself. Each gamepad of the device becomes an Xbox 360 gamepad, which
+  every game understands, when it arrives or at the first thing it does,
+  and is unplugged when it leaves and when the stream ends. Without the
+  driver nothing is plugged, and the card of "This PC" says so. A
+  PlayStation gamepad is an Xbox one on the PC, and what a game makes a
+  gamepad feel is not sent back to the device.
+- A gamepad leads Leto's own screens only while its window is the one in
+  front (`leto_system::shown::in_front`): on a PC that is shared, the
+  gamepads plugged for a device are gamepads of the PC, and Leto beside the
+  clock must not act on what is played in a game.
+
+It answers on port 48089, a hundred above the port of Apollo and Sunshine,
+with its other ports counted from it as theirs are, so both run on one PC.
+It calls itself by the computer's name followed by "(Leto)", announces
+itself on the network as they do, and keeps its certificate, its key and
+the devices paired with it, each with its name, in a `host` folder next to
+the settings: it is the same PC after a restart. No administrator rights
+are needed, but to start it with Windows (below).
+
+A device pairs with the code it shows, typed on the PC. When one asks, a
+window comes over whatever Leto shows, except a stream of another PC
+(`apps/leto/src/host/own.rs`). It says who asks: the name the device
+gives, when that says anything, and its address. It takes the four digits
+in four large boxes, and a name for the device, proposed from what the
+device calls itself, or from the name it already has on this PC when it
+pairs again. A Leto put away beside the clock comes back in front
+(`leto_system::shown::raise`), and leaves the keyboard to what the person
+was doing unless Windows hands it over. The window then says how the
+pairing ended: paired, the code was not the one the device shows, the
+device said nothing more, or the device no longer asks. It says so until
+it is read, but for the last, said for eight seconds since nobody may be
+there: a window that went by itself as the person reached for it would
+hand their Enter or their click to the screen under it. "Not now" puts the
+window away for that request, and for ten seconds for any other, so that a
+device that asks over and over does not keep it open. The card of "This
+PC" offers the window again for as long as the device waits. While the
+window shows, what the keyboard, a gamepad or a remote presses goes to it:
+Enter closes it once the pairing ended, and opens nothing under it.
+
+One device pairs at a time, and the one that asks last is the one the
+person holds. A device waits ninety seconds for its code and its Cancel
+does not end its request, so a PC that kept every request handed the code
+to one that had been given up, with a salt that was not that of the device
+in hand: seen on 2026-11-30, the first time a real PC was paired with.
+Here a request ends the one before it, a device that hangs up no longer
+waits, a code typed before a device asked is not kept for it, and a code
+typed in the window goes to the request the window shows and to no other
+(`Host::type_pin_for`). Sunshine and Apollo keep an attempt that never got
+its code, with its certificate. The stand-in host of the tests keeps it as
+they do (`Options::keeps_attempts`), since a client has to get past that
+on a real PC.
+
+A paired device has a card on the first screen, under the PCs, with those
+of the devices Apollo is paired with: its name, an icon, and whether it
+streams. Its page renames it, ends its stream, and unpairs it, which ends
+its stream as well. The desktop closes with a stream ended there: a device
+takes a stream that ends while its app runs for a lost one, and a Leto
+would take it up again by itself a moment later. A device paired before
+devices had names is listed as "A device" until it is given one.
+
+### Started with Windows
+
+"Start with Windows", on the card of "This PC" on Windows, sets Leto's
+service up, as Apollo and Sunshine have theirs, once Windows asked for an
+administrator (`apps/leto/src/host/own/apart.rs`). The app has this same
+program do it as one (`leto_system::elevate::run_as_administrator`), with
+`--install-service` and who the person is. That copy of Leto:
+
+- empties `C:\ProgramData\Leto` the first time, which any program may have
+  made before, makes it the administrators' own with nothing left in it,
+  and writes its log there (`logs\leto-install.txt`);
+- copies itself, and the libraries beside it, to `C:\Program Files\Leto`,
+  where only an administrator writes;
+- takes over the host of the app the first time, its certificate, its key
+  and its devices, in `C:\ProgramData\Leto\host`, which only the system
+  and the administrators reach: the same PC to every device;
+- lets that program through Windows' firewall, and sets the service up to
+  start with Windows, as the system, and to be started again when it fails
+  (`leto_system::service`).
+
+The service, `leto --service`, does what Apollo's `sunshinesvc` does
+(`tools/sunshinesvc.cpp` there): it starts the host with no window,
+`leto --host`, as the system, in the session on the screen, and starts it
+again when it ends, and when another session comes on the screen. After a
+host that lived less than thirty seconds it waits longer each time, up to a
+minute. The host is in a job of Windows that ends it with the service.
+Being the system, it captures and controls the screens Windows keeps to
+itself, where it asks for a password and where it asks for an
+administrator. Before it asks for the screen, and when a key or a click is
+refused, it follows the screen Windows shows at that moment
+(`leto_system::input_desktop`, as Apollo's `syncThreadDesktop`). A device
+paired with this PC can therefore answer Windows when it asks for an
+administrator, as with Apollo: only devices of people trusted with the PC
+are to be paired.
+
+The app is then only the window of that host. It asks the host how it goes
+a few times a second, through a named pipe (`leto_host::link`,
+`leto_system::pipe`, `\\.\pipe\leto-host`): one question and one answer,
+each a line of JSON. Only the person who set the service up, the system and
+the administrators may open the pipe, and only from this PC. Through it the
+app sees a device ask, types its code with a name, and renames, unpairs and
+ends the stream of the devices, as with its own host. The code goes through
+it, and into no log. The app has to be open for a new device to pair. A Leto
+opened on another account of the PC is told that the service is another
+account's. When the service runs another copy of Leto than the app, a
+button brings it to the app's copy.
+
+Turning off "Start with Windows", or "Stream this PC with Leto itself",
+takes the service away once Windows asked again. The host goes back to the
+app, written in the person's settings only when no link or junction leads
+elsewhere from there, and the app streams the PC itself again, or not at
+all. The service, its host and the copy of Leto that sets it up log in
+`C:\ProgramData\Leto\logs`, which the people of the PC may read.
+
+Elsewhere than on Windows there is no service, but `leto --host` runs the
+same host with no window, with what is kept beside the person's settings
+and its link a socket there (`host.sock`) that only the person opens. An
+app that finds it answering leaves the PC to it, and takes the PC back when
+it ends: the way to try all of this on Linux. The pipeline does
+(`apps/leto/tests/service.rs`), with the test card for a screen. On its
+Windows runner, which is an administrator, it sets the service up, pairs a
+device through the link when the runner's screen can be streamed, and takes
+the service away (`LETO_TRY_SERVICE`). None of it ran on a PC someone looks
+at yet.
+
+What it does not do yet:
+
+- Take the touches of a device or its pen, or make its gamepads shake.
+- Go on without a whole picture after a device lost some. Apollo tells the
+  encoder of NVIDIA which pictures were lost, and it makes the next one
+  from an older picture the device still has. Leto makes a whole picture,
+  which is larger or coarser for a moment.
+- Put its work before a game's on the card as far as Apollo does. Leto
+  asks for the highest priority a thread may ask the card for. Apollo also
+  has Windows count the whole program above the games, which Windows
+  grants a program started as administrator. Beside a game that takes all
+  of the card, a picture may wait longer for its turn than with Apollo.
+- Show the pointer of the PC. Windows draws it apart from the screen it
+  hands over. A Leto shows its own pointer by default; a Moonlight shows
+  none unless it draws its own.
+- Capture the screens Windows keeps to itself, where it asks for a password
+  or for an administrator, unless Leto's service streams the PC: the last
+  picture stays, and the screen is asked for again every second.
+- Make a screen for a device, start apps, take a microphone or a camera
+  (the companion still does, beside Apollo), HDR, 4:4:4, surround sound, or
+  more than the main screen.
+- Let a device do less than everything. Apollo grants what a device may
+  see, hear and control one by one; here a paired device sees the screen,
+  hears the PC and uses its keyboard, its mouse and its gamepads.
+
+Of all this, the pipeline runs what needs no card of a maker: on Windows'
+card made of software, a screen is drawn as brightness and colours and
+compared with the numbers, encoded by Windows and decoded again; the
+screen of the runner itself is captured, encoded and decoded; the host is
+paired with and restarted with the test card for a screen, and what a
+device does with its keyboard and mouse is seen handed over and let go.
+A PC someone looks at was streamed by it for the first time on 2026-11-30:
+Armand's, with a card of NVIDIA, to a Leto that paired with it, and it
+worked very well by his account. Which encoder made its pictures there is
+not known, and nothing was said of the sound, the keyboard, the mouse or
+the gamepads. The window that asks for a code was tried on Linux with a
+second Leto and never on Windows, where coming back in front from beside
+the clock was never run either.
+Of the encoder of NVIDIA the pipeline checks the numbers it is set with,
+the places of the bits in its structures, and that a PC without the driver
+is told so and uses Windows' encoders. It also runs that encoder with a
+stand-in in the driver's place (`nvenc/stand_in.rs`), which holds it to
+what NVIDIA's header asks and to the order Apollo keeps: the list of what
+the driver can be asked, the order of what it is asked, the trial before a
+stream, a stream of the runner's screen, what happens when the driver
+refuses a call, when a picture is late or comes out empty, that everything
+is given back at the end, and that Windows' encoders are used after three
+failures. Finding the driver's program in Windows' folder, and telling a
+card of NVIDIA's from another, are left to a PC that has one. The stand-in
+was written from the same reading of the header as the encoder, and no
+machine that builds or tests Leto has such a card: not one picture was
+encoded by a card of NVIDIA there. With
+`LETO_HOST_SCREEN=card` in its environment the app streams the test card
+and its melody instead, on any system.
+
 ## Trust between a client and a PC
 
 Pairing gives each side the other's certificate. From then on the client only
@@ -972,7 +1259,11 @@ above, between itself and browsers.
 
 The app, the command line and the bridge each write a log in the `logs`
 folder beside Leto's settings: `leto.txt`, `leto-cli.txt` and
-`leto-bridge.txt` (`leto_client::logs`). `leto-cli about` prints where. Each
+`leto-bridge.txt` (`leto_client::logs`). `leto-cli about` prints where.
+Leto's service writes `leto-service.txt`, its host `leto-host.txt`, and the
+copy of Leto that sets it up or takes it away `leto-install.txt`, in
+`C:\ProgramData\Leto\logs`; `leto --host` elsewhere writes
+`leto-host.txt` beside the person's settings. Each
 run adds to its file; a file that reached 10 MB is set aside as
 `*.previous.txt` the next time its program starts. A bug that stops a program
 is written there too, which matters on Windows, where the app has no
@@ -999,16 +1290,23 @@ accepted for dependencies and the pipeline rejects anything else, along with
 known security advisories. An advisory can only be accepted in `deny.toml`
 with a comment that says why it does not apply and when to remove it.
 
+One file is made from another's and is no crate: the structures of NVIDIA's
+encoder (`crates/leto-media/src/screen/windows/nvenc/api.rs`) are written
+from NVIDIA's header `nvEncodeAPI.h`, which NVIDIA gives under the MIT
+licence. Its notice is kept at the top of that file.
+
 ## Unsafe code
 
 `unsafe` is denied across the workspace. A crate that has to call the
 operating system directly (capture, codecs, virtual devices) opts back in with
 `#![allow(unsafe_code)]` at its top, and keeps that code in as few modules as
 possible. `leto-system` is one: its `unsafe` is in the modules for Windows,
-each call with the reason it is sound. `leto-media` opts in for four modules
+each call with the reason it is sound. `leto-media` opts in for five modules
 only: its Windows video decoder (`video/windows.rs`), which calls Media
 Foundation and Direct3D 11, the drawing of pictures by the graphics card
 (`card.rs`), which calls OpenGL, the pictures that stay on the card
 (`kept.rs`), which calls Direct3D 11 and the driver's sharing with OpenGL,
-and the pictures the card shows itself (`straight.rs`), which calls
-Direct3D 11 and DXGI.
+the pictures the card shows itself (`straight.rs`), which calls
+Direct3D 11 and DXGI, and the screen of a shared PC (`screen/windows.rs` and
+the files under it), which calls DXGI's desktop duplication, Direct3D 11,
+Media Foundation's encoders and the encoder of NVIDIA's driver.

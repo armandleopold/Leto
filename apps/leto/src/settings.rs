@@ -117,6 +117,9 @@ pub struct Settings {
     /// This PC is shared: Leto is its host too, from the moment it starts.
     /// Only a desktop has the screen that turns it on.
     pub share_this_pc: bool,
+    /// Leto streams the screen and the sound of this PC itself, with no
+    /// Apollo and no Sunshine. A trial, off until its owner turns it on.
+    pub stream_this_pc: bool,
     /// The sound output of this PC that a device's microphone plays on,
     /// for the apps of this PC to hear it: one side of a virtual cable.
     /// `None`: the first cable Leto knows.
@@ -268,6 +271,7 @@ impl Default for Settings {
             statistics: false,
             devices: DeviceChoices::default(),
             share_this_pc: false,
+            stream_this_pc: false,
             cable: None,
             client_icons: BTreeMap::new(),
         }

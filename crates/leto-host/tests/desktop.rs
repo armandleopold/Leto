@@ -1,0 +1,744 @@
+//! A PC shared by Leto itself, as a device meets it: on the ports of a real
+//! host, paired by a PIN typed on the PC, and the same PC after a restart.
+//! The screen and the sound are the test card and its melody here: no
+//! runner of the pipeline captures either.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+use leto_client::{Client, Counter, Ended, HostSummary, Pin, StreamSettings};
+use leto_core::{
+    engine::{Codec, Codecs},
+    input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
+};
+use leto_host::{
+    desktop::{self, Controlled, DESKTOP, Shared, Sharing},
+    server::{Card, Controls, Host, Outcome, Tune},
+};
+
+/// What a device did, as the keyboard and the mouse of the PC would have
+/// been told, and how often it was all let go.
+#[derive(Debug, Default)]
+struct Told {
+    taken: Mutex<Vec<Input>>,
+    let_go: Mutex<u32>,
+}
+
+impl Controls for Told {
+    fn take(&self, input: Input) {
+        self.taken.lock().unwrap().push(input);
+    }
+
+    fn let_go(&self) {
+        *self.let_go.lock().unwrap() += 1;
+    }
+}
+
+/// A fresh folder, gone with the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(what: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("leto-desktop-{what}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A port with room around it for the others of a host: five below, and
+/// twenty-one above.
+fn free_port() -> u16 {
+    // Each test looks from where the one before stopped: two that run at
+    // once never settle on the same port.
+    static NEXT: Mutex<u16> = Mutex::new(42_000);
+    let mut next = NEXT.lock().unwrap();
+    while *next < 52_000 {
+        let port = *next;
+        *next += 64;
+        let free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
+        if free(port) && free(port - 5) && free(port + 21) {
+            return port;
+        }
+    }
+    panic!("no room for the ports of a host");
+}
+
+fn share(folder: &Folder, port: u16) -> Shared {
+    share_with(folder, port, &Arc::new(Told::default()))
+}
+
+fn share_with<C: Controls + 'static>(folder: &Folder, port: u16, controls: &Arc<C>) -> Shared {
+    let sharing = Sharing {
+        name: "Bureau".to_owned(),
+        port,
+        interface: "127.0.0.1".to_owned(),
+        announce: false,
+    };
+    let start = Instant::now();
+    loop {
+        // After a restart the ports may take a moment to be free again.
+        match Shared::start_with(
+            &folder.0,
+            &sharing,
+            Codecs::of(Codec::H264),
+            Arc::new(Card),
+            Arc::new(Tune),
+            Some(Arc::clone(controls) as Arc<dyn Controls>),
+        ) {
+            Ok(shared) => return shared,
+            Err(error) if start.elapsed() < Duration::from_secs(20) => {
+                eprintln!("the ports are taken for now: {error}");
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => panic!("the PC is not shared: {error}"),
+        }
+    }
+}
+
+/// Waits until `what` holds, for ten seconds at most.
+fn until(what: impl Fn() -> bool, or_else: &str) {
+    let start = Instant::now();
+    while !what() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{or_else}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Adds the PC and pairs with it, as a person does: the device asks, and
+/// its PIN is typed on the PC once the PC asks for it.
+fn pair(client: &Client, host: &Host) -> HostSummary {
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked");
+        host.type_pin(pin);
+        pairing.join().unwrap().unwrap()
+    })
+}
+
+/// A device that asks to pair and does nothing more: its request, which
+/// waits for a PIN for as long as it is kept.
+fn ask_to_pair(host: &Host) -> TcpStream {
+    ask_to_pair_as(host, "roth")
+}
+
+/// The same, from a device that calls itself `name`, written as it goes
+/// into an address.
+fn ask_to_pair_as(host: &Host, name: &str) -> TcpStream {
+    let mut asking = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+    let certificate = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    let certificate: String = certificate.bytes().map(|byte| format!("{byte:02x}")).collect();
+    write!(
+        asking,
+        "GET /pair?uniqueid=0123456789ABCDEF&devicename={name}&phrase=getservercert&salt={}\
+         &clientcert={certificate} HTTP/1.1\r\nHost: pc\r\n\r\n",
+        "00".repeat(16)
+    )
+    .unwrap();
+    asking
+}
+
+/// Whether the PC answered a request to pair that it is over, within ten
+/// seconds.
+fn was_refused(mut asking: TcpStream) -> bool {
+    asking.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut answer = String::new();
+    // The PC hangs up once it has answered.
+    asking.read_to_string(&mut answer).is_ok() && answer.contains("<paired>0</paired>")
+}
+
+/// What a device of Leto calls itself when it asks to pair, as the PC keeps
+/// it: the name of its computer, when that says anything.
+fn said_by_this_device() -> String {
+    let said = gethostname::gethostname().to_string_lossy().trim().to_owned();
+    let said = if said.eq_ignore_ascii_case("localhost") { String::new() } else { said };
+    said.chars().take(40).collect()
+}
+
+#[test]
+fn a_device_pairs_with_a_pc_shared_by_leto_and_finds_it_again_after_a_restart() {
+    let (kept, settings) = (Folder::new("host"), Folder::new("client"));
+    let client = Client::open(&settings.0).unwrap();
+    let port = free_port();
+
+    let shared = share(&kept, port);
+    assert_eq!(shared.host().port(), port);
+    assert_eq!(shared.name(), "Bureau");
+    let id = shared.host().id().to_owned();
+
+    let added = client.add(&shared.host().address()).unwrap();
+    assert_eq!(added.name, "Bureau");
+    let pin = client.new_pin().unwrap();
+    // The device asks, and waits for its PIN to be typed on the PC.
+    let pairing = thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        let asked = Instant::now();
+        while !shared.host().awaits_pin() {
+            assert!(asked.elapsed() < Duration::from_secs(10), "the device never asked");
+            thread::sleep(Duration::from_millis(20));
+        }
+        shared.host().type_pin(pin);
+        pairing.join().unwrap()
+    });
+    let paired = pairing.unwrap();
+    assert!(paired.paired);
+    assert_eq!(shared.host().paired_clients(), 1);
+
+    // One app: the desktop of the PC, as it is.
+    let apps = client.apps(&paired.id).unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!((apps[0].id, apps[0].title.as_str()), (DESKTOP, "Desktop"));
+    drop(shared);
+
+    let shared = share(&kept, port);
+    assert_eq!(shared.host().id(), id, "the same PC as before");
+    assert_eq!(shared.host().paired_clients(), 1);
+    assert_eq!(client.apps(&paired.id).unwrap().len(), 1);
+}
+
+/// Armand could not pair with his PC on 2026-11-30. A device waits ninety
+/// seconds for its PIN, and the PC waited five minutes: a request the
+/// device had given up was still there to take the PIN of the next.
+#[test]
+fn the_pin_goes_to_the_device_that_asked_last() {
+    let (kept, settings) = (Folder::new("last"), Folder::new("latest"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    // Devices that ask one after the other, and wait: each is told that it
+    // is over as soon as the next has asked.
+    let mut waiting = ask_to_pair(host);
+    until(|| host.awaits_pin(), "the PC never asked for a PIN");
+    for _ in 0..4 {
+        let next = ask_to_pair(host);
+        assert!(was_refused(waiting), "an earlier request still waited");
+        waiting = next;
+    }
+    assert!(host.awaits_pin(), "the last one waits");
+
+    // The device the person holds asks in its turn: the PIN typed then is
+    // its own.
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    let paired = thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        assert!(was_refused(waiting), "the request before it still waited");
+        until(|| host.awaits_pin(), "the device never asked");
+        host.type_pin(pin);
+        pairing.join().unwrap().unwrap()
+    });
+    assert!(paired.paired);
+    assert_eq!(host.paired_clients(), 1);
+    assert!(!host.awaits_pin());
+}
+
+#[test]
+fn a_device_that_hangs_up_no_longer_waits_for_its_pin() {
+    let (kept, settings) = (Folder::new("hung"), Folder::new("hanging"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    let asking = ask_to_pair(host);
+    until(|| host.awaits_pin(), "the PC never asked for a PIN");
+    drop(asking);
+    until(|| !host.awaits_pin(), "the PC still asks for the PIN of a device that left");
+
+    // A PIN typed for nobody is not kept for the next device.
+    let pin = client.new_pin().unwrap();
+    let other = (0..).map(|_| client.new_pin().unwrap()).find(|other| *other != pin).unwrap();
+    host.type_pin(other);
+    let added = client.add(&host.address()).unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked");
+        // Still waiting a moment later: the PIN typed earlier did not answer.
+        thread::sleep(Duration::from_millis(200));
+        assert!(host.awaits_pin() && !pairing.is_finished());
+        host.type_pin(pin);
+        assert!(pairing.join().unwrap().unwrap().paired);
+    });
+}
+
+#[test]
+fn a_pin_nobody_types_ends_the_wait() {
+    let kept = Folder::new("patience");
+    let sharing = Sharing {
+        name: "Bureau".to_owned(),
+        port: free_port(),
+        interface: "127.0.0.1".to_owned(),
+        announce: false,
+    };
+    let mut options = desktop::options(
+        &kept.0,
+        &sharing,
+        Codecs::of(Codec::H264),
+        Arc::new(Card),
+        Arc::new(Tune),
+        None,
+    )
+    .unwrap();
+    options.pin_patience = Duration::from_millis(300);
+    let host = Host::start(options).unwrap();
+
+    let asking = ask_to_pair(&host);
+    until(|| host.awaits_pin(), "the PC never asked for a PIN");
+    assert!(was_refused(asking));
+    assert!(!host.awaits_pin(), "the PC still asks for a PIN nobody waits for");
+}
+
+/// A device starts its pairing over, as when the person cancels and asks
+/// again: the PIN of the second time pairs, whatever the first left.
+#[test]
+fn a_device_that_asks_again_pairs_with_the_pin_of_its_last_request() {
+    let (kept, settings) = (Folder::new("again"), Folder::new("asking"));
+    let client = Arc::new(Client::open(&settings.0).unwrap());
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let added = client.add(&host.address()).unwrap();
+
+    // The first time, the device waits and nobody types: the request is
+    // left to wait, as Leto leaves it when the person cancels.
+    let first = client.new_pin().unwrap();
+    let left = thread::spawn({
+        let (client, id) = (Arc::clone(&client), added.id.clone());
+        move || client.pair(&id, first)
+    });
+    until(|| host.awaits_pin(), "the device never asked");
+
+    let second: Pin =
+        (0..).map(|_| client.new_pin().unwrap()).find(|second| *second != first).unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, second));
+        // The first request is over once the second is there.
+        until(|| left.is_finished(), "the first request still waits");
+        until(|| host.awaits_pin(), "the device never asked again");
+        host.type_pin(second);
+        assert!(pairing.join().unwrap().unwrap().paired);
+    });
+    assert!(left.join().unwrap().is_err());
+    assert_eq!(host.paired_clients(), 1);
+    assert_eq!(client.apps(&added.id).unwrap().len(), 1);
+}
+
+#[test]
+fn the_pc_says_which_device_asks_to_pair() {
+    let kept = Folder::new("asking");
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    assert_eq!(host.asking(), None);
+
+    let first = ask_to_pair_as(host, "Pixel%209%20Pro");
+    until(|| host.awaits_pin(), "the PC never asked for a PIN");
+    let asking = host.asking().unwrap();
+    assert_eq!(asking.name, "Pixel 9 Pro");
+    assert_eq!(asking.address, Some("127.0.0.1".parse().unwrap()));
+
+    // Another device asks: it is the one the PC asks about, with a number
+    // of its own.
+    let second = ask_to_pair(host);
+    assert!(was_refused(first));
+    let then = host.asking().unwrap();
+    assert!(then.number > asking.number);
+    assert_eq!(then.name, "", "what every Moonlight calls itself says nothing");
+
+    drop(second);
+    until(|| host.asking().is_none(), "the PC still asks about a device that left");
+}
+
+#[test]
+fn a_device_goes_by_the_name_typed_with_its_pin_and_can_be_renamed_and_unpaired() {
+    let (kept, settings) = (Folder::new("named"), Folder::new("naming"));
+    let client = Client::open(&settings.0).unwrap();
+    let port = free_port();
+    let shared = share(&kept, port);
+    let host = shared.host();
+    assert!(host.devices().is_empty());
+
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    let number = thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked");
+        let number = host.asking().unwrap().number;
+        host.type_pin_named(pin, "  Portable du salon ");
+        assert!(pairing.join().unwrap().unwrap().paired);
+        number
+    });
+    assert_eq!(host.outcome(), Some(Outcome { number, paired: true }));
+    let devices = host.devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "Portable du salon");
+    assert!(!devices[0].streaming);
+    let key = devices[0].key.clone();
+
+    // Renamed, and the same device under its new name after a restart.
+    assert!(host.rename_device(&key, "Portable"));
+    assert!(!host.rename_device("0123456789abcdef", "Nobody"));
+    drop(shared);
+    let shared = share(&kept, port);
+    let host = shared.host();
+    let devices = host.devices();
+    assert_eq!((devices[0].key.as_str(), devices[0].name.as_str()), (key.as_str(), "Portable"));
+    assert_eq!(client.apps(&added.id).unwrap().len(), 1);
+
+    // Unpaired on the PC: the device is no longer let in.
+    assert!(host.forget_device(&key));
+    assert!(!host.forget_device(&key));
+    assert!(host.devices().is_empty());
+    assert!(client.apps(&added.id).is_err());
+}
+
+#[test]
+fn a_device_without_a_typed_name_goes_by_what_it_calls_itself() {
+    let (kept, settings) = (Folder::new("said"), Folder::new("saying"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    pair(&client, host);
+    // A device of Leto gives the name of its computer.
+    assert_eq!(host.devices()[0].name, said_by_this_device());
+
+    // It pairs again, as after it forgot the PC, with a name this time:
+    // the same device, under that name.
+    let key = host.devices()[0].key.clone();
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked again");
+        host.type_pin_named(pin, "Tour");
+        assert!(pairing.join().unwrap().unwrap().paired);
+    });
+    let devices = host.devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!((devices[0].key.as_str(), devices[0].name.as_str()), (key.as_str(), "Tour"));
+}
+
+/// The window that asks for a code is about one request: a code typed in
+/// it is for that request, and not for a device that asked in the meantime.
+#[test]
+fn a_pin_typed_for_a_request_goes_to_that_request_and_no_other() {
+    let (kept, settings) = (Folder::new("for"), Folder::new("fore"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    // A device asks, and the person starts to type its code.
+    let earlier = ask_to_pair_as(host, "Pixel");
+    until(|| host.awaits_pin(), "the PC never asked for a PIN");
+    let first = host.asking().unwrap().number;
+
+    // Another device asks before the code is in.
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        assert!(was_refused(earlier), "the earlier request still waited");
+        until(|| host.awaits_pin(), "the device never asked");
+        let second = host.asking().unwrap().number;
+        assert!(second > first);
+
+        // The code typed for the first is nobody's, even when it is the
+        // code of the device that waits now.
+        assert!(!host.type_pin_for(first, pin, "Pixel"));
+        thread::sleep(Duration::from_millis(200));
+        assert!(host.awaits_pin() && !pairing.is_finished());
+
+        assert!(host.type_pin_for(second, pin, " Salon "));
+        assert!(pairing.join().unwrap().unwrap().paired);
+        // Nobody waits any more.
+        assert!(!host.type_pin_for(second, pin, "Salon"));
+    });
+    let devices = host.devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "Salon");
+}
+
+/// The window proposes a name for the device that asks: the one it has on
+/// this PC when it pairs again, which it keeps unless another is typed.
+#[test]
+fn a_device_that_pairs_again_is_asked_about_under_the_name_it_has() {
+    let (kept, settings) = (Folder::new("known"), Folder::new("knowing"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    // The device asks and pairs under `name`: what the PC said of it while
+    // it waited.
+    let pair_under = |name: &str| {
+        let added = client.add(&host.address()).unwrap();
+        let pin = client.new_pin().unwrap();
+        thread::scope(|scope| {
+            let pairing = scope.spawn(|| client.pair(&added.id, pin));
+            until(|| host.awaits_pin(), "the device never asked");
+            let asking = host.asking().unwrap();
+            assert!(host.type_pin_for(asking.number, pin, name));
+            assert!(pairing.join().unwrap().unwrap().paired);
+            asking
+        })
+    };
+
+    // The first time, the PC only has what the device calls itself.
+    let first = pair_under("Portable du salon");
+    assert_eq!(first.name, said_by_this_device());
+    assert_eq!(first.address, Some("127.0.0.1".parse().unwrap()));
+
+    // It pairs again, and the name is left out this time.
+    let again = pair_under("");
+    assert!(again.number > first.number);
+    assert_eq!(again.name, "Portable du salon");
+    let devices = host.devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, "Portable du salon");
+}
+
+#[test]
+fn the_pc_knows_that_the_pin_typed_was_not_the_one_the_device_showed() {
+    let (kept, settings) = (Folder::new("wrong"), Folder::new("wronged"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    let other = (0..).map(|_| client.new_pin().unwrap()).find(|other| *other != pin).unwrap();
+    let number = thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked");
+        let number = host.asking().unwrap().number;
+        host.type_pin(other);
+        assert!(pairing.join().unwrap().is_err());
+        number
+    });
+    until(
+        || host.outcome() == Some(Outcome { number, paired: false }),
+        "the PC never heard that the pairing failed",
+    );
+    assert!(host.devices().is_empty());
+
+    // The next try, with the right PIN, pairs.
+    assert!(pair(&client, host).paired);
+    assert_eq!(host.devices().len(), 1);
+}
+
+#[test]
+fn the_pc_says_which_device_streams_and_ends_its_stream_when_it_is_unpaired() {
+    let (kept, settings) = (Folder::new("streams"), Folder::new("streaming"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let paired = pair(&client, host);
+    let key = host.devices()[0].key.clone();
+
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let (tell, told) = std::sync::mpsc::channel();
+    let ended = move |_| {
+        let _ = tell.send(());
+    };
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), ended).unwrap();
+    until(|| host.devices()[0].streaming, "the PC never said that the device streams");
+
+    // Unpaired while it streams: the stream ends with the pairing.
+    assert!(host.forget_device(&key));
+    told.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    drop(session);
+    assert!(host.devices().is_empty());
+    assert!(client.apps(&paired.id).is_err());
+}
+
+#[test]
+fn a_stream_the_owner_ends_is_over_for_the_device() {
+    let (kept, settings) = (Folder::new("ended"), Folder::new("ending"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let paired = pair(&client, host);
+    let key = host.devices()[0].key.clone();
+
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let (tell, told) = std::sync::mpsc::channel();
+    let ended = move |why| {
+        let _ = tell.send(why);
+    };
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), ended).unwrap();
+    until(|| host.devices()[0].streaming, "the PC never said that the device streams");
+
+    // A stream that ends while its app runs is a lost one, which a Leto
+    // takes up again by itself: the one the owner ends is over.
+    host.end_stream_of(&key);
+    let why = told.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    assert_eq!(why, Ended::ByHost);
+    drop(session);
+    // The device stays paired, and streams again when it asks.
+    assert!(!host.devices()[0].streaming);
+    assert!(client.apps(&paired.id).is_ok());
+}
+
+#[test]
+fn two_pcs_shared_by_leto_are_told_apart() {
+    let (first, second) = (Folder::new("first"), Folder::new("second"));
+    let one = share(&first, free_port());
+    // The first holds its ports: the next free ones are others.
+    let other = share(&second, free_port());
+    assert_ne!(one.host().id(), other.host().id());
+}
+
+#[test]
+fn what_a_device_does_is_handed_to_the_pc_and_let_go_when_its_stream_ends() {
+    let (kept, settings) = (Folder::new("hands"), Folder::new("handy"));
+    let client = Client::open(&settings.0).unwrap();
+    let told = Arc::new(Told::default());
+    let shared = share_with(&kept, free_port(), &told);
+
+    let paired = pair(&client, shared.host());
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), |_| {}).unwrap();
+
+    let done = [
+        Input::Key { key: Key::letter('W').unwrap(), down: true, modifiers: Modifiers::default() },
+        Input::MousePosition { x: 160, y: 90, width: 320, height: 180 },
+        Input::MouseButton { button: MouseButton::Left, down: true },
+    ];
+    for input in done {
+        session.send(input).unwrap();
+    }
+    let asked = Instant::now();
+    while told.taken.lock().unwrap().len() < done.len() {
+        assert!(asked.elapsed() < Duration::from_secs(10), "the PC was told {told:?}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(*told.taken.lock().unwrap(), done);
+    // Handed over, and not kept in a list that grows with the stream.
+    assert!(shared.host().inputs().is_empty());
+    assert_eq!(*told.let_go.lock().unwrap(), 0);
+
+    // The device leaves with the key and the button still down.
+    drop(session);
+    let left = Instant::now();
+    while *told.let_go.lock().unwrap() == 0 {
+        assert!(left.elapsed() < Duration::from_secs(20), "nothing was let go");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_gamepads_of_a_device_are_plugged_into_the_pc_for_as_long_as_its_stream() {
+    // Windows plugs gamepads through a driver that no runner of the
+    // pipeline has: there the stream is only seen to live with them.
+    // Elsewhere nothing is plugged, and what would be is counted.
+    let plugs = !cfg!(windows) || leto_system::pads::driver();
+    let (kept, settings) = (Folder::new("pads"), Folder::new("paddy"));
+    let client = Client::open(&settings.0).unwrap();
+    let controlled = Arc::new(Controlled::default());
+    let shared = share_with(&kept, free_port(), &controlled);
+
+    let paired = pair(&client, shared.host());
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let session =
+        client.play(&paired.id, DESKTOP, small, counter.video(), counter.audio(), |_| {}).unwrap();
+
+    // Two gamepads, as two people on one device play.
+    let pressed = GamepadState {
+        buttons: GamepadButtons::A,
+        left_stick: [0.5, -0.5],
+        right_trigger: 1.0,
+        ..GamepadState::default()
+    };
+    for number in 0..2 {
+        session.send(Input::GamepadArrived { number, kind: GamepadKind::Xbox }).unwrap();
+        session.send(Input::Gamepad { number, state: pressed }).unwrap();
+    }
+    let wait = |until: &dyn Fn(usize) -> bool, what: &str| {
+        let asked = Instant::now();
+        while !until(controlled.gamepads()) {
+            assert!(
+                asked.elapsed() < Duration::from_secs(20),
+                "{what}: {} gamepads are plugged",
+                controlled.gamepads()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if plugs {
+        wait(&|plugged| plugged == 2, "two arrived");
+        // One is put down.
+        session.send(Input::GamepadLeft { number: 0 }).unwrap();
+        wait(&|plugged| plugged == 1, "one left");
+    } else {
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(controlled.gamepads(), 0);
+    }
+    // The stream goes on with or without them.
+    let before = session.arrived().pictures;
+    let asked = Instant::now();
+    while session.arrived().pictures <= before {
+        assert!(asked.elapsed() < Duration::from_secs(20), "the pictures stopped");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    // The device leaves with a gamepad in hand, a button down.
+    drop(session);
+    wait(&|plugged| plugged == 0, "the stream ended");
+}
