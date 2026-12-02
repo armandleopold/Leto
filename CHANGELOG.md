@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.0.13](https://github.com/armandleopold/Leto/compare/v0.0.12...v0.0.13) (2026-12-02)
+
+
+### Features
+
+* **host:** Leto streams this PC itself, screen, sound, keyboard, mouse and gamepads, as a trial beside Apollo ([#98](https://github.com/armandleopold/Leto/issues/98)) ([8bd5b3d](https://github.com/armandleopold/Leto/commit/8bd5b3deef82f419e91ea3914dc8f9e2533087a3))
+* keep this device and its screen awake while a stream is shown ([#99](https://github.com/armandleopold/Leto/issues/99)) ([fa208d0](https://github.com/armandleopold/Leto/commit/fa208d033dd30b015ffe575b54c11d71c568f396))
+
 ## [0.0.12](https://github.com/armandleopold/Leto/compare/v0.0.11...v0.0.12) (2026-11-25)
 
 
