@@ -742,3 +742,47 @@ fn the_gamepads_of_a_device_are_plugged_into_the_pc_for_as_long_as_its_stream() 
     drop(session);
     wait(&|plugged| plugged == 0, "the stream ended");
 }
+
+#[test]
+fn a_leto_gives_its_pin_and_is_paired_once_accepted_on_the_pc() {
+    let (kept, settings) = (Folder::new("accepted"), Folder::new("accepting"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    // The device knows the PC for Leto's own host, which takes its PIN.
+    let added = client.add(&host.address()).unwrap();
+    assert_eq!(added.kind, leto_core::model::HostKind::Leto);
+    let pin = client.new_pin().unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked");
+        let asking = host.asking().unwrap();
+        // The PC shows the device's own code, and the person accepts it.
+        assert_eq!(asking.offered, Some(pin));
+        assert!(!format!("{asking:?}").contains(&pin.to_string()));
+        assert!(host.type_pin_for(asking.number, pin, "Pixel"));
+        assert!(pairing.join().unwrap().unwrap().paired);
+    });
+    assert_eq!(host.devices()[0].name, "Pixel");
+}
+
+#[test]
+fn a_device_refused_on_the_pc_is_told_at_once() {
+    let (kept, settings) = (Folder::new("refused"), Folder::new("refusing"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+
+    let added = client.add(&host.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    thread::scope(|scope| {
+        let pairing = scope.spawn(|| client.pair(&added.id, pin));
+        until(|| host.awaits_pin(), "the device never asked");
+        let number = host.asking().unwrap().number;
+        assert!(host.refuse_for(number));
+        assert!(!host.refuse_for(number));
+        assert!(pairing.join().unwrap().is_err());
+    });
+    assert!(host.asking().is_none() && host.devices().is_empty());
+}

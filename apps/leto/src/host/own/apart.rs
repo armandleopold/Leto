@@ -51,6 +51,7 @@ pub enum Seen {
 /// What the person asked of the host.
 enum Order {
     TypePin { number: u64, pin: Pin, name: String, taken: Sender<bool> },
+    Refuse { number: u64 },
     Rename { key: String, name: String },
     Forget { key: String },
     EndStream { key: String },
@@ -113,6 +114,11 @@ impl Apart {
         let (taken, told) = mpsc::channel();
         self.order(Order::TypePin { number, pin, name: name.to_owned(), taken });
         told.recv_timeout(TAKEN_WITHIN).unwrap_or(true)
+    }
+
+    /// Refuses the device of the request `number`.
+    pub fn refuse(&self, number: u64) {
+        self.order(Order::Refuse { number });
     }
 
     pub fn rename(&self, key: &str, name: &str) {
@@ -179,6 +185,7 @@ fn hand(link: &Link, order: Order) {
             let _ = taken.send(*answer.as_ref().unwrap_or(&false));
             answer.map(drop)
         }
+        Order::Refuse { number } => link.refuse(number).map(drop),
         Order::Rename { key, name } => link.rename(&key, &name).map(drop),
         Order::Forget { key } => link.forget(&key).map(drop),
         Order::EndStream { key } => link.end_stream(&key),

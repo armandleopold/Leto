@@ -180,6 +180,12 @@ where
         self.server_info(|info| info.external_port)
     }
 
+    /// Leto: whether the host is Leto's own, which takes the PIN with the
+    /// pairing request.
+    pub fn takes_pin(&self) -> Result<bool, Error> {
+        self.server_info(|info| info.leto_takes_pin)
+    }
+
     pub fn host_name(&self) -> Result<String, Error> {
         self.server_info(|info| info.host_name.clone())
     }
@@ -317,6 +323,10 @@ where
             pin,
             crypto_provider,
         )?;
+        // Leto: Leto's own host shows the PIN beside an Accept button.
+        if self.server_info(|info| info.leto_takes_pin)? {
+            pairing.offer_pin();
+        }
 
         match self.pair_impl(
             &http_address,

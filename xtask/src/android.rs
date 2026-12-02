@@ -347,8 +347,11 @@ fn host_tag() -> &'static str {
     }
 }
 
+/// Runs `command`, showing its program and arguments but never its
+/// environment, where the keystore's password travels.
 fn run(command: &mut Command) -> Result<(), String> {
-    let line = format!("{command:?}");
+    let args: Vec<_> = command.get_args().map(|arg| format!("{arg:?}")).collect();
+    let line = format!("{:?} {}", command.get_program(), args.join(" "));
     eprintln!("xtask: {line}");
     let status = command.status().map_err(|e| format!("{line}: {e}"))?;
     if status.success() { Ok(()) } else { Err(line) }

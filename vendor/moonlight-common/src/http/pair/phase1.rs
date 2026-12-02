@@ -17,6 +17,20 @@ pub struct PairPhase1Request {
     pub device_name: String,
     pub salt: [u8; SALT_LENGTH],
     pub client_certificate: Pem,
+    /// Leto Extension: the PIN, given to Leto's own host only, which shows
+    /// it to the person beside an Accept button. Never to another host: it
+    /// travels in the clear.
+    pub offered_pin: Option<OfferedPin>,
+}
+
+/// Leto Extension: a PIN given with the first request, which no log shows.
+#[derive(Clone, PartialEq)]
+pub struct OfferedPin(pub String);
+
+impl fmt::Debug for OfferedPin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OfferedPin(..)")
+    }
 }
 
 impl Request for PairPhase1Request {
@@ -49,6 +63,13 @@ impl Request for PairPhase1Request {
             key: "clientcert",
             value: &client_cert_pem_str,
         })?;
+
+        if let Some(pin) = &self.offered_pin {
+            query_builder.append(QueryParam {
+                key: "letopin",
+                value: &pin.0,
+            })?;
+        }
 
         Ok(())
     }
@@ -85,6 +106,10 @@ impl Request for PairPhase1Request {
             device_name: device_name.into_owned(),
             salt,
             client_certificate,
+            offered_pin: query_map
+                .get("letopin")
+                .ok()
+                .map(|pin| OfferedPin(pin.to_string())),
         })
     }
 }

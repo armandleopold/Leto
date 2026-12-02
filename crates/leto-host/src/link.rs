@@ -41,6 +41,9 @@ pub enum Ask {
     /// The code the device of the request `number` shows, typed on this
     /// PC, with a name for it: see `Host::type_pin_for`.
     TypePin { number: u64, pin: String, name: String },
+    /// The device of the request `number` is refused: see
+    /// `Host::refuse_for`.
+    Refuse { number: u64 },
     /// The device known as `key` goes by another name.
     Rename { key: String, name: String },
     /// The device known as `key` is forgotten.
@@ -59,6 +62,9 @@ impl fmt::Debug for Ask {
                 .field("number", number)
                 .field("name", name)
                 .finish_non_exhaustive(),
+            Self::Refuse { number } => {
+                formatter.debug_struct("Refuse").field("number", number).finish()
+            }
             Self::Rename { key, name } => {
                 formatter.debug_struct("Rename").field("key", key).field("name", name).finish()
             }
@@ -172,6 +178,7 @@ impl Served {
                 let Ok(pin) = pin.parse::<Pin>() else { return done(false) };
                 done(shared.host().type_pin_for(number, pin, &name))
             }
+            (Ask::Refuse { number }, Some(shared)) => done(shared.host().refuse_for(number)),
             (Ask::Rename { key, name }, Some(shared)) => {
                 done(shared.host().rename_device(&key, &name))
             }
@@ -270,6 +277,16 @@ impl Link {
         Ok(self.ask::<Done>(&ask)?.done)
     }
 
+    /// Refuses the device of the request `number`. Returns whether the
+    /// request still waited.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn refuse(&self, number: u64) -> io::Result<bool> {
+        Ok(self.ask::<Done>(&Ask::Refuse { number })?.done)
+    }
+
     /// Gives the device known as `key` another name.
     ///
     /// # Errors
@@ -324,6 +341,7 @@ mod tests {
             Ask::Rename { key: "ab12".to_owned(), name: "Salon".to_owned() },
             Ask::Forget { key: "ab12".to_owned() },
             Ask::EndStream { key: "ab12".to_owned() },
+            Ask::Refuse { number: 4 },
         ];
         for ask in asks {
             let line = to_line(&ask);
@@ -339,6 +357,7 @@ mod tests {
                 number: 4,
                 name: "Pixel".to_owned(),
                 address: Some("192.168.1.42".parse().expect("an address")),
+                offered: Some("1234".parse().expect("a PIN")),
             }),
             outcome: Some(Outcome { number: 3, paired: true }),
             devices: vec![PairedDevice {
