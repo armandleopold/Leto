@@ -242,6 +242,9 @@ public final class Screen {
                             activity.getSystemService(Context.INPUT_METHOD_SERVICE);
                     if (typing) {
                         if (field == null) {
+                            // Nothing typed for a field left before counts
+                            // for this one.
+                            typed();
                             field = new Field(activity);
                             activity.addContentView(field, new ViewGroup.LayoutParams(1, 1));
                         }

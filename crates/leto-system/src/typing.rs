@@ -7,6 +7,8 @@
 //! and what was typed is read here. Nothing elsewhere: a computer has its
 //! keyboard, and the web has the browser's.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 /// What the keyboard on the screen did, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Typed {
@@ -18,11 +20,12 @@ pub enum Typed {
     Enter,
 }
 
+/// Whether the keyboard on the screen was last asked for.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
 /// Shows the keyboard on the screen while `typing`, and puts it away when
 /// not. Only a change is told: cheap to call every frame.
 pub fn show(typing: bool) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static SHOWN: AtomicBool = AtomicBool::new(false);
     let changed = SHOWN.swap(typing, Ordering::Relaxed) != typing;
     #[cfg(target_os = "android")]
     if changed && let Err(error) = crate::java::screen("typing", typing) {
@@ -32,8 +35,12 @@ pub fn show(typing: bool) {
     let _ = changed;
 }
 
-/// What the keyboard on the screen did since the last call.
+/// What the keyboard on the screen did since the last call. Java is only
+/// asked while the keyboard is: nothing is typed otherwise.
 pub fn typed() -> Vec<Typed> {
+    if !SHOWN.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     #[cfg(target_os = "android")]
     return match crate::java::typed() {
         Ok(typed) => read(&typed),
