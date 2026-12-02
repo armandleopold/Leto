@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.0.15](https://github.com/armandleopold/Leto/compare/v0.0.14...v0.0.15) (2026-12-02)
+
+
+### Features
+
+* find a paired PC inside the WireGuard tunnel, and edit the tunnel's file ([#107](https://github.com/armandleopold/Leto/issues/107)) ([987d282](https://github.com/armandleopold/Leto/commit/987d282f7e52bc61d28a108585f96eb3f1507619))
+* **host:** pair a Leto with one click, and set the service up from the card's switch ([#106](https://github.com/armandleopold/Leto/issues/106)) ([21c98e6](https://github.com/armandleopold/Leto/commit/21c98e6d07d3096a1bb912a3f866d3b7a5b88188))
+* scan the QR code of a WireGuard file to set up the tunnel ([#103](https://github.com/armandleopold/Leto/issues/103)) ([45c993e](https://github.com/armandleopold/Leto/commit/45c993ee83042b434b0069383d9818123bb31c2b))
+
+
+### Bug fixes
+
+* **android:** type into Leto's fields with a Fire TV's keyboard ([#104](https://github.com/armandleopold/Leto/issues/104)) ([1c3609e](https://github.com/armandleopold/Leto/commit/1c3609eb8376cb805276b59b39997e3dece2e77e))
+
 ## [0.0.14](https://github.com/armandleopold/Leto/compare/v0.0.13...v0.0.14) (2026-12-02)
 
 
