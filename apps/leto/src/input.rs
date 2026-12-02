@@ -20,7 +20,9 @@ const NOTCHES_PER_PAGE: f32 = 5.0;
 /// leaves for people to press. GameStream always draws it.
 pub const fn hides_its_pointer(kind: HostKind) -> bool {
     match kind {
-        HostKind::Apollo | HostKind::Sunshine | HostKind::FoundationSunshine => true,
+        HostKind::Apollo | HostKind::Sunshine | HostKind::FoundationSunshine | HostKind::Leto => {
+            true
+        }
         HostKind::GameStream => false,
     }
 }

@@ -114,7 +114,7 @@ before it, and a PIN is only for the request it was typed for
 what Sunshine and Apollo keep, since a client has to get past that on a
 real PC.
 
-On Windows, "Start with Windows" on its card sets up Leto's service, which
+On Windows, turning its card's switch on sets up Leto's service, which
 starts that host with no window (`leto --host`) as the system, before
 anyone signs in (`leto_system::service`, `leto_host::service`); the app is
 then only its window, and reaches it through a pipe (`leto_host::link`).

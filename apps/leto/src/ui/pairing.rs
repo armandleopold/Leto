@@ -29,14 +29,20 @@ pub fn show(ui: &mut Ui, state: &mut State, pairing: &Pairing, now: f64) {
                 ui.add(egui::Spinner::new().size(22.0).color(theme::sun()));
             }
             PairingStep::ShowingPin { pin, since } => {
-                let lead = format!("Type this code on {} to let this device connect.", host.name);
+                let lead = if host.kind == HostKind::Leto {
+                    format!("On {}, accept this device: Leto shows the same code there.", host.name)
+                } else {
+                    format!("Type this code on {} to let this device connect.", host.name)
+                };
                 centred(ui, 460.0, widgets::dim(lead));
                 ui.add_space(22.0);
                 digits(ui, *pin);
                 ui.add_space(14.0);
                 patience(ui, ((now - since) / PATIENCE) as f32);
                 ui.add_space(18.0);
-                centred(ui, 460.0, RichText::new(where_to_type(host)));
+                if let Some(said) = where_to_type(host) {
+                    centred(ui, 460.0, RichText::new(said));
+                }
                 if let Some(url) = pin_page(host) {
                     let link = ui.link("Open the PIN page of the PC in the browser");
                     if link.on_hover_text(&url).clicked() {
@@ -117,10 +123,12 @@ fn patience(ui: &mut Ui, spent: f32) {
     ui.label(widgets::dim("Waiting for the code…").size(theme::SMALL));
 }
 
-/// Where the person finds the place to type the PIN.
-fn where_to_type(host: &HostSummary) -> String {
+/// Where the person finds the place to type the PIN. Nothing for Leto's
+/// own host, which only asks to accept the device.
+fn where_to_type(host: &HostSummary) -> Option<String> {
     let name = &host.name;
-    match host.kind {
+    Some(match host.kind {
+        HostKind::Leto => return None,
         HostKind::Apollo => format!("On {name}, open Apollo and choose PIN."),
         HostKind::Sunshine | HostKind::FoundationSunshine => {
             format!("On {name}, open Sunshine and choose PIN.")
@@ -128,12 +136,12 @@ fn where_to_type(host: &HostSummary) -> String {
         HostKind::GameStream => {
             format!("On {name}, a GeForce Experience window asks for the code.")
         }
-    }
+    })
 }
 
 /// The address of the PIN page in the host's own configuration pages.
 fn pin_page(host: &HostSummary) -> Option<String> {
-    if host.kind == HostKind::GameStream {
+    if matches!(host.kind, HostKind::GameStream | HostKind::Leto) {
         return None;
     }
     let port = PortMap::new(host.port).ok()?.port(Service::WebUi);
@@ -176,6 +184,13 @@ mod tests {
     #[test]
     fn gamestream_has_no_pin_page() {
         assert_eq!(pin_page(&host(HostKind::GameStream, "192.168.1.20", 47989)), None);
-        assert!(where_to_type(&host(HostKind::GameStream, "pc", 47989)).contains("GeForce"));
+        let said = where_to_type(&host(HostKind::GameStream, "pc", 47989));
+        assert!(said.is_some_and(|said| said.contains("GeForce")));
+    }
+
+    #[test]
+    fn leto_only_asks_to_accept_the_device() {
+        let salon = host(HostKind::Leto, "192.168.1.20", 48089);
+        assert_eq!((pin_page(&salon), where_to_type(&salon)), (None, None));
     }
 }

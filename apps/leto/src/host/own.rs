@@ -133,6 +133,16 @@ impl Hosting<'_> {
         }
     }
 
+    /// Refuses the device of the request `number`.
+    fn refuse(&self, number: u64) {
+        match self {
+            Self::Here(shared) => {
+                shared.host().refuse_for(number);
+            }
+            Self::Apart(apart) => apart.refuse(number),
+        }
+    }
+
     fn rename(&self, key: &str, name: &str) {
         match self {
             Self::Here(shared) => {
@@ -222,6 +232,8 @@ struct Request {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pressed {
     Pair,
+    /// No: the device is told at once that it is not paired.
+    Refuse,
     /// Not now: the device goes on waiting.
     Away,
     Close,
@@ -288,7 +300,8 @@ impl Window {
         self.away = None;
         self.shown = Some(Request {
             asking: asking.clone(),
-            code: String::new(),
+            // A Leto gave its code: it only has to be accepted.
+            code: asking.offered.map(|pin| pin.to_string()).unwrap_or_default(),
             name: asking.name.clone(),
             step: Step::Typing,
             held: false,
@@ -374,6 +387,11 @@ impl Own {
                     *wanted = false;
                 }
             } else {
+                // On Windows, streaming this PC is the service: without it,
+                // the switch goes back off.
+                if what == Change::SetUp && !self.service.hosts() {
+                    *wanted = false;
+                }
                 self.unchanged = Some((what, changed));
             }
         }
@@ -514,6 +532,11 @@ impl Own {
                 *wanted = true;
                 change = Some(Change::TakeAway { then_off: true });
             }
+            // On Windows, the switch sets Leto's service up, which streams
+            // this PC from the moment Windows starts, as Apollo's does.
+            if !was && *wanted && cfg!(windows) && !self.service.hosts() {
+                change = Some(Change::SetUp);
+            }
             if cfg!(windows) {
                 change = change.or(self.with_windows(ui));
             }
@@ -560,39 +583,24 @@ impl Own {
     /// person asks for.
     fn with_windows(&self, ui: &mut Ui) -> Option<Change> {
         let changing = self.changing.as_ref().map(|changing| changing.what);
-        // While it changes, what it becomes.
-        let mut on = match changing {
-            Some(Change::SetUp | Change::Update) => true,
-            Some(Change::TakeAway { .. }) => false,
-            None => self.service.hosts(),
-        };
-        let was = on;
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - 64.0).max(120.0));
-                ui.label("Start with Windows");
-                ui.add(
-                    egui::Label::new(widgets::dim(
-                        "Leto streams this PC from the moment Windows starts, before anyone \
-                         signs in: the screen where Windows asks for a password, and the one \
-                         where it asks for an administrator, too. Windows asks for an \
-                         administrator to set it up, once.",
-                    ))
-                    .wrap(),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(changing.is_none(), |ui| {
-                    widgets::switch(ui, &mut on, "Start with Windows");
-                });
-            });
-        });
-        let mut asked = match (was, on) {
-            (false, true) => Some(Change::SetUp),
-            (true, false) => Some(Change::TakeAway { then_off: false }),
-            _ => None,
-        };
+        let mut asked = None;
+        // Streamed by the app alone, as before the service: one click sets
+        // it up.
+        let here = matches!(self.state, State::Running(_) | State::Starting(_) | State::Stopped(_));
+        if changing.is_none() && self.unchanged.is_none() && here && !self.service.hosts() {
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(widgets::dim(
+                    "Only while Leto is open. Have Leto stream this PC from the moment Windows \
+                     starts, before anyone signs in, as Apollo does: Windows asks for an \
+                     administrator once.",
+                ))
+                .wrap(),
+            );
+            if widgets::primary_button(ui, "Start with Windows").clicked() {
+                asked = Some(Change::SetUp);
+            }
+        }
         if let Some(what) = changing {
             let doing = match what {
                 Change::SetUp => {
@@ -668,6 +676,10 @@ impl Own {
                 let Ok(pin) = request.code.parse::<Pin>() else { return };
                 let taken = hosting.type_pin_for(request.asking.number, pin, &request.name);
                 request.step = if taken { Step::Sent(now) } else { Step::Over(End::Left, now) };
+            }
+            Some(Pressed::Refuse) => {
+                hosting.refuse(request.asking.number);
+                self.window.shown = None;
             }
             Some(Pressed::Away | Pressed::Close) => self.window.close(now),
             None => {}
@@ -1029,6 +1041,7 @@ fn window(ctx: &egui::Context, request: &mut Request) -> Option<Pressed> {
                 .vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     match request.step {
+                        Step::Typing if request.asking.offered.is_some() => accepting(ui, request),
                         Step::Typing => typing(ui, request),
                         Step::Sent(_) => {
                             ui.add_space(8.0);
@@ -1048,6 +1061,47 @@ fn window(ctx: &egui::Context, request: &mut Request) -> Option<Pressed> {
             })
         })
         .inner
+}
+
+/// Who asks, the code it shows, a name for it, and Accept: a Leto gave its
+/// code with its request, and the person checks that it is the same.
+fn accepting(ui: &mut Ui, request: &mut Request) -> Option<Pressed> {
+    ui.label(RichText::new("A device wants to connect").size(22.0));
+    centred(ui, widgets::dim(who(&request.asking)));
+    ui.add_space(10.0);
+    ui.label(RichText::new(spaced(&request.code)).size(40.0).strong());
+    ui.label(widgets::dim("Accept only if the device shows this same code.").size(theme::SMALL));
+    ui.add_space(10.0);
+
+    let field = registered::field(&mut request.name, "A name for the device", 276.0);
+    ui.add(field.char_limit(NAME_LENGTH));
+    let entered = pressed_once(ui, Key::Enter);
+    ui.label(widgets::dim("The name it goes by on this PC.").size(theme::SMALL));
+    ui.add_space(6.0);
+    centred(
+        ui,
+        widgets::dim(
+            "Once accepted, it sees the screen of this PC, hears it, and uses its keyboard, its \
+             mouse and its gamepads.",
+        )
+        .size(theme::SMALL),
+    );
+    ui.add_space(10.0);
+
+    let (mut accept, mut refuse) = (false, false);
+    let size = vec2(140.0 * 2.0 + 10.0, 40.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        refuse = ui.add_sized([140.0, 40.0], widgets::quiet("Refuse")).clicked();
+        accept = ui.add_sized([140.0, 40.0], widgets::primary("Accept")).clicked();
+    });
+    if accept || entered { Some(Pressed::Pair) } else { refuse.then_some(Pressed::Refuse) }
+}
+
+/// The four digits of a code with room between them, to be read at a
+/// glance.
+fn spaced(code: &str) -> String {
+    code.chars().map(String::from).collect::<Vec<_>>().join(" ")
 }
 
 /// Who asks, the code to type, and a name for the device.
@@ -1299,7 +1353,7 @@ mod tests {
     use super::*;
 
     fn asking(number: u64) -> Asking {
-        Asking { number, name: "Pixel".to_owned(), address: None }
+        Asking { number, name: "Pixel".to_owned(), address: None, offered: None }
     }
 
     fn step(window: &Window) -> Option<Step> {
@@ -1478,11 +1532,11 @@ mod tests {
     #[test]
     fn who_asks_is_said_with_what_is_known_of_it() {
         let address = Some("192.168.1.42".parse().expect("an address"));
-        let named = Asking { number: 1, name: "Pixel".to_owned(), address };
+        let named = Asking { number: 1, name: "Pixel".to_owned(), address, offered: None };
         assert_eq!(who(&named), "\u{201c}Pixel\u{201d}, at 192.168.1.42, wants to reach this PC.");
-        let unnamed = Asking { number: 1, name: String::new(), address };
+        let unnamed = Asking { number: 1, name: String::new(), address, offered: None };
         assert_eq!(who(&unnamed), "A device at 192.168.1.42 wants to reach this PC.");
-        let unknown = Asking { number: 1, name: String::new(), address: None };
+        let unknown = Asking { number: 1, name: String::new(), address: None, offered: None };
         assert_eq!(who(&unknown), "A device wants to reach this PC.");
     }
 }

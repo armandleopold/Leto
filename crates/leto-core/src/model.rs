@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 /// The port a host answers on unless its owner changed it.
 pub const DEFAULT_HOST_PORT: u16 = 47989;
 
+/// The port of Leto's own host: Apollo's plus 100, so that both run on one
+/// PC.
+pub const LETO_HOST_PORT: u16 = 48089;
+
 /// Identifies a host across address changes: the unique id it reports itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -30,6 +34,9 @@ pub enum HostKind {
     FoundationSunshine,
     /// Nvidia's discontinued GameStream service.
     GameStream,
+    /// Leto's own host, which speaks as Sunshine does and takes the PIN
+    /// with the pairing request: the person accepts the device on the PC.
+    Leto,
 }
 
 impl HostKind {
@@ -40,6 +47,7 @@ impl HostKind {
             Self::Sunshine => "Sunshine",
             Self::FoundationSunshine => "Foundation Sunshine",
             Self::GameStream => "GameStream",
+            Self::Leto => "Leto",
         }
     }
 }

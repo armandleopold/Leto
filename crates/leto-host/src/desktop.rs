@@ -43,7 +43,7 @@ use crate::server::{
 /// The port a PC shared by Leto itself answers on, with the others counted
 /// from it as on every host. A hundred above the one of Apollo and
 /// Sunshine, whose ports end below: both run on one PC.
-pub const PORT: u16 = 48_089;
+pub const PORT: u16 = leto_core::model::LETO_HOST_PORT;
 
 /// The one app of a PC shared by Leto: its desktop, as it is.
 pub const DESKTOP: u32 = 1;
@@ -293,6 +293,7 @@ pub fn options(
         forgets_for_anyone: false,
         // Whoever asks to pair is the device the person holds now.
         keeps_attempts: false,
+        takes_pin: true,
     })
 }
 

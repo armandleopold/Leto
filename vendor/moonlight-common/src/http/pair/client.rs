@@ -8,8 +8,11 @@ use crate::{
         pair::{
             CHALLENGE_LENGTH, HashAlgorithm, PairPin, PairRequest, PairResponse,
             PairingCryptoBackend, SALT_LENGTH, hash_algorithm_for_server,
-            phase1::PairPhase1Request, phase2::PairPhase2Request, phase3::PairPhase3Request,
-            phase4::PairPhase4Request, phase5::PairPhase5Request,
+            phase1::{OfferedPin, PairPhase1Request},
+            phase2::PairPhase2Request,
+            phase3::PairPhase3Request,
+            phase4::PairPhase4Request,
+            phase5::PairPhase5Request,
         },
     },
 };
@@ -62,6 +65,9 @@ pub struct ClientPairing<Crypto> {
     secret: [u8; CLIENT_PAIR_SECRET_LENGTH],
     crypto_backend: Crypto,
     state: Option<State>,
+    /// Leto: the PIN, given to a host that takes it (Leto's own host).
+    pin: PairPin,
+    offers_pin: bool,
 }
 
 #[derive(Debug)]
@@ -166,7 +172,16 @@ where
             secret: client_pair_secret,
             state: Some(State::SendPhase1 { challenge }),
             crypto_backend: crypto_provider,
+            pin,
+            offers_pin: false,
         })
+    }
+
+    /// Leto: gives the PIN to the host with the first request, for Leto's
+    /// own host, which then asks the person to accept the device instead
+    /// of typing its PIN. Never for another host: it travels in the clear.
+    pub fn offer_pin(&mut self) {
+        self.offers_pin = true;
     }
 
     /// Handle the response after sending a request.
@@ -413,6 +428,7 @@ where
                         client_certificate: self.client_identifier.to_pem(),
                         device_name: self.device_name.clone(),
                         salt: self.salt,
+                        offered_pin: self.offers_pin.then(|| OfferedPin(self.pin.to_string())),
                     }),
                 ))
             }
@@ -632,6 +648,7 @@ mod test {
                 device_name: device_name.clone(),
                 client_certificate: Pem::from_str(PAIR_CLIENT_CERTIFICATE_PEM).unwrap(),
                 salt,
+                offered_pin: None,
             })),
         );
 

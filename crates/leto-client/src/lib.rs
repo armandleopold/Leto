@@ -41,6 +41,7 @@ use std::{
 };
 
 pub use camera::{CameraLink, CameraRefusal, CameraSettings, ReturnOffer, VoiceLink};
+use leto_core::model::{DEFAULT_HOST_PORT, LETO_HOST_PORT};
 pub use leto_core::{
     engine, input,
     model::{
@@ -363,12 +364,32 @@ impl Client {
     pub fn add(&self, address: &str) -> Result<HostSummary, Error> {
         let (address, port) =
             parse_address(address).ok_or_else(|| Error::BadAddress(address.trim().to_owned()))?;
-        let summary = self.probe(&address, port)?;
-        if let Some(entry) = self.lock().get_mut(&summary.id) {
-            entry.saved = true;
+        // Given without a port, the address may lead to Apollo, to Leto's
+        // own host beside it on the same PC, or to both: each that answers
+        // is kept, and Leto's own is the one offered.
+        let ports: &[u16] =
+            if port == DEFAULT_HOST_PORT { &[LETO_HOST_PORT, DEFAULT_HOST_PORT] } else { &[port] };
+        let mut chosen = None;
+        let mut first_error = None;
+        for &port in ports {
+            match self.probe(&address, port) {
+                Ok(summary) => {
+                    if let Some(entry) = self.lock().get_mut(&summary.id) {
+                        entry.saved = true;
+                    }
+                    chosen.get_or_insert(summary);
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
         }
         self.persist()?;
-        Ok(summary)
+        match (chosen, first_error) {
+            (Some(summary), _) => Ok(summary),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(Error::BadAddress(address)),
+        }
     }
 
     /// Listens on the local network for `duration` and returns the hosts that
@@ -1250,6 +1271,7 @@ impl Asker {
             address: address.to_owned(),
             port,
             kind: match handle.version()?.server_type {
+                _ if handle.takes_pin()? => HostKind::Leto,
                 ServerType::Apollo => HostKind::Apollo,
                 ServerType::FoundationSunshine => HostKind::FoundationSunshine,
                 ServerType::NvidiaGameStream => HostKind::GameStream,

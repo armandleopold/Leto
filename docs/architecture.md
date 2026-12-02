@@ -1073,7 +1073,19 @@ the devices paired with it, each with its name, in a `host` folder next to
 the settings: it is the same PC after a restart. No administrator rights
 are needed, but to start it with Windows (below).
 
-A device pairs with the code it shows, typed on the PC. When one asks, a
+A Leto that pairs gives its code with its first request, as `letopin`,
+once the host said it takes it (`<LetoPairing>1</LetoPairing>` in
+`serverinfo`, which only Leto's own host sends, `Options::takes_pin`): the
+window then shows that code, and the person only accepts the device, or
+refuses it, which tells the device at once. Accept only if the device shows
+the same code: it tells this device from another that asks at the same
+moment. The code then travels in the clear, so it no longer keeps out a
+device that listens on the network, as a typed code does: the person's
+consent is what lets a device in. A Leto never gives its code to Apollo or
+Sunshine, and the code goes into no log on either side. An address typed
+without a port is tried on Leto's port too (48089), and both PCs are kept
+when Apollo answers on its own. Any other device pairs with the code it
+shows, typed on the PC. When one asks, a
 window comes over whatever Leto shows, except a stream of another PC
 (`apps/leto/src/host/own.rs`). It says who asks: the name the device
 gives, when that says anything, and its address. It takes the four digits
@@ -1116,8 +1128,8 @@ devices had names is listed as "A device" until it is given one.
 
 ### Started with Windows
 
-"Start with Windows", on the card of "This PC" on Windows, sets Leto's
-service up, as Apollo and Sunshine have theirs, once Windows asked for an
+On Windows, turning on "Stream this PC with Leto itself", on the card of
+"This PC", sets Leto's service up, as Apollo and Sunshine have theirs, once Windows asked for an
 administrator (`apps/leto/src/host/own/apart.rs`). The app has this same
 program do it as one (`leto_system::elevate::run_as_administrator`), with
 `--install-service` and who the person is. That copy of Leto:
@@ -1159,10 +1171,11 @@ ends the stream of the devices, as with its own host. The code goes through
 it, and into no log. The app has to be open for a new device to pair. A Leto
 opened on another account of the PC is told that the service is another
 account's. When the service runs another copy of Leto than the app, a
-button brings it to the app's copy.
+button brings it to the app's copy. A PC streamed by the app alone, as
+before the service, gets a button "Start with Windows" that sets it up; when
+Windows is not allowed to, the switch goes back off.
 
-Turning off "Start with Windows", or "Stream this PC with Leto itself",
-takes the service away once Windows asked again. The host goes back to the
+Turning off "Stream this PC with Leto itself" takes the service away once Windows asked again. The host goes back to the
 app, written in the person's settings only when no link or junction leads
 elsewhere from there, and the app streams the PC itself again, or not at
 all. The service, its host and the copy of Leto that sets it up log in
