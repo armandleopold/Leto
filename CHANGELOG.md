@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.14](https://github.com/armandleopold/Leto/compare/v0.0.13...v0.0.14) (2026-12-02)
+
+
+### Bug fixes
+
+* **android:** show the keyboard on a Fire TV when a text field is chosen ([#101](https://github.com/armandleopold/Leto/issues/101)) ([e56c7a8](https://github.com/armandleopold/Leto/commit/e56c7a89008bb9e667149c9794e4f5f016e5005b))
+
 ## [0.0.13](https://github.com/armandleopold/Leto/compare/v0.0.12...v0.0.13) (2026-12-02)
 
 
