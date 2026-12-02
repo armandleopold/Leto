@@ -950,10 +950,17 @@ impl Window {
     pub fn set_ime_cursor_area(&self, _position: Position, _size: Size) {}
 
     pub fn set_ime_allowed(&self, allowed: bool) {
+        // Leto: the keyboard is asked for outright, not "implicitly". An
+        // implicit ask is one Android may turn down, and a Fire TV does: its
+        // keyboard fills the screen, and the input method refuses an implicit
+        // ask then, as it does when a keyboard with letters is plugged in. A
+        // text field chosen with the remote showed no keyboard at all. A
+        // keyboard asked for outright is only hidden by a hiding that is not
+        // "implicit only", so the hiding is outright too.
         if allowed {
-            self.app.show_soft_input(true);
+            self.app.show_soft_input(false);
         } else {
-            self.app.hide_soft_input(true);
+            self.app.hide_soft_input(false);
         }
     }
 
