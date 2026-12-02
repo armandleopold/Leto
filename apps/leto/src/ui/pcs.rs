@@ -160,7 +160,7 @@ fn titles(ui: &mut Ui, state: &State) {
             widgets::waiting(ui, "Looking on your network…");
         } else {
             let line = match state.hosts.len() {
-                0 => "PCs running Apollo or Sunshine show up here.".to_owned(),
+                0 => "PCs shared by Leto, Apollo or Sunshine show up here.".to_owned(),
                 1 => "1 PC".to_owned(),
                 count => format!("{count} PCs"),
             };
@@ -519,7 +519,7 @@ fn nothing_found(ui: &mut Ui, state: &mut State, now: f64) {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(440.0));
             let advice = if state.network_searched {
-                "Leto finds PCs that run Apollo or Sunshine on the same network as this device. \
+                "Leto finds PCs that run Leto, Apollo or Sunshine on the same network as this device. \
                  Check that yours is on, or add it by its address."
             } else {
                 "Leto could not search the network from this device. You can still add your PC \
