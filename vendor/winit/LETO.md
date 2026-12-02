@@ -41,3 +41,8 @@ fills it after being maximized.
   `CursorMoved`: a game on the PC turns its view with it. Needs the copy of
   android-activity in `vendor/android-activity` for the moves Android
   batched in one event.
+- `src/platform_impl/android/mod.rs`: `set_ime_allowed`. The keyboard on
+  the screen is asked for outright, and hidden outright, rather than
+  "implicitly": Android's input method turns an implicit ask down when its
+  keyboard fills the screen, as a Fire TV's does, so a text field chosen
+  with the remote showed no keyboard.
