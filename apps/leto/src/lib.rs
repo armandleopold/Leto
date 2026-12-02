@@ -14,6 +14,8 @@ mod host;
 mod input;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod modes;
+#[cfg(not(target_arch = "wasm32"))]
+mod qr;
 mod settings;
 mod state;
 mod stats;

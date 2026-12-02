@@ -846,9 +846,22 @@ Away from home, a PC is safest reached through a VPN rather than through
 ports opened on the router. With WireGuard that used to mean the WireGuard
 app, connected by hand before Leto. Leto can now open the tunnel itself:
 the person gives it a WireGuard file, as their server or the WireGuard app
-writes one, in the settings (pasted, or dropped on the window) or with
-`leto-cli tunnel use <file>`. `leto-cli tunnel` shows it, and `tunnel
-remove` takes it away.
+writes one, in the settings (pasted, dropped on the window, or read from
+its QR code) or with `leto-cli tunnel use <file>`. `leto-cli tunnel` shows
+it, and `tunnel remove` takes it away.
+
+The QR code is the one WireGuard servers and the WireGuard app show to add
+a phone: the whole file, as text. "Scan a QR code" on the tunnel's card
+turns the camera to it, the one on the back of a phone, the chosen one on
+a computer, and shows what it sees, not mirrored. A thread of its own reads
+the pictures (`apps/leto/src/qr.rs`, with `rqrr`), one at a time and at
+most 1280 pixels a side, so the camera never waits. A code that holds a
+WireGuard file (an `[Interface]` line) fills the form, where the person
+looks at it and chooses to use it; another code only says so, and the
+camera goes on looking. A picture of the code dropped on the window (PNG or
+JPEG) is read the same way. Only a device with a tunnel of its own scans:
+a browser has the one of its bridge. Never tried with a real camera: the
+tests read codes drawn as a camera would see them.
 
 The system's WireGuard makes a network card of its own, which takes
 administrator rights, and carries everything. Leto's tunnel

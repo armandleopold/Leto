@@ -1,7 +1,7 @@
 //! Leto's own WireGuard tunnel, in the settings: the file it comes from,
 //! how it is doing, and taking it away again.
 
-use egui::{Align, Color32, Layout, RichText, Sense, TextStyle, Ui, vec2};
+use egui::{Align, Color32, Layout, Rect, RichText, Sense, TextStyle, Ui, vec2};
 use leto_core::model::TunnelSummary;
 
 use super::widgets;
@@ -26,9 +26,14 @@ const LARGEST_FILE: u64 = 64 * 1024;
 const ABOUT: &str = "Reach a PC at home from anywhere, through your own WireGuard server. Leto \
                      opens the tunnel itself, for its own connections only: no WireGuard app \
                      and no administrator rights.";
-const HOW: &str = "Paste the text of a WireGuard file, or drop the file on this window. Give \
-                   Leto a peer of its own: keys that the WireGuard app uses at the same time \
-                   would cut each other off.";
+const HOW: &str = "Paste the text of a WireGuard file, drop the file or a picture of its QR \
+                   code on this window, or scan the code with the camera. Give Leto a peer of \
+                   its own: keys that the WireGuard app uses at the same time would cut each \
+                   other off.";
+const SCAN: &str = "Show the camera the QR code of a WireGuard file, as your WireGuard server \
+                    or the WireGuard app shows it. Leto reads it by itself.";
+/// Widest the camera's picture gets in the card.
+const VIEW_WIDTH: f32 = 420.0;
 const HINT: &str = "[Interface]\nPrivateKey = …\nAddress = 10.8.0.2/24\n\n[Peer]\nPublicKey = \
                     …\nEndpoint = home.example.org:51820\nAllowedIPs = 10.8.0.0/24";
 
@@ -46,7 +51,9 @@ pub fn show(ui: &mut Ui, form: &mut TunnelForm) -> Option<Asked> {
         state(ui, summary);
         ui.add_space(8.0);
     }
-    if form.open {
+    if form.scanning {
+        scan(ui, form);
+    } else if form.open {
         asked = file_form(ui, form);
     } else {
         ui.horizontal(|ui| {
@@ -60,6 +67,7 @@ pub fn show(ui: &mut Ui, form: &mut TunnelForm) -> Option<Asked> {
                     form.open = true;
                     form.refused = None;
                 }
+                scan_button(ui, form);
                 if form.summary.is_some() && widgets::quiet_button(ui, "Remove").clicked() {
                     asked = Some(Asked::Remove);
                 }
@@ -152,6 +160,61 @@ fn copy(ctx: &egui::Context, text: String) {
     ctx.copy_text(text);
 }
 
+/// A button that turns the camera to the QR code of a WireGuard file.
+fn scan_button(ui: &mut Ui, form: &mut TunnelForm) {
+    let scan = ui.add_enabled_ui(!form.busy, |ui| widgets::quiet_button(ui, "Scan a QR code"));
+    if scan.inner.clicked() {
+        form.scanning = true;
+        form.refused = None;
+    }
+}
+
+/// What the camera sees while it looks for the QR code.
+fn scan(ui: &mut Ui, form: &mut TunnelForm) {
+    ui.add(egui::Label::new(widgets::dim(SCAN).size(theme::SMALL)).wrap());
+    ui.add_space(6.0);
+    let width = ui.available_width().min(VIEW_WIDTH);
+    let (view, _) =
+        ui.allocate_exact_size(vec2(width, (width * 3.0 / 4.0).round()), Sense::hover());
+    ui.painter().rect_filled(view, theme::CONTROL_RADIUS, theme::ground());
+    match form.camera {
+        Some((texture, [w, h])) if w > 0 && h > 0 => {
+            // The whole picture, as it is: a code read in a mirror does not
+            // look like the one on the other screen.
+            let size = vec2(w as f32, h as f32);
+            let scale = (view.width() / size.x).min(view.height() / size.y);
+            let shown = Rect::from_center_size(view.center(), size * scale);
+            egui::Image::new((texture, shown.size()))
+                .corner_radius(theme::CONTROL_RADIUS)
+                .paint_at(ui, shown);
+            let side = shown.width().min(shown.height()) * 0.7;
+            let aim = Rect::from_center_size(shown.center(), vec2(side, side));
+            let stroke = egui::Stroke::new(2.0, theme::sun());
+            ui.painter().rect_stroke(aim, theme::CONTROL_RADIUS, stroke, egui::StrokeKind::Middle);
+        }
+        _ => {
+            let mut inside = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(view.shrink(16.0))
+                    .layout(Layout::top_down(Align::Center)),
+            );
+            inside.add_space((view.height() / 2.0 - 24.0).max(0.0));
+            inside.add(egui::Spinner::new().size(22.0).color(theme::sun()));
+            inside.label(widgets::dim("Waiting for the camera…"));
+        }
+    }
+    ui.add_space(4.0);
+    if let Some(why) = &form.refused {
+        ui.add(egui::Label::new(RichText::new(why).color(theme::problem())).wrap());
+    }
+    ui.add_space(4.0);
+    if widgets::quiet_button(ui, "Cancel").clicked() {
+        form.scanning = false;
+        form.camera = None;
+        form.refused = None;
+    }
+}
+
 /// Where the file is pasted or dropped.
 fn file_form(ui: &mut Ui, form: &mut TunnelForm) -> Option<Asked> {
     let mut asked = None;
@@ -177,6 +240,7 @@ fn file_form(ui: &mut Ui, form: &mut TunnelForm) -> Option<Asked> {
             asked = Some(Asked::Use);
         }
         paste_button(ui, form);
+        scan_button(ui, form);
         let cancelled = ui.add_enabled_ui(!form.busy, |ui| widgets::quiet_button(ui, "Cancel"));
         if cancelled.inner.clicked() {
             // The key leaves the window with the form.
@@ -199,6 +263,16 @@ fn take_dropped(ui: &Ui, form: &mut TunnelForm) {
     else {
         return;
     };
+    if crate::qr::is_picture(&path) {
+        match crate::qr::read_picture(&path) {
+            Ok(text) => {
+                form.draft.0 = text;
+                form.refused = None;
+            }
+            Err(why) => form.refused = Some(why),
+        }
+        return;
+    }
     let small = std::fs::metadata(&path).is_ok_and(|file| file.len() <= LARGEST_FILE);
     match std::fs::read_to_string(&path) {
         Ok(text) if small => {
@@ -280,6 +354,14 @@ mod tests {
                 busy: true,
                 draft: WireGuardFile("[Interface]".to_owned()),
                 refused: Some("Leto cannot use this WireGuard file.".to_owned()),
+                ..TunnelForm::default()
+            },
+            TunnelForm { known: true, scanning: true, ..TunnelForm::default() },
+            TunnelForm {
+                known: true,
+                scanning: true,
+                camera: Some((egui::TextureId::Managed(0), [1280, 720])),
+                refused: Some("This QR code holds no WireGuard file.".to_owned()),
                 ..TunnelForm::default()
             },
         ];
