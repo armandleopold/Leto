@@ -29,6 +29,13 @@ ignore = [
     # it is in the app, and it has no known flaw. Remove this line when
     # nokhwa stops using it.
     { id = "RUSTSEC-2024-0436", reason = "a build-time macro of nokhwa; see the comment above" },
+    # A wrong result from the AVX-512 backend of `curve25519-dalek`, which
+    # WireGuard's keys go through (boringtun, x25519-dalek). Version 4.1.3
+    # only picks that backend when built with a nightly compiler, and Leto
+    # is built with the stable one of `rust-toolchain.toml`; x25519's own
+    # multiplication is unaffected anyway. Remove this line when boringtun
+    # moves to a fixed version. Armand chose to ignore it on 2026-12-02.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend needs nightly; Leto builds on stable" },
 ]
 
 [licenses]
