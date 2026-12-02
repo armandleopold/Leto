@@ -43,25 +43,46 @@ pub fn sdk() -> i32 {
 /// log, not here.
 pub fn screen(what: &str, on: bool) -> Result<()> {
     with_java(|env, activity| {
-        // The app's classes are the activity's to find: a thread Rust
-        // started only knows Android's own.
-        let loader =
-            env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-        let name = env.new_string("re.leto.app.Screen")?;
-        let class = env
-            .call_method(
-                &loader,
-                "loadClass",
-                "(Ljava/lang/String;)Ljava/lang/Class;",
-                &[JValue::Object(&name)],
-            )?
-            .l()?;
+        let class = screen_class(env, activity)?;
         env.call_static_method(
-            JClass::from(class),
+            class,
             what,
             "(Landroid/app/Activity;Z)V",
             &[JValue::Object(activity), JValue::Bool(u8::from(on))],
         )?;
         Ok(())
     })
+}
+
+/// What the keyboard on the screen typed into the app's own text field
+/// since the last call (`re.leto.app.Screen.typed`): characters, `'\u{8}'`
+/// for one rubbed out, `'\n'` for the keyboard's Enter.
+pub fn typed() -> Result<String> {
+    with_java(|env, activity| {
+        let class = screen_class(env, activity)?;
+        let typed = env.call_static_method(class, "typed", "()Ljava/lang/String;", &[])?.l()?;
+        let typed = jni::objects::JString::from(typed);
+        Ok(env.get_string(&typed)?.into())
+    })
+}
+
+/// The app's own Java class, `re.leto.app.Screen`.
+fn screen_class<'local>(
+    env: &mut JNIEnv<'local>,
+    activity: &JObject<'_>,
+) -> Result<JClass<'local>> {
+    // The app's classes are the activity's to find: a thread Rust started
+    // only knows Android's own.
+    let loader =
+        env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string("re.leto.app.Screen")?;
+    let class = env
+        .call_method(
+            &loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    Ok(JClass::from(class))
 }

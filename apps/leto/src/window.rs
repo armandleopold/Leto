@@ -8,6 +8,7 @@
 //! Escape.
 
 pub use leto_system::keyboard::Stroke;
+pub use leto_system::typing::Typed;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::*;
@@ -93,6 +94,18 @@ mod desktop {
     /// They never reach the window.
     pub fn keys() -> Vec<Stroke> {
         keyboard::take()
+    }
+
+    /// Shows the system's keyboard on the screen while one of the app's
+    /// own text fields is chosen, and puts it away when not. Only Android
+    /// has one to show. Cheap to call every frame.
+    pub fn show_typing(typing: bool) {
+        leto_system::typing::show(typing);
+    }
+
+    /// What the keyboard on the screen typed since the last call.
+    pub fn typed() -> Vec<super::Typed> {
+        leto_system::typing::typed()
     }
 
     /// The letter this device's layout prints on the key at `place`, named
@@ -562,6 +575,14 @@ mod page {
     /// Keys taken from the system: a page gets every key it gets from its
     /// browser.
     pub fn keys() -> Vec<super::Stroke> {
+        Vec::new()
+    }
+
+    /// The browser shows its own keyboard for the page's text fields.
+    pub fn show_typing(_typing: bool) {}
+
+    /// The browser types into the page itself.
+    pub fn typed() -> Vec<super::Typed> {
         Vec::new()
     }
 
