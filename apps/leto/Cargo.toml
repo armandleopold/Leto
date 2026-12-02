@@ -34,10 +34,15 @@ serde_json = { workspace = true }
 leto-client = { workspace = true }
 # Decoders and speakers. The web build will use the browser's own.
 leto-media = { workspace = true }
+# Reads the QR code of a WireGuard file, from the camera or a picture. The
+# tunnel is a device's own: a browser has the one of its bridge.
+rqrr = { version = "0.11", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # A stand-in PC to stream from in tests.
 leto-testhost = { workspace = true }
+# Makes the QR codes the tests read back.
+qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 # Gamepads. On Linux it needs the udev headers (`libudev-dev`) to build.

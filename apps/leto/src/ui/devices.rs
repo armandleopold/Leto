@@ -57,6 +57,16 @@ impl Preview {
     pub fn clear(&mut self) {
         self.texture = None;
     }
+
+    /// What the camera shows, once it shows something.
+    pub const fn texture(&self) -> Option<&TextureHandle> {
+        self.texture.as_ref()
+    }
+
+    /// The size the camera captures at.
+    pub const fn size(&self) -> [usize; 2] {
+        self.size
+    }
 }
 
 /// The devices the person chooses from on this page, and the test sound.

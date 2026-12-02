@@ -198,6 +198,10 @@ pub struct TunnelForm {
     pub busy: bool,
     /// Why the file last given was not used.
     pub refused: Option<String>,
+    /// The camera looks for the QR code of a WireGuard file.
+    pub scanning: bool,
+    /// What the camera shows while it looks, and the size it captures at.
+    pub camera: Option<(egui::TextureId, [usize; 2])>,
 }
 
 #[derive(Debug)]
@@ -534,6 +538,30 @@ impl State {
         self.tunnel.busy = true;
         self.tunnel.refused = None;
         self.requests.push(Request::UseTunnel(self.tunnel.draft.clone()));
+    }
+
+    /// The camera read a WireGuard file in a QR code: it fills the form,
+    /// for the person to look at and use.
+    // A browser has no tunnel of its own to scan for.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn scanned_tunnel(&mut self, file: String) {
+        let form = &mut self.tunnel;
+        if form.busy {
+            return;
+        }
+        form.scanning = false;
+        form.camera = None;
+        form.open = true;
+        form.refused = None;
+        form.draft = WireGuardFile(file);
+    }
+
+    /// The camera could not look for a QR code, for `why`.
+    pub fn scan_failed(&mut self, why: String) {
+        let form = &mut self.tunnel;
+        form.scanning = false;
+        form.camera = None;
+        form.refused = Some(why);
     }
 
     /// The person wants no tunnel any more.
@@ -1520,6 +1548,25 @@ mod tests {
 
         state.watch_tunnel(1.0 + TUNNEL_EVERY);
         assert_eq!(state.take_requests(), [Request::Tunnel]);
+    }
+
+    #[test]
+    fn a_scanned_wireguard_file_fills_the_form_and_the_camera_stops() {
+        let mut state = state_with(Vec::new());
+        state.tunnel.scanning = true;
+        state.tunnel.refused = Some("This QR code holds no WireGuard file.".to_owned());
+        state.scanned_tunnel("[Interface]\nPrivateKey = x\n".to_owned());
+        assert!(!state.tunnel.scanning);
+        assert!(state.tunnel.open);
+        assert_eq!(state.tunnel.refused, None);
+        assert_eq!(state.tunnel.draft, WireGuardFile("[Interface]\nPrivateKey = x\n".to_owned()));
+        // Nothing is used before the person says so.
+        assert_eq!(state.take_requests(), []);
+
+        state.tunnel.scanning = true;
+        state.scan_failed("The camera is in use.".to_owned());
+        assert!(!state.tunnel.scanning);
+        assert_eq!(state.tunnel.refused.as_deref(), Some("The camera is in use."));
     }
 
     #[test]

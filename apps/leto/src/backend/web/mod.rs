@@ -366,7 +366,7 @@ impl Backend {
     /// Asked every frame. The browser is asked for the camera the first
     /// time, which is when it may ask the person. Until it answers nothing
     /// is captured.
-    pub fn camera(&self, on: bool) -> Result<Option<Seen>, String> {
+    pub fn camera(&self, on: bool, _scanning: bool) -> Result<Option<Seen>, String> {
         let mut inner = self.page.inner.borrow_mut();
         // Whatever it was: letting go of a camera stops it.
         let camera = std::mem::replace(&mut inner.camera, Device::Off);

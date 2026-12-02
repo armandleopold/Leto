@@ -170,6 +170,21 @@ fn is_card() -> bool {
     std::env::var_os(CAMERA).is_some_and(|camera| camera == "card")
 }
 
+/// The camera that looks for a QR code: on a phone the first on its back,
+/// which the person points at the code while they see the screen.
+#[cfg(target_os = "android")]
+fn scanning_camera(chosen: Option<String>) -> Option<String> {
+    let names = leto_system::camera::names().unwrap_or_default();
+    names.into_iter().find(|name| name.starts_with("Back camera")).or(chosen)
+}
+
+/// Elsewhere the one the person chose: a computer has its camera on the
+/// side of its screen, whichever it is.
+#[cfg(not(target_os = "android"))]
+const fn scanning_camera(chosen: Option<String>) -> Option<String> {
+    chosen
+}
+
 /// What the engine works for on the desktop: this window.
 struct Desk {
     events: mpsc::Sender<Event>,
@@ -621,8 +636,9 @@ impl Backend {
     /// when that is news, or why it cannot be used, in words for the person.
     ///
     /// Asked every frame. The camera is opened the first time, which takes
-    /// it a moment: until then there is no picture.
-    pub fn camera(&self, on: bool) -> Result<Option<Seen>, String> {
+    /// it a moment: until then there is no picture. `scanning` when it
+    /// looks for a QR code: a phone turns the one on its back to it.
+    pub fn camera(&self, on: bool, scanning: bool) -> Result<Option<Seen>, String> {
         let mut tried = self.tried.borrow_mut();
         let Tried { camera, picture, .. } = &mut *tried;
         if !on {
@@ -631,6 +647,7 @@ impl Backend {
             return Ok(None);
         }
         let chosen = self.chosen().camera;
+        let chosen = if scanning { scanning_camera(chosen) } else { chosen };
         if camera.as_ref().is_some_and(|(_, opened_for)| *opened_for != chosen) {
             *camera = None;
         }
