@@ -77,6 +77,12 @@ mod desktop {
         keyboard::capture(keep);
     }
 
+    /// Keeps this device and its screen awake while `awake`, whatever its
+    /// power plan says, or lets them sleep again. Cheap to call every frame.
+    pub fn keep_awake(awake: bool) {
+        leto_system::awake::keep(awake);
+    }
+
     /// A key reached the window although the system was to keep it for the
     /// stream: the system is asked again.
     pub fn slipped() {
@@ -292,12 +298,27 @@ mod page {
         Lost,
     }
 
+    /// Where the browser's screen wake lock is, while a stream wants one.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Awake {
+        /// Held, or not asked for: see [`WAKE_LOCK`].
+        Free,
+        /// Asked for, and not answered yet.
+        Asked,
+        /// The browser has none, or refused it, until the stream ends.
+        Refused,
+    }
+
     thread_local! {
         /// Whether the browser's own shortcuts are kept from acting.
         static KEYBOARD_KEPT: Cell<bool> = const { Cell::new(false) };
         static POINTER: Cell<Pointer> = const { Cell::new(Pointer::Free) };
         /// How the mouse moved while the pointer was kept.
         static MOVES: RefCell<Vec<Vec2>> = const { RefCell::new(Vec::new()) };
+        /// Where the browser's screen wake lock is.
+        static AWAKE: Cell<Awake> = const { Cell::new(Awake::Free) };
+        /// The wake lock the browser gave, while a stream keeps the screen lit.
+        static WAKE_LOCK: RefCell<Option<JsValue>> = const { RefCell::new(None) };
     }
 
     fn document() -> Option<Document> {
@@ -448,6 +469,91 @@ mod page {
     /// Keeps the browser's own shortcuts from acting, or lets them.
     pub fn keep_keyboard(keep: bool) {
         KEYBOARD_KEPT.set(keep);
+    }
+
+    /// Keeps the screen lit while `awake` with the browser's screen wake
+    /// lock, or lets it sleep again. The browser lets go of the lock while
+    /// the page is hidden: it is asked again once the page is shown. Cheap
+    /// to call every frame.
+    pub fn keep_awake(awake: bool) {
+        if !awake {
+            AWAKE.set(Awake::Free);
+            if let Some(lock) = WAKE_LOCK.take() {
+                let _ = call(&lock, "release", &JsValue::UNDEFINED);
+            }
+            return;
+        }
+        match AWAKE.get() {
+            Awake::Asked | Awake::Refused => return,
+            Awake::Free => {}
+        }
+        // A lock still held is kept; one the browser let go of is asked
+        // again.
+        let held = WAKE_LOCK.with_borrow(|lock| {
+            lock.as_ref().is_some_and(|lock| {
+                Reflect::get(lock, &JsValue::from_str("released"))
+                    .ok()
+                    .and_then(|released| released.as_bool())
+                    == Some(false)
+            })
+        });
+        if held || !page_shown() {
+            return;
+        }
+        let Some(navigator) = web_sys::window().map(|window| window.navigator()) else { return };
+        let Some(locks) = Reflect::get(&navigator, &JsValue::from_str("wakeLock"))
+            .ok()
+            .filter(|locks| locks.is_object())
+        else {
+            log::info!("this browser cannot keep the screen lit");
+            AWAKE.set(Awake::Refused);
+            return;
+        };
+        let Some(promise) = call(&locks, "request", &JsValue::from_str("screen"))
+            .and_then(|promise| promise.dyn_into::<js_sys::Promise>().ok())
+        else {
+            AWAKE.set(Awake::Refused);
+            return;
+        };
+        AWAKE.set(Awake::Asked);
+        wasm_bindgen_futures::spawn_local(async move {
+            let answer = wasm_bindgen_futures::JsFuture::from(promise).await;
+            // The stream may have ended meanwhile.
+            if AWAKE.get() != Awake::Asked {
+                if let Ok(lock) = answer {
+                    let _ = call(&lock, "release", &JsValue::UNDEFINED);
+                }
+                return;
+            }
+            match answer {
+                Ok(lock) => {
+                    log::info!("the browser keeps the screen lit");
+                    WAKE_LOCK.set(Some(lock));
+                    AWAKE.set(Awake::Free);
+                }
+                Err(error) => {
+                    log::warn!("the browser does not keep the screen lit: {error:?}");
+                    AWAKE.set(Awake::Refused);
+                }
+            }
+        });
+    }
+
+    /// Whether the page is shown, which a wake lock needs.
+    fn page_shown() -> bool {
+        document()
+            .and_then(|document| {
+                Reflect::get(&document, &JsValue::from_str("visibilityState")).ok()
+            })
+            .and_then(|state| state.as_string())
+            .is_none_or(|state| state == "visible")
+    }
+
+    /// Calls the method `name` of `object` with one argument.
+    fn call(object: &JsValue, name: &str, argument: &JsValue) -> Option<JsValue> {
+        let method =
+            Reflect::get(object, &JsValue::from_str(name)).ok()?.dyn_into::<Function>().ok()?;
+        method.call1(object, argument).ok()
     }
 
     /// A page gets every key from its browser, which keeps none from it.
