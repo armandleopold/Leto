@@ -178,4 +178,29 @@ public final class Screen {
             }
         });
     }
+
+    /**
+     * Keeps the screen on while {@code awake}, as for a film: a game played
+     * with a gamepad, or a PC only watched, gives Android no touch to keep
+     * it lit. Android lets it sleep again when not, or when the window is
+     * no longer shown.
+     */
+    public static void awake(final Activity activity, final boolean awake) {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Window window = activity.getWindow();
+                    if (awake) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                    Log.i(TAG, awake ? "the screen is kept on" : "the screen may sleep again");
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "the screen may sleep: " + error);
+                }
+            }
+        });
+    }
 }
