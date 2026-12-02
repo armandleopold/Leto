@@ -1,14 +1,22 @@
 package re.leto.app;
 
 import android.app.Activity;
+import android.content.Context;
 import android.os.Build;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 
 /**
  * What a stream asks of Android's window, which Android only takes on the
@@ -202,5 +210,180 @@ public final class Screen {
                 }
             }
         });
+    }
+
+    /**
+     * What the keyboard on the screen typed since {@link #typed()} was last
+     * called: characters, {@code '\b'} for a character rubbed out and
+     * {@code '\n'} for the keyboard's own Enter (Done, Go, Next).
+     */
+    private static final StringBuilder TYPED = new StringBuilder();
+
+    /** The field the keyboard types into while it is shown, else null. */
+    private static Field field;
+
+    /**
+     * Shows Android's keyboard on the screen while {@code typing}, for a
+     * text field of the app, and hides it when not. The app draws its own
+     * fields, which Android does not know of: the window's own view says it
+     * takes no text, and a Fire TV's keyboard then never shows. So an
+     * invisible view of a pixel that says it takes text gets the focus, the
+     * keyboard types into it, and the app reads what was typed with
+     * {@link #typed()}. The keys of a remote, a gamepad or a keyboard still
+     * reach the app first, as before: the activity takes every input event
+     * of its window.
+     */
+    public static void typing(final Activity activity, final boolean typing) {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    InputMethodManager keyboards = (InputMethodManager)
+                            activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (typing) {
+                        if (field == null) {
+                            // Nothing typed for a field left before counts
+                            // for this one.
+                            typed();
+                            field = new Field(activity);
+                            activity.addContentView(field, new ViewGroup.LayoutParams(1, 1));
+                        }
+                        field.requestFocus();
+                        boolean shown = keyboards != null && keyboards.showSoftInput(field, 0);
+                        Log.i(TAG, "the keyboard on the screen is asked for: "
+                                + (shown ? "shown" : "Android said no for now"));
+                    } else if (field != null) {
+                        if (keyboards != null) {
+                            keyboards.hideSoftInputFromWindow(field.getWindowToken(), 0);
+                        }
+                        ViewGroup parent = (ViewGroup) field.getParent();
+                        if (parent != null) {
+                            parent.removeView(field);
+                        }
+                        field = null;
+                        Log.i(TAG, "the keyboard on the screen is put away");
+                    }
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "the keyboard on the screen stays as it is: " + error);
+                }
+            }
+        });
+    }
+
+    /** Takes what the keyboard on the screen typed since the last call. */
+    public static String typed() {
+        synchronized (TYPED) {
+            String typed = TYPED.toString();
+            TYPED.setLength(0);
+            return typed;
+        }
+    }
+
+    private static void type(CharSequence text) {
+        synchronized (TYPED) {
+            TYPED.append(text);
+        }
+    }
+
+    private static void rubOut(int count) {
+        synchronized (TYPED) {
+            for (int i = 0; i < count; i++) {
+                TYPED.append('\b');
+            }
+        }
+    }
+
+    /** The view of a pixel that a keyboard on the screen types into. */
+    private static final class Field extends View {
+        Field(Context context) {
+            super(context);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo info) {
+            info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            info.imeOptions = EditorInfo.IME_ACTION_DONE;
+            return new Typing(this);
+        }
+    }
+
+    /**
+     * Passes what a keyboard does on to the app. Its text is kept too, so a
+     * keyboard that fills the screen, as a television's does, shows what was
+     * typed. Words a keyboard is still composing are typed as they change.
+     */
+    private static final class Typing extends BaseInputConnection {
+        /** The length of the word being composed, already typed. */
+        private int composing;
+
+        Typing(View view) {
+            super(view, true);
+        }
+
+        @Override
+        public boolean commitText(CharSequence text, int newCursorPosition) {
+            rubOut(composing);
+            composing = 0;
+            type(text);
+            return super.commitText(text, newCursorPosition);
+        }
+
+        @Override
+        public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            rubOut(composing);
+            composing = text.length();
+            type(text);
+            return super.setComposingText(text, newCursorPosition);
+        }
+
+        @Override
+        public boolean finishComposingText() {
+            composing = 0;
+            return super.finishComposingText();
+        }
+
+        @Override
+        public boolean deleteSurroundingText(int before, int after) {
+            rubOut(before);
+            return super.deleteSurroundingText(before, after);
+        }
+
+        @Override
+        public boolean performEditorAction(int action) {
+            type("\n");
+            return true;
+        }
+
+        @Override
+        public boolean sendKeyEvent(KeyEvent event) {
+            // Some keyboards send keys rather than text: Delete when there is
+            // nothing left to rub out in the field, Enter, digits.
+            if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                return true;
+            }
+            switch (event.getKeyCode()) {
+                case KeyEvent.KEYCODE_DEL:
+                    rubOut(1);
+                    break;
+                case KeyEvent.KEYCODE_ENTER:
+                case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                    type("\n");
+                    break;
+                default:
+                    int character = event.getUnicodeChar();
+                    if (character != 0) {
+                        type(String.valueOf((char) character));
+                    }
+                    break;
+            }
+            return true;
+        }
     }
 }

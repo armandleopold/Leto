@@ -275,6 +275,11 @@ impl LetoApp {
 
 impl eframe::App for LetoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // A text field chosen, with a remote or a finger, shows the keyboard
+        // on the screen where the system has one, and puts it away once it
+        // is left.
+        let connected = matches!(&self.state.screen, Screen::Stream(view) if view.connected);
+        crate::window::show_typing(!connected && ctx.text_edit_focused());
         // While a stream is connected the keyboard is the PC's: the
         // interface must not act on Tab, Enter or Escape itself.
         if matches!(&self.state.screen, Screen::Stream(view) if view.connected) {
@@ -288,6 +293,7 @@ impl eframe::App for LetoApp {
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             crate::clipboard::shortcuts(raw_input);
+            type_on_screen(raw_input, crate::window::typed());
             let nothing_chosen = nothing_chosen(ctx);
             if std::mem::take(&mut self.choose_first) && nothing_chosen {
                 raw_input.events.extend(pressed(egui::Key::Tab));
@@ -799,6 +805,19 @@ fn top_bar(ui: &mut egui::Ui) {
 }
 
 /// A key pressed and let go of, as a keyboard sends it.
+/// Puts what the keyboard on the screen typed into `raw_input`, as a
+/// keyboard would have: the chosen text field takes it.
+fn type_on_screen(raw_input: &mut egui::RawInput, typed: Vec<crate::window::Typed>) {
+    use crate::window::Typed;
+    for typed in typed {
+        match typed {
+            Typed::Text(text) => raw_input.events.push(egui::Event::Text(text)),
+            Typed::RubOut => raw_input.events.extend(pressed(egui::Key::Backspace)),
+            Typed::Enter => raw_input.events.extend(pressed(egui::Key::Enter)),
+        }
+    }
+}
+
 fn pressed(key: egui::Key) -> [egui::Event; 2] {
     [true, false].map(|pressed| egui::Event::Key {
         key,

@@ -44,6 +44,7 @@ pub mod service;
 pub mod shown;
 pub mod task;
 pub mod television;
+pub mod typing;
 pub mod vcam;
 
 #[cfg(target_os = "android")]
