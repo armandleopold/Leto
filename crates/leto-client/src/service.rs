@@ -786,8 +786,8 @@ fn words(error: &Error) -> String {
         Error::BadAddress(address) => {
             format!("\"{address}\" does not look like an address. Try something like 192.168.1.20.")
         }
-        Error::Offline => "The PC did not answer. Check that it is on, that Apollo or Sunshine \
-                           is running on it, and that the address is right."
+        Error::Offline => "The PC did not answer. Check that it is on, that Leto, Apollo or \
+                           Sunshine shares it, and that the address is right."
             .to_owned(),
         Error::WrongPin => "The code did not match. Try again with a new code.".to_owned(),
         Error::PinTimeout => "Nobody typed the code on the PC in time.".to_owned(),
