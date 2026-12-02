@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.16](https://github.com/armandleopold/Leto/compare/v0.0.15...v0.0.16) (2026-12-02)
+
+
+### Bug fixes
+
+* name Leto beside Apollo and Sunshine when no PC answers ([#108](https://github.com/armandleopold/Leto/issues/108)) ([19a44ef](https://github.com/armandleopold/Leto/commit/19a44effb3c0f7de48bd7b854ea33334a4b09c2a))
+
 ## [0.0.15](https://github.com/armandleopold/Leto/compare/v0.0.14...v0.0.15) (2026-12-02)
 
 
