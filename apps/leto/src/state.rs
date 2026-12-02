@@ -200,6 +200,8 @@ pub struct TunnelForm {
     pub refused: Option<String>,
     /// The camera looks for the QR code of a WireGuard file.
     pub scanning: bool,
+    /// The file in use was asked for, to be changed in the form.
+    pub loading: bool,
     /// What the camera shows while it looks, and the size it captures at.
     pub camera: Option<(egui::TextureId, [usize; 2])>,
 }
@@ -564,6 +566,17 @@ impl State {
         form.refused = Some(why);
     }
 
+    /// The person wants to change the file in use: the backend gives it
+    /// back, and it fills the form.
+    pub fn edit_tunnel(&mut self) {
+        let form = &mut self.tunnel;
+        if !form.busy && !form.loading {
+            form.loading = true;
+            form.refused = None;
+            self.requests.push(Request::TunnelFile);
+        }
+    }
+
     /// The person wants no tunnel any more.
     pub fn remove_tunnel(&mut self) {
         if !self.tunnel.busy {
@@ -743,6 +756,21 @@ impl State {
                         form.draft = WireGuardFile(String::new());
                     }
                     form.refused = refused;
+                }
+            }
+            Event::TunnelFile(file) => {
+                let form = &mut self.tunnel;
+                if !form.loading {
+                    return;
+                }
+                form.loading = false;
+                match file {
+                    Some(file) => {
+                        form.draft = file;
+                        form.open = true;
+                        form.refused = None;
+                    }
+                    None => form.refused = Some("Leto has no WireGuard file to change.".to_owned()),
                 }
             }
             Event::WakeEnded { host, result } => {
@@ -1548,6 +1576,29 @@ mod tests {
 
         state.watch_tunnel(1.0 + TUNNEL_EVERY);
         assert_eq!(state.take_requests(), [Request::Tunnel]);
+    }
+
+    #[test]
+    fn the_file_in_use_is_asked_for_once_and_fills_the_form_to_be_changed() {
+        let mut state = state_with(Vec::new());
+        state.apply(Event::Tunnel { summary: Some(tunnel()), refused: None }, 1.0);
+        state.edit_tunnel();
+        state.edit_tunnel();
+        assert_eq!(state.take_requests(), [Request::TunnelFile]);
+        assert!(state.tunnel.loading && !state.tunnel.open);
+        // A look at the tunnel meanwhile changes nothing of it.
+        state.apply(Event::Tunnel { summary: Some(tunnel()), refused: None }, 1.5);
+        assert!(state.tunnel.loading);
+        let file = WireGuardFile("[Interface]\nAddress = 10.8.0.3/24\n".to_owned());
+        state.apply(Event::TunnelFile(Some(file.clone())), 2.0);
+        assert!(!state.tunnel.loading && state.tunnel.open);
+        assert_eq!(state.tunnel.draft, file);
+
+        // Gone meanwhile: said, and nothing opens.
+        let mut state = state_with(Vec::new());
+        state.edit_tunnel();
+        state.apply(Event::TunnelFile(None), 2.0);
+        assert!(!state.tunnel.open && state.tunnel.refused.is_some());
     }
 
     #[test]

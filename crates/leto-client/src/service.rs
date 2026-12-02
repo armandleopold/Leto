@@ -16,7 +16,7 @@ use std::{
 };
 
 use leto_core::{
-    engine::{AppsProblem, Event, ImageFile, Request, StreamEnd},
+    engine::{AppsProblem, Event, ImageFile, Request, StreamEnd, WireGuardFile},
     input::Input,
     model::VoiceCoding,
 };
@@ -237,6 +237,9 @@ impl<S: Shell> Service<S> {
                 shell.tell(Event::Tunnel { summary: client.tunnel(), refused });
                 // The PCs it leads to are looked for through it.
                 search(&client, &*shell);
+            }
+            Request::TunnelFile => {
+                shell.tell(Event::TunnelFile(client.tunnel_file().map(WireGuardFile)));
             }
             Request::RemoveTunnel => {
                 let refused = client.remove_tunnel().err().map(|error| explain(&error));

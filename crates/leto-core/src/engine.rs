@@ -56,6 +56,10 @@ pub enum Request {
     UseTunnel(WireGuardFile),
     /// Stop using the tunnel and forget its file.
     RemoveTunnel,
+    /// Give back the WireGuard file of the tunnel, for the person to change
+    /// it. Only the device the tunnel belongs to answers: it holds a
+    /// private key.
+    TunnelFile,
 }
 
 /// The text of a WireGuard file, as WireGuard apps and servers write it. It
@@ -161,6 +165,9 @@ pub enum Event<Image = ImageFile> {
         summary: Option<TunnelSummary>,
         refused: Option<String>,
     },
+    /// The WireGuard file of the tunnel, as kept, for the person to change
+    /// it. `None` when there is none.
+    TunnelFile(Option<WireGuardFile>),
     /// Something the person should know that belongs to no screen.
     Notice(String),
 }
@@ -190,6 +197,7 @@ impl<Image> Event<Image> {
             Self::QuitEnded { host, result } => Event::QuitEnded { host, result },
             Self::WakeEnded { host, result } => Event::WakeEnded { host, result },
             Self::Tunnel { summary, refused } => Event::Tunnel { summary, refused },
+            Self::TunnelFile(file) => Event::TunnelFile(file),
             Self::Notice(message) => Event::Notice(message),
         }
     }

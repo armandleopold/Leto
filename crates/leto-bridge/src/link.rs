@@ -225,7 +225,9 @@ fn hear(
         // without having been welcomed is told what it has to do first.
         // The tunnel is the one of the device the bridge runs on: a browser
         // may look at it, not change it.
-        Up::Ask(Request::UseTunnel(_) | Request::RemoveTunnel) if service.is_some() => {
+        Up::Ask(Request::UseTunnel(_) | Request::RemoveTunnel | Request::TunnelFile)
+            if service.is_some() =>
+        {
             log::warn!(
                 "a browser asked to change the WireGuard tunnel, which only this device can"
             );

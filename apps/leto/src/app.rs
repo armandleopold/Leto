@@ -648,6 +648,7 @@ impl eframe::App for LetoApp {
                                 match asked.tunnel {
                                     Some(ui::tunnel::Asked::Use) => self.state.use_tunnel(),
                                     Some(ui::tunnel::Asked::Remove) => self.state.remove_tunnel(),
+                                    Some(ui::tunnel::Asked::Edit) => self.state.edit_tunnel(),
                                     None => {}
                                 }
                                 if asked.back {

@@ -11,9 +11,10 @@
 use std::{
     collections::HashMap,
     fs, io,
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -28,6 +29,12 @@ pub const FILE_NAME: &str = "wireguard.conf";
 
 /// How long after a tunnel failed to open before trying again.
 const RETRY: Duration = Duration::from_secs(10);
+/// How long an address inside the tunnel has to take a connection when
+/// Leto looks for a PC there. A WireGuard server drops what goes to a peer
+/// it does not have, so most addresses never answer at all.
+const KNOCK_PATIENCE: Duration = Duration::from_millis(1500);
+/// How many addresses are knocked at at once.
+const KNOCKS_AT_ONCE: usize = 64;
 
 /// The tunnel of this device, opened when first needed.
 pub(crate) struct Ways {
@@ -109,6 +116,49 @@ impl Ways {
                 None
             }
         }
+    }
+
+    /// The file the tunnel comes from, as kept.
+    pub(crate) fn file(&self) -> Option<String> {
+        let _state = self.lock();
+        fs::read_to_string(&self.path).ok()
+    }
+
+    /// Whether Leto has a tunnel to look through.
+    pub(crate) fn exists(&self) -> bool {
+        self.lock().config.is_some()
+    }
+
+    /// The addresses inside the tunnel where something takes a TCP
+    /// connection on `port`: where a PC that is a peer of the same
+    /// WireGuard server may answer, as `10.8.0.3` beside this device's
+    /// `10.8.0.2`. Looks at the addresses that share this device's first
+    /// three numbers, [`KNOCKS_AT_ONCE`] at a time, so it takes a few
+    /// seconds. Opens the tunnel if it is not yet.
+    pub(crate) fn listening(&self, port: u16) -> Vec<Ipv4Addr> {
+        let (tunnel, candidates) = {
+            let mut state = self.lock();
+            let Some(config) = state.config.clone() else { return Vec::new() };
+            let Some(tunnel) = state.tunnel() else { return Vec::new() };
+            (tunnel, neighbours(&config))
+        };
+        let mut found = Vec::new();
+        for batch in candidates.chunks(KNOCKS_AT_ONCE) {
+            thread::scope(|scope| {
+                let knocks: Vec<_> = batch
+                    .iter()
+                    .map(|&address| {
+                        let tunnel = &tunnel;
+                        scope.spawn(move || {
+                            let to = SocketAddrV4::new(address, port);
+                            tunnel.connect(to, KNOCK_PATIENCE).is_ok().then_some(address)
+                        })
+                    })
+                    .collect();
+                found.extend(knocks.into_iter().filter_map(|knock| knock.join().ok().flatten()));
+            });
+        }
+        found
     }
 
     /// What the tunnel is and how it does, if there is one.
@@ -230,6 +280,14 @@ fn inside(config: &Config, target: Ipv4Addr) -> bool {
     ranges.any(|range| range.contains(target))
 }
 
+/// The addresses inside the tunnel a PC may have: those that share this
+/// device's first three numbers and are [`inside`] it, this device's own
+/// left out.
+fn neighbours(config: &Config) -> Vec<Ipv4Addr> {
+    let [a, b, c, _] = config.address.octets();
+    (1..=254).map(|d| Ipv4Addr::new(a, b, c, d)).filter(|&target| inside(config, target)).collect()
+}
+
 fn usable(target: Ipv4Addr) -> bool {
     !(target.is_loopback() || target.is_unspecified() || target.is_broadcast())
 }
@@ -268,6 +326,20 @@ mod tests {
             key = "YMx4QwN5c1EG5dFl8uKCC4Rzl6QpTwP2O4j9Gs8VW2I="
         );
         Config::parse(&text).expect("a usable file")
+    }
+
+    #[test]
+    fn a_pc_is_looked_for_beside_this_device_inside_the_tunnel_only() {
+        let only_tunnel = neighbours(&config("10.8.0.0/24"));
+        assert_eq!(only_tunnel.len(), 253);
+        assert!(!only_tunnel.contains(&Ipv4Addr::new(10, 8, 0, 2)));
+        assert!(only_tunnel.contains(&Ipv4Addr::new(10, 8, 0, 3)));
+        // Everything through the tunnel: still the addresses beside this
+        // device's, not the internet.
+        assert_eq!(neighbours(&config("0.0.0.0/0")), only_tunnel);
+        // A tunnel that leads only to a network at home has no PC of its
+        // own to look for.
+        assert!(neighbours(&config("192.168.1.0/24")).is_empty());
     }
 
     #[test]
