@@ -489,6 +489,63 @@ fn a_pc_known_from_further_away_is_found_among_the_addresses_around() {
     assert_eq!(client.apps(&paired.id).unwrap().len(), 2);
 }
 
+/// A paired PC that comes back with another address on the network where
+/// it was, as one moved into a virtual machine, is found at its new address
+/// and stays the same PC: its pairing, its apps and its place in the list.
+#[test]
+fn a_paired_pc_that_comes_back_at_another_address_nearby_is_found_there() {
+    use leto_client::discovery::Around;
+
+    // Two more addresses of this machine stand for the PC's old one and its
+    // new one, on a network of eight around this device (127.77.0.5).
+    const BEFORE: &str = "127.77.0.4";
+    const AFTER: &str = "127.77.0.3";
+    for address in [BEFORE, AFTER] {
+        assert!(
+            std::net::UdpSocket::bind((address, 0)).is_ok(),
+            "this machine has no local address {address}: on macOS, add it with \
+             `sudo ifconfig lo0 alias {address}`"
+        );
+    }
+    let (settings, kept) = (Settings::new(), Settings::new());
+    let options = |interface: &str, port: u16| Options {
+        interface: interface.to_owned(),
+        port,
+        store: Some(kept.0.clone()),
+        ..Options::default()
+    };
+    let host = FakeHost::start_with(options(BEFORE, 0));
+    let port = host.port();
+    let client = settings.open();
+    let added = client.add(&format!("{BEFORE}:{port}")).unwrap();
+    let pin = client.new_pin().unwrap();
+    host.type_pin(pin);
+    let paired = client.pair(&added.id, pin).unwrap();
+    assert_eq!(paired.address, BEFORE);
+    let around = [Around::new("127.77.0.5".parse().unwrap(), 29).unwrap()];
+
+    // Where it was, it answers: nobody looks for it.
+    client.look_for_moved_on(&around);
+    drop(host);
+    let _host = FakeHost::start_with(options(AFTER, port));
+    // A network the PC was never on is not looked on.
+    client.refresh();
+    assert_eq!(client.host(&paired.id).unwrap().reachability, Reachability::Offline);
+    client.look_for_moved_on(&[Around::new("127.0.0.2".parse().unwrap(), 30).unwrap()]);
+    assert_eq!(client.host(&paired.id).unwrap().address, BEFORE);
+
+    client.look_for_moved_on(&around);
+
+    let found = client.hosts();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].address, AFTER);
+    assert!(found[0].paired);
+    assert_eq!(found[0].reachability, Reachability::Online);
+    let saved = fs::read_to_string(settings.0.join("client.json")).unwrap();
+    assert!(saved.contains(AFTER), "{saved}");
+    assert_eq!(client.apps(&paired.id).unwrap().len(), 2);
+}
+
 /// The address this machine uses on its network, if it has one.
 fn network_address() -> Option<std::net::IpAddr> {
     // Connecting a UDP socket sends nothing. It only picks the outgoing route.

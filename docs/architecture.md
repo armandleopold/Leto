@@ -830,6 +830,18 @@ once while Leto runs. It is some 250 connections tried on whatever local
 network the device is on, at home or not, which a network that is not the
 person's own may notice: that is its cost.
 
+A PC can also come back with another address on the same network: its
+router handed it a new one, or it now runs in a virtual machine, whose
+network card is another. Leto knows a PC by what it is, the identifier and
+certificate Sunshine and Apollo keep, so the new address only has to be
+found. Once a search has asked every PC Leto keeps whether it is there, a
+paired PC that no longer answers is looked for the same way on each local
+network that holds an address it was known at
+(`Client::look_for_moved_on`), and only there: never on a network the PC
+was not on. Found, it keeps its card, its pairing and its apps, with the
+new address first, and the address of its network card follows at the
+next answer that tells it, so waking it uses the new one.
+
 Each time it looks for a PC, it asks at every address at once and uses the
 first that answers: the nearest way there, the one with the shortest round
 trip. Moonlight prefers a PC's address on the local network for the same

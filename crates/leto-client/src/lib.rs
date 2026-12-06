@@ -264,11 +264,45 @@ pub struct Client {
     ways: Arc<tunnel::Ways>,
     /// When the system was last asked where the names of the PCs lead.
     names_asked: Mutex<Option<Instant>>,
-    /// The local networks Leto looked around on since it started.
-    looked_around: Mutex<BTreeSet<discovery::Around>>,
+    /// The local networks Leto looked around on since it started, and why.
+    looked_around: Mutex<BTreeSet<(discovery::Around, Sought)>>,
     /// When Leto last looked for PCs inside its tunnel, by the port it
     /// knocked at.
     tunnel_searched: Mutex<HashMap<u16, Instant>>,
+}
+
+/// Why Leto looks around on a local network for a PC it paired with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Sought {
+    /// It answers, but from further away than this network.
+    FromAfar,
+    /// It no longer answers where it was on this network.
+    Moved,
+}
+
+impl Sought {
+    fn seeks(self, entry: &Entry, network: &discovery::Around) -> bool {
+        let on_network = |address: &str| {
+            address.parse::<std::net::Ipv4Addr>().is_ok_and(|address| network.holds(address))
+        };
+        match self {
+            Self::FromAfar => {
+                entry.summary.reachability == Reachability::Online
+                    && !on_network(&entry.summary.address)
+            }
+            Self::Moved => {
+                entry.summary.reachability == Reachability::Offline
+                    && entry.addresses.iter().any(|(address, _)| on_network(address))
+            }
+        }
+    }
+
+    const fn told(self) -> &'static str {
+        match self {
+            Self::FromAfar => "that answer from further away",
+            Self::Moved => "that no longer answer where they were",
+        }
+    }
 }
 
 impl Client {
@@ -407,14 +441,19 @@ impl Client {
     /// addresses around this device: both find the address nearby of a PC
     /// known only through a VPN.
     pub fn discover(&self, duration: Duration) -> Result<Vec<HostSummary>, Error> {
+        let networks = discovery::networks();
         let (announcements, named) = thread::scope(|scope| {
             let naming = scope.spawn(|| self.where_names_lead(duration));
-            let looking = scope.spawn(|| self.look_around_on(&discovery::networks()));
+            let looking = scope.spawn(|| self.look_around_on(&networks));
             let announcements = discovery::listen(duration);
             let _ = looking.join();
             (announcements, naming.join().unwrap_or_default())
         });
         self.ask_nearby(&named);
+        // By now the PCs Leto keeps were asked whether they are there, as
+        // a search does meanwhile: one that no longer answers where it was
+        // may have moved on that same network.
+        self.look_for_moved_on(&networks);
         let announcements = announcements.map_err(|error| Error::Discovery(error.to_string()))?;
         let mut found: Vec<HostSummary> = Vec::new();
         for announcement in announcements {
@@ -537,17 +576,31 @@ impl Client {
     /// network that is not the person's own may notice.
     #[doc(hidden)]
     pub fn look_around_on(&self, networks: &[discovery::Around]) {
+        self.look_on(networks, Sought::FromAfar);
+    }
+
+    /// Looks on `networks` for the PCs that are paired, no longer answer,
+    /// and were last known at an address of that network: a PC that came
+    /// back with a new address, as when it moved into a virtual machine
+    /// or its router handed it another one. Found as
+    /// [`Client::look_around_on`] finds one, and kept the same way: by
+    /// what it is, and its new address first. Its network card follows at
+    /// the next answer that tells it.
+    ///
+    /// Only on a network where the PC was, so never on someone else's.
+    #[doc(hidden)]
+    pub fn look_for_moved_on(&self, networks: &[discovery::Around]) {
+        self.look_on(networks, Sought::Moved);
+    }
+
+    fn look_on(&self, networks: &[discovery::Around], why: Sought) {
         for network in networks {
             let (sought, ports) = {
                 let hosts = self.lock();
                 let sought: BTreeMap<HostId, Vec<u16>> = hosts
                     .iter()
                     .filter(|(_, entry)| {
-                        let reached = entry.summary.address.parse::<std::net::Ipv4Addr>();
-                        entry.saved
-                            && entry.certificate.is_some()
-                            && entry.summary.reachability == Reachability::Online
-                            && !reached.is_ok_and(|reached| network.holds(reached))
+                        entry.saved && entry.certificate.is_some() && why.seeks(entry, network)
                     })
                     .map(|(id, entry)| {
                         (id.clone(), entry.addresses.iter().map(|(_, port)| *port).collect())
@@ -559,8 +612,11 @@ impl Client {
             if sought.is_empty() {
                 continue;
             }
-            let new =
-                self.looked_around.lock().unwrap_or_else(PoisonError::into_inner).insert(*network);
+            let new = self
+                .looked_around
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert((*network, why));
             if !new {
                 continue;
             }
@@ -569,9 +625,10 @@ impl Client {
             for port in ports {
                 let open = discovery::listening(&addresses, port, AROUND_PATIENCE);
                 log::debug!(
-                    "looking around for {} PCs that answer from further away: {} of the {} \
-                     addresses around this device take a connection on port {port}",
+                    "looking around for {} PCs {}: {} of the {} addresses around this device \
+                     take a connection on port {port}",
                     sought.len(),
+                    why.told(),
                     open.len(),
                     addresses.len()
                 );
@@ -592,8 +649,9 @@ impl Client {
                 // not know, and not one that does not prove who it is.
                 if sought.contains_key(&answer.summary.id) && answer.summary.paired {
                     log::info!(
-                        "{} is also at {}, among the addresses around this device",
+                        "{} is {} at {}, among the addresses around this device",
                         answer.summary.name,
+                        if why == Sought::Moved { "now" } else { "also" },
                         join_address(&answer.summary.address, answer.summary.port)
                     );
                     self.record(answer);
