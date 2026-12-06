@@ -990,6 +990,18 @@ router that forwards one of those ports to the PC's network as a broadcast,
 or a device at home that is awake and passes it on: a tunnel that ends on
 the sleeping PC itself is asleep with it.
 
+That device can be named, per PC: "Wake through another device…" in the
+menu of a PC's card, or `leto-cli wake-through <pc> <address>`, kept in
+`client.json` as `wake_through`. The packet then also goes to that address
+or name, on the same ports as to the PC, and through Leto's tunnel when the
+tunnel leads to it. It is meant for a PC in a virtual machine, whose network
+card does not exist while the machine is stopped: a small service on the
+machine it runs on hears the packet, reads the card's address in it and
+starts the virtual machine (see [virtual-machine.md](virtual-machine.md)).
+It also serves a router or a small computer at home that passes the packet
+on. Only an address or a name is taken, without a port, so that the setting
+cannot point the packet anywhere else than where the PC's own goes.
+
 ## A PC shared by Leto itself
 
 Being tried, beside Apollo: "Stream this PC with Leto itself" on the "This

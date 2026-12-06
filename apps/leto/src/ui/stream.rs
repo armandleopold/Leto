@@ -1036,6 +1036,15 @@ fn statistics_lines(
     lines.push(("Shown", per_second(rates.shown)));
     if let Some(took) = rates.host_ms {
         lines.push(("On the PC", format!("{took:.1} ms to capture and encode")));
+        if rates.pc_is_slow() {
+            // Neither Apollo nor Sunshine says which encoder it uses: this
+            // is the sign that it gave up on the graphics card's.
+            lines.push((
+                "Slow PC",
+                "It probably encodes on its processor, not its graphics card: see its log"
+                    .to_owned(),
+            ));
+        }
     }
     if let Some(round_trip) = round_trip {
         let milliseconds = round_trip.as_secs_f64() * 1000.0;

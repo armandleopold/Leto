@@ -150,6 +150,21 @@ impl Rates {
 /// How often the log is told how a stream does, in seconds.
 pub const TOLD_EVERY: f64 = 10.0;
 
+/// Milliseconds a PC may take to make a picture before the statistics say
+/// it is slow. A PC that encodes on its graphics card takes from one to five,
+/// whether Apollo, Sunshine or Leto's own host; one that encodes on its
+/// processor, as Apollo and Sunshine do when the card's encoder fails, takes
+/// four or five times that, and its pictures arrive late and fewer.
+pub const SLOW_PC_MS: f64 = 12.0;
+
+impl Rates {
+    /// The PC takes long enough to make a picture that its encoder is
+    /// probably not the graphics card's.
+    pub fn pc_is_slow(&self) -> bool {
+        self.host_ms.is_some_and(|host| host >= SLOW_PC_MS)
+    }
+}
+
 impl Rates {
     /// How the stream did, in a line for the log: what the statistics over
     /// the picture show, for whoever reads the log afterwards. `round_trip`
@@ -171,6 +186,9 @@ impl Rates {
         }
         if let Some(host) = self.host_ms {
             line += &format!("; the PC took {host:.1} ms to make one");
+            if self.pc_is_slow() {
+                line += " (slow: it probably encodes on its processor, not its graphics card)";
+            }
         }
         if let Some(round_trip) = round_trip {
             let milliseconds = round_trip.as_secs_f64() * 1000.0;
@@ -240,6 +258,26 @@ mod tests {
             rates.told(None),
             "a second of the stream: 1 pictures arrived, 1 decoded, 0 skipped, 1.0 Mbit/s"
         );
+    }
+
+    #[test]
+    fn a_pc_that_takes_long_to_make_a_picture_is_slow() {
+        let rates_for = |host_ms| {
+            let mut counts = Counts::default();
+            let before = counts;
+            counts.received(1000, Some(0), Some(Duration::from_millis(host_ms)));
+            Rates::between(&before, &counts, 1, 1.0).expect("a second went by")
+        };
+        // Its graphics card's encoder, as before the PC moved into a
+        // virtual machine; then Apollo's encoder on the processor.
+        assert!(!rates_for(4).pc_is_slow());
+        let slow = rates_for(24);
+        assert!(slow.pc_is_slow());
+        assert!(slow.told(None).ends_with(
+            "the PC took 24.0 ms to make one (slow: it probably encodes on its processor, not \
+             its graphics card)"
+        ));
+        assert!(!Rates { host_ms: None, ..slow }.pc_is_slow());
     }
 
     #[test]
