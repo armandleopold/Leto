@@ -65,7 +65,7 @@ that needs no screen:
 - Proxmox's QEMU guest agent (installed with the VirtIO drivers for Windows,
   and turned on in the virtual machine's options) runs commands in Windows
   from the Proxmox host, such as `qm guest exec <vmid> -- powershell -c
-  "Restart-Service ApolloService"`.
+  "Get-Service *Apollo* | Restart-Service"`.
 - Remote Desktop, turned on in Windows. A Remote Desktop session takes the
   screen from the card while it lasts: to give it back before streaming,
   end it with `tscon <session id> /dest:console` rather than signing out.
