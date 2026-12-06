@@ -275,7 +275,15 @@ Progress:
   the sound, the keyboard and mouse of a real PC and a gamepad plugged
   through the driver were never run. See
   [architecture.md](architecture.md#a-pc-shared-by-leto-itself).
-- Next for it: apps and a screen made for each device, until Apollo can be
+- Done: the apps of the PC, with their covers. Where an Apollo or a
+  Sunshine is installed, Leto's own host offers the apps its owner set up
+  there (`apps.json`) with the same covers, and otherwise the desktop and
+  Steam in Big Picture, as a fresh Apollo does. Starting one runs what it
+  says as the person signed in to the PC, and closing it puts back what it
+  changed (`crates/leto-host/src/apps.rs`). Never run on Windows yet. Left
+  out: Apollo's "Virtual Display" app, commands run as an administrator,
+  and the stream ending by itself when an app's program ends.
+- Next for it: a screen made for each device, until Apollo can be
   switched off, and telling the encoder of NVIDIA which pictures a device
   lost, as Apollo does, so that a lost picture does not cost a whole one.
 

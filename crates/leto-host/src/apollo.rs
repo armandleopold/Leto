@@ -303,7 +303,7 @@ impl Apollo {
 }
 
 /// Where an Apollo or a Sunshine usually keeps its settings.
-fn usual_folders() -> Vec<PathBuf> {
+pub(crate) fn usual_folders() -> Vec<PathBuf> {
     let mut folders = Vec::new();
     if cfg!(windows) {
         // Beside the program itself, in its `config` folder.
@@ -340,6 +340,14 @@ struct Settings {
     certificate: Option<String>,
     key: Option<String>,
     state: Option<String>,
+    apps: Option<String>,
+}
+
+/// The `apps.json` of the Apollo or the Sunshine whose settings are in
+/// `folder`: where its `sunshine.conf` says, or beside it.
+pub(crate) fn apps_file(folder: &Path) -> PathBuf {
+    let named = Settings::read(&folder.join("sunshine.conf")).apps;
+    named.map_or_else(|| folder.join("apps.json"), |named| folder.join(named))
 }
 
 impl Settings {
@@ -359,6 +367,7 @@ impl Settings {
                 "cert" => settings.certificate = Some(value.to_owned()),
                 "pkey" => settings.key = Some(value.to_owned()),
                 "file_state" => settings.state = Some(value.to_owned()),
+                "file_apps" => settings.apps = Some(value.to_owned()),
                 _ => {}
             }
         }

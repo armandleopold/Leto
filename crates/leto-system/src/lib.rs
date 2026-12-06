@@ -40,6 +40,7 @@ pub mod pads;
 pub mod pane;
 pub mod permission;
 pub mod pipe;
+pub mod run;
 pub mod service;
 pub mod shown;
 pub mod task;

@@ -88,6 +88,7 @@ fn share_with<C: Controls + 'static>(folder: &Folder, port: u16, controls: &Arc<
         port,
         interface: "127.0.0.1".to_owned(),
         announce: false,
+        apps: Some(leto_host::apps::usual()),
     };
     let start = Instant::now();
     loop {
@@ -200,16 +201,24 @@ fn a_device_pairs_with_a_pc_shared_by_leto_and_finds_it_again_after_a_restart() 
     assert!(paired.paired);
     assert_eq!(shared.host().paired_clients(), 1);
 
-    // One app: the desktop of the PC, as it is.
+    // The apps of a fresh Apollo, with its covers: the desktop of the PC,
+    // as it is, and Steam.
     let apps = client.apps(&paired.id).unwrap();
-    assert_eq!(apps.len(), 1);
-    assert_eq!((apps[0].id, apps[0].title.as_str()), (DESKTOP, "Desktop"));
+    let titles: Vec<_> = apps.iter().map(|app| (app.id, app.title.as_str())).collect();
+    assert_eq!(titles[0], (DESKTOP, "Desktop"));
+    assert_eq!(titles[1].1, "Steam Big Picture");
+    assert_eq!(apps.len(), 2);
+    for (app, offered) in apps.iter().zip(leto_host::apps::usual()) {
+        let cover = client.app_image(&paired.id, app.id).unwrap();
+        assert!(cover.len() > 1000, "a cover, not a dot");
+        assert_eq!(cover, offered.cover);
+    }
     drop(shared);
 
     let shared = share(&kept, port);
     assert_eq!(shared.host().id(), id, "the same PC as before");
     assert_eq!(shared.host().paired_clients(), 1);
-    assert_eq!(client.apps(&paired.id).unwrap().len(), 1);
+    assert_eq!(client.apps(&paired.id).unwrap().len(), 2);
 }
 
 /// Armand could not pair with his PC on 2026-11-30. A device waits ninety
@@ -285,6 +294,7 @@ fn a_pin_nobody_types_ends_the_wait() {
         port: free_port(),
         interface: "127.0.0.1".to_owned(),
         announce: false,
+        apps: Some(leto_host::apps::usual()),
     };
     let mut options = desktop::options(
         &kept.0,
@@ -335,7 +345,7 @@ fn a_device_that_asks_again_pairs_with_the_pin_of_its_last_request() {
     });
     assert!(left.join().unwrap().is_err());
     assert_eq!(host.paired_clients(), 1);
-    assert_eq!(client.apps(&added.id).unwrap().len(), 1);
+    assert_eq!(client.apps(&added.id).unwrap().len(), 2);
 }
 
 #[test]
@@ -397,7 +407,7 @@ fn a_device_goes_by_the_name_typed_with_its_pin_and_can_be_renamed_and_unpaired(
     let host = shared.host();
     let devices = host.devices();
     assert_eq!((devices[0].key.as_str(), devices[0].name.as_str()), (key.as_str(), "Portable"));
-    assert_eq!(client.apps(&added.id).unwrap().len(), 1);
+    assert_eq!(client.apps(&added.id).unwrap().len(), 2);
 
     // Unpaired on the PC: the device is no longer let in.
     assert!(host.forget_device(&key));
@@ -785,4 +795,73 @@ fn a_device_refused_on_the_pc_is_told_at_once() {
         assert!(pairing.join().unwrap().is_err());
     });
     assert!(host.asking().is_none() && host.devices().is_empty());
+}
+
+/// Armand's PC, served by Leto itself, offered the desktop alone on
+/// 2026-12-06, where Apollo offers Steam too. Starting an app runs what it
+/// says on the PC, and closing it puts back what it changed.
+#[cfg(unix)]
+#[test]
+fn an_app_runs_on_the_pc_while_it_is_open() {
+    use leto_host::apps::{Offered, Preparation, Runs};
+
+    let (kept, settings, place) =
+        (Folder::new("app"), Folder::new("app-device"), Folder::new("app-place"));
+    fs::create_dir_all(&place.0).unwrap();
+    let game = Offered {
+        id: 42,
+        title: "Tom & Jerry".to_owned(),
+        cover: b"\x89PNG game".to_vec(),
+        runs: Runs {
+            preparations: vec![Preparation {
+                run: Some("echo prepared >> said".to_owned()),
+                undo: Some("echo undone >> said".to_owned()),
+            }],
+            detached: Vec::new(),
+            command: Some("echo playing >> said; sleep 60".to_owned()),
+            folder: Some(place.0.clone()),
+        },
+    };
+    let sharing = Sharing {
+        name: "Bureau".to_owned(),
+        port: free_port(),
+        interface: "127.0.0.1".to_owned(),
+        announce: false,
+        apps: Some(vec![game]),
+    };
+    let shared = Shared::start_with(
+        &kept.0,
+        &sharing,
+        Codecs::of(Codec::H264),
+        Arc::new(Card),
+        Arc::new(Tune),
+        None,
+    )
+    .unwrap();
+    let host = shared.host();
+    let client = Client::open(&settings.0).unwrap();
+    let paired = pair(&client, host);
+    let apps = client.apps(&paired.id).unwrap();
+    assert_eq!((apps[0].id, apps[0].title.as_str()), (42, "Tom & Jerry"));
+    assert_eq!(client.app_image(&paired.id, 42).unwrap(), b"\x89PNG game");
+
+    let small = StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        virtual_display: false,
+        optimize_games: true,
+        sound_on_pc: false,
+        codecs: Codecs::of(Codec::H264),
+    };
+    let counter = Counter::default();
+    let said = || fs::read_to_string(place.0.join("said")).unwrap_or_default();
+    let session =
+        client.play(&paired.id, 42, small, counter.video(), counter.audio(), |_| {}).unwrap();
+    until(|| said() == "prepared\nplaying\n", "the app never started on the PC");
+
+    drop(session);
+    client.quit_app(&paired.id).unwrap();
+    until(|| said() == "prepared\nplaying\nundone\n", "what the app changed was never put back");
 }
