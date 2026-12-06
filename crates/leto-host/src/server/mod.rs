@@ -16,8 +16,8 @@
 //! It also does what no Sunshine or Apollo does: it takes the camera of a
 //! client. See [`crate::camera`].
 //!
-//! What it does not do yet: take gamepads, start apps, make a screen for a
-//! client. See `docs/roadmap.md`.
+//! Apps are started on the PC by a [`Starter`], when it is given one. What
+//! it does not do yet: make a screen for a client. See `docs/roadmap.md`.
 
 mod media;
 pub mod source;
@@ -61,7 +61,7 @@ use rustls::{
 };
 
 pub use crate::camera::{CameraReport, Seen};
-pub use source::{Card, Controls, Screen, Sound, Tune};
+pub use source::{Card, Controls, Screen, Sound, Starter, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
 use store::{Paired, Store};
@@ -175,6 +175,9 @@ pub struct Options {
     /// it the host takes none in hand, and keeps what a client did for
     /// [`Host::inputs`], as the tests of the clients expect.
     pub controls: Option<Arc<dyn Controls>>,
+    /// What starts the apps on the PC and closes them. Without it an app
+    /// is only a name.
+    pub starter: Option<Arc<dyn Starter>>,
     /// The folder the host keeps its certificate, its key and its paired
     /// devices in, to be the same host the next time. Without one it is a
     /// new host every time, that no device knows. A host that was kept
@@ -237,6 +240,7 @@ impl Default for Options {
             screen: Arc::new(Card),
             sound: Arc::new(Tune),
             controls: None,
+            starter: None,
             store: None,
             card: HOST_CARD.to_owned(),
             forgets_for_anyone: true,
@@ -437,6 +441,14 @@ struct Shared {
 }
 
 impl Shared {
+    /// The app `app` closed, if one ran: what it started ends, on a thread
+    /// of its own, since putting things back can take a while.
+    fn closed(&self, app: Option<u32>) {
+        if let (Some(app), Some(starter)) = (app, self.options.starter.clone()) {
+            thread::spawn(move || starter.stop(app));
+        }
+    }
+
     /// Writes the paired devices down, for a host that keeps them.
     fn keep_devices(&self) {
         let Some(store) = &self.store else { return };
@@ -713,7 +725,7 @@ impl Host {
         let mut playing = lock(&self.shared.playing);
         if playing.device.as_deref().is_some_and(|device| key_of(device) == key) {
             playing.end_stream(true);
-            playing.app = None;
+            self.shared.closed(playing.app.take());
         }
     }
 
@@ -776,7 +788,7 @@ impl Host {
     pub fn close_app(&self) {
         let mut playing = lock(&self.shared.playing);
         playing.end_stream(true);
-        playing.app = None;
+        self.shared.closed(playing.app.take());
     }
 
     /// The host ends the stream but the app keeps running, as when the
@@ -1179,6 +1191,11 @@ fn xml(inner: &str) -> (&'static str, Vec<u8>) {
 }
 
 /// An error the way Sunshine reports one: in the root element.
+/// `text` as it may stand between the tags of XML.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 fn failure(code: u16, message: &str) -> (&'static str, Vec<u8>) {
     let text = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root status_code=\"{code}\" \
@@ -1309,7 +1326,7 @@ fn respond(
                         "<App><IsHdrSupported>{}</IsHdrSupported><AppTitle>{}</AppTitle>\
                          <ID>{}</ID></App>",
                         u8::from(app.hdr),
-                        app.title,
+                        escaped(&app.title),
                         app.id
                     )
                 })
@@ -1337,7 +1354,7 @@ fn respond(
         "/cancel" if secure => {
             let mut playing = lock(&shared.playing);
             playing.end_stream(true);
-            playing.app = None;
+            shared.closed(playing.app.take());
             xml("<cancel>1</cancel>")
         }
         "/appasset" if secure => {
@@ -1371,6 +1388,7 @@ fn launch(
             }
         }
     };
+    let starts = !resume;
 
     // The key and the number every part of the stream is encrypted with.
     let key = query.get("rikey").and_then(|key| unhex(key)).and_then(|key| key.try_into().ok());
@@ -1415,9 +1433,22 @@ fn launch(
         // host has the port above it.
         microphone: options.port_at(12),
     };
+    // What the app runs on the PC starts before its stream, as on
+    // Sunshine: Steam is on its way while the device connects.
+    if let (true, Some(starter)) = (starts, &shared.options.starter)
+        && let Err(error) = starter.start(app)
+    {
+        log::warn!("app {app} could not be started: {error}");
+        return failure(503, "Failed to start the specified application");
+    }
     let session = match stream::Session::start(local, launch, ports) {
         Ok(session) => session,
-        Err(error) => return failure(503, &format!("Failed to start the stream: {error}")),
+        Err(error) => {
+            if starts {
+                shared.closed(Some(app));
+            }
+            return failure(503, &format!("Failed to start the stream: {error}"));
+        }
     };
     let url = session.url(local);
     playing.app = Some(app);

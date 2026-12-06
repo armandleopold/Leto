@@ -110,6 +110,17 @@ pub trait Controls: fmt::Debug + Send + Sync {
     fn let_go(&self);
 }
 
+/// What starts the apps of a host on the PC, and closes them. Without it
+/// an app is only a name, as on the stand-in host.
+pub trait Starter: fmt::Debug + Send + Sync {
+    /// A device starts the app `app`: what it runs is started before the
+    /// stream opens. An error refuses the launch, with what it says.
+    fn start(&self, app: u32) -> Result<(), String>;
+    /// The app `app` closes, whoever closed it: what it started ends, and
+    /// what was changed for it is put back.
+    fn stop(&self, app: u32);
+}
+
 /// The test card: a sun that passes behind a moon, colour bars, and what
 /// the client does with its keyboard, mouse, gamepad, microphone and
 /// camera. It is H.264 whatever was asked.

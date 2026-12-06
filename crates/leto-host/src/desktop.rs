@@ -13,8 +13,8 @@
 //!
 //! Only Windows captures its screen and its sound, lets its keyboard and
 //! mouse be moved and has gamepads plugged, for now. What a shared PC does
-//! not do yet is in `docs/roadmap.md`: start apps, and make a screen for a
-//! device.
+//! not do yet is in `docs/roadmap.md`: make a screen for a device. Its apps
+//! are those of [`apps`].
 
 use std::{
     io,
@@ -32,8 +32,9 @@ use leto_media::{Colours, Played, ScreenStream, Wanted};
 use leto_system::{hands::Hands, pads::Pads};
 use ring::rand::{SecureRandom, SystemRandom};
 
+use crate::apps;
 use crate::server::{
-    App, Card, Host, Options, Tune,
+    Card, Host, Options, Tune,
     source::{
         Asked, Controls, Packets, Picture, Pictures, SOUND_BITRATE, SOUND_PACKET,
         SOUND_PACKET_BYTES, Screen, Sound, Watching,
@@ -45,8 +46,8 @@ use crate::server::{
 /// Sunshine, whose ports end below: both run on one PC.
 pub const PORT: u16 = leto_core::model::LETO_HOST_PORT;
 
-/// The one app of a PC shared by Leto: its desktop, as it is.
-pub const DESKTOP: u32 = 1;
+/// The app of a PC shared by Leto that is its desktop, as it is.
+pub use crate::apps::DESKTOP;
 
 /// How long a device may wait for its PIN to be typed on the PC.
 const PIN_PATIENCE: Duration = Duration::from_secs(300);
@@ -232,6 +233,9 @@ pub struct Sharing {
     pub interface: String,
     /// Say on the network that this PC is there, as hosts do.
     pub announce: bool,
+    /// The apps offered, when they are not those of this PC
+    /// ([`apps::of_this_pc`]): what the tests offer.
+    pub apps: Option<Vec<apps::Offered>>,
 }
 
 impl Default for Sharing {
@@ -243,6 +247,7 @@ impl Default for Sharing {
             port: PORT,
             interface: "0.0.0.0".to_owned(),
             announce: true,
+            apps: None,
         }
     }
 }
@@ -264,6 +269,7 @@ pub fn options(
     sound: Arc<dyn Sound>,
     controls: Option<Arc<dyn Controls>>,
 ) -> io::Result<Options> {
+    let offered = sharing.apps.clone().unwrap_or_else(apps::of_this_pc);
     Ok(Options {
         name: sharing.name.clone(),
         // Kept with the rest the first time: a host that was kept reports
@@ -273,7 +279,7 @@ pub fn options(
         port: sharing.port,
         real_ports: true,
         pin_patience: PIN_PATIENCE,
-        apps: vec![App::new(DESKTOP, "Desktop", false)],
+        apps: apps::listed(&offered),
         encrypt_rtsp: true,
         encrypt_video: true,
         permissions: None,
@@ -287,6 +293,7 @@ pub fn options(
         screen,
         sound,
         controls,
+        starter: Some(Arc::new(apps::Starts::new(offered))),
         store: Some(folder.to_owned()),
         // No device wakes this PC through Leto's own host yet.
         card: "00:00:00:00:00:00".to_owned(),
