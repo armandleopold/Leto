@@ -98,6 +98,36 @@ pub fn wake(client: &Client, pc: &str, wait: u64, json: bool) -> Result<String, 
     Ok(format!("{} is awake.", host.name))
 }
 
+pub fn wake_through(
+    client: &Client,
+    pc: &str,
+    through: Option<&str>,
+    json: bool,
+) -> Result<String, String> {
+    let host = find(client, pc, false)?;
+    let host = match through {
+        None => host,
+        Some("none") => {
+            client.set_wake_through(&host.id, None).map_err(|error| error.to_string())?
+        }
+        Some(through) => {
+            client.set_wake_through(&host.id, Some(through)).map_err(|error| error.to_string())?
+        }
+    };
+    if json {
+        return to_json(&host);
+    }
+    Ok(match (&host.wake_through, host.wakeable) {
+        (Some(through), true) => format!("{} is woken through {through} too.", host.name),
+        (Some(through), false) => format!(
+            "{} will be woken through {through} too, once Leto knows the address of its \
+             network card: pair with it first.",
+            host.name
+        ),
+        (None, _) => format!("{} is woken through no other device.", host.name),
+    })
+}
+
 /// Finds the PC a person means by a name, an address or an id: among the
 /// saved PCs first, then on the network, then, with `or_add`, by taking the
 /// text as the address of a PC to add.

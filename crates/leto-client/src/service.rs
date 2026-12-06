@@ -229,6 +229,12 @@ impl<S: Shell> Service<S> {
                 shell.tell(Event::Hosts(client.hosts()));
                 shell.tell(Event::WakeEnded { host, result });
             }
+            Request::WakeThrough { host, through } => {
+                if let Err(error) = client.set_wake_through(&host, through.as_deref()) {
+                    shell.tell(Event::Notice(explain(&error)));
+                }
+                shell.tell(Event::Hosts(client.hosts()));
+            }
             Request::Tunnel => {
                 shell.tell(Event::Tunnel { summary: client.tunnel(), refused: None })
             }

@@ -786,6 +786,9 @@ impl eframe::App for LetoApp {
         };
         self.covers.keep_only(shown);
 
+        if !streaming {
+            ui::wake::show(ui.ctx(), &mut self.state);
+        }
         for request in self.state.take_requests() {
             self.backend.send(request);
         }

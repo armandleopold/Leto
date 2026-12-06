@@ -222,6 +222,26 @@ impl From<ProtocolError> for Error {
     }
 }
 
+/// A device to wake a PC through, as the person typed it: an address or a
+/// name, without a port or anything else, as `192.168.1.2`, `fe80::1` or
+/// `proxmox.home`.
+fn wake_device(text: &str) -> Option<String> {
+    let text = text.trim();
+    let text = text.strip_prefix('[').and_then(|text| text.strip_suffix(']')).unwrap_or(text);
+    if text.parse::<std::net::IpAddr>().is_ok() {
+        return Some(text.to_owned());
+    }
+    let name = text.len() <= 253
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    name.then(|| text.to_ascii_lowercase())
+}
+
 /// A host the client knows, saved or only seen on the network.
 struct Entry {
     summary: HostSummary,
@@ -358,6 +378,7 @@ impl Client {
                     tunnel: false,
                     tunnel_address: None,
                     lan: false,
+                    wake_through: host.wake_through,
                 };
                 let entry = Entry {
                     summary,
@@ -736,11 +757,20 @@ impl Client {
     /// is off and its network card listens. Returns at once: see
     /// [`Client::wake_up`] to wait for it.
     pub fn wake(&self, id: &HostId) -> Result<(), Error> {
-        let (card, addresses) = {
+        let (card, mut addresses, through) = {
             let hosts = self.lock();
             let entry = hosts.get(id).ok_or(Error::UnknownHost)?;
-            (entry.card.ok_or(Error::CannotWake)?, entry.addresses.clone())
+            let card = entry.card.ok_or(Error::CannotWake)?;
+            (card, entry.addresses.clone(), entry.summary.wake_through.clone())
         };
+        // The device the person named to wake it through, on the same
+        // ports: one that stays on beside the PC, such as the machine its
+        // virtual machine runs on, starts it when it hears the signal.
+        if let Some(through) = through
+            && let Some(port) = addresses.first().map(|(_, port)| *port)
+        {
+            addresses.push((through, port));
+        }
         // Through Leto's tunnel too, to the PC's addresses at home: a router
         // there that still knows the card passes the packet on.
         let doors = addresses.iter().filter_map(|(address, port)| {
@@ -751,6 +781,39 @@ impl Client {
             wake::send(card, &every).map_err(|error| Error::WakeNotSent(error.to_string()))?;
         log::info!("sent {} the signal to wake up, {sent} times", self.for_log(id));
         Ok(())
+    }
+
+    /// Names another device the signal that wakes a host goes to as well,
+    /// or none with `None`: one that stays on beside the PC and passes the
+    /// signal on or starts the PC itself, such as the machine a virtual
+    /// machine runs on, a router, or a small computer at home. Given as an
+    /// address or a name, without a port: the signal goes to the ports it
+    /// goes to on the PC, 9 among them. Through Leto's tunnel too, when the
+    /// tunnel leads to it.
+    pub fn set_wake_through(
+        &self,
+        id: &HostId,
+        through: Option<&str>,
+    ) -> Result<HostSummary, Error> {
+        let through = match through.map(str::trim).filter(|through| !through.is_empty()) {
+            None => None,
+            Some(through) => {
+                Some(wake_device(through).ok_or_else(|| Error::BadAddress(through.to_owned()))?)
+            }
+        };
+        let summary = {
+            let mut hosts = self.lock();
+            let entry = hosts.get_mut(id).ok_or(Error::UnknownHost)?;
+            entry.summary.wake_through = through;
+            entry.saved = true;
+            entry.summary.clone()
+        };
+        self.persist()?;
+        match &summary.wake_through {
+            Some(through) => log::info!("{} is woken through {through} too", self.for_log(id)),
+            None => log::info!("{} is no longer woken through another device", self.for_log(id)),
+        }
+        Ok(summary)
     }
 
     /// Wakes a host and waits until it answers, for at most `patience`. A
@@ -1248,6 +1311,8 @@ impl Client {
             } else {
                 None
             };
+            // What the person set, which no answer of the host tells.
+            summary.wake_through.clone_from(&entry.summary.wake_through);
             entry.summary = summary.clone();
             if !outdated || entry.handle.is_none() {
                 entry.door = door;
@@ -1308,6 +1373,7 @@ impl Client {
                 kind: entry.summary.kind,
                 certificate: entry.certificate.clone(),
                 card: entry.card.map(wake::card_text),
+                wake_through: entry.summary.wake_through.clone(),
             })
             .collect();
         let identity = Identity {
@@ -1403,6 +1469,7 @@ impl Asker {
             tunnel: door.is_some(),
             tunnel_address: None,
             lan: door.is_none() && discovery::on_this_network(address),
+            wake_through: None,
         };
         // Only to a device it is paired with: the others get zeros.
         let card =

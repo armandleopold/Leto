@@ -84,6 +84,15 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         wait: u64,
     },
+    /// Send the signal that wakes a PC to another device too: one that
+    /// stays on beside it and starts it, such as the machine its virtual
+    /// machine runs on. Without an address, show it; with `none`, stop.
+    WakeThrough {
+        /// Name, address or id of the PC.
+        pc: String,
+        /// Address or name of the other device, without a port, or `none`.
+        through: Option<String>,
+    },
     /// Show the WireGuard tunnel Leto runs itself, give it one, or take it
     /// away. Through it Leto reaches a PC at home from anywhere, with no
     /// WireGuard app and no administrator rights.
@@ -236,6 +245,9 @@ fn run(cli: &Cli) -> Result<String, String> {
         Command::Apps { pc } => pcs::apps(&client(cli)?, pc, json),
         Command::Forget { pc } => pcs::forget(&client(cli)?, pc, json),
         Command::Wake { pc, wait } => pcs::wake(&client(cli)?, pc, *wait, json),
+        Command::WakeThrough { pc, through } => {
+            pcs::wake_through(&client(cli)?, pc, through.as_deref(), json)
+        }
         Command::Tunnel { change: None } => tunnel::show(&client(cli)?, json),
         Command::Tunnel { change: Some(TunnelChange::Use { file }) } => {
             tunnel::use_file(&client(cli)?, file, json)

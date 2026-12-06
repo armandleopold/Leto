@@ -1853,6 +1853,7 @@ mod tests {
                 tunnel: false,
                 tunnel_address: None,
                 lan: false,
+                wake_through: None,
             },
             app: AppSummary { id: 1, title: "Desktop".into(), hdr: false },
             attempt: 1,

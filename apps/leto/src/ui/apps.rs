@@ -83,6 +83,9 @@ pub fn show(
             let menu = widgets::icon_button(ui, icons::more, "More");
             egui::Popup::menu(&menu).show(|ui| {
                 ui.set_min_width(170.0);
+                if ui.button("Wake through another device…").clicked() {
+                    state.edit_wake_through(&host.id);
+                }
                 forget = ui.button("Forget this PC").clicked();
             });
         });

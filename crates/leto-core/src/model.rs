@@ -97,6 +97,12 @@ pub struct HostSummary {
     /// too, as at home.
     #[serde(default)]
     pub lan: bool,
+    /// Another device the signal that wakes the host goes to as well, as
+    /// `192.168.1.2` or `proxmox.home`: one that stays on beside it, such as
+    /// the machine a virtual machine runs on, which starts it when told.
+    /// The person sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_through: Option<String>,
 }
 
 /// What travels encrypted in a stream: what the PC and this device agreed
@@ -305,6 +311,7 @@ mod tests {
             tunnel: false,
             tunnel_address: None,
             lan: true,
+            wake_through: None,
         };
         assert_eq!(host.way(), Way::Lan("192.168.1.15"));
         let elsewhere = HostSummary { lan: false, ..host.clone() };

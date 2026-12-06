@@ -49,6 +49,12 @@ pub enum Request {
     Quit(HostId),
     /// Wake a PC that sleeps or is off, and wait for it to answer.
     Wake(HostId),
+    /// Send the signal that wakes a PC to this other device too, or to
+    /// none with `None`: see `HostSummary::wake_through`.
+    WakeThrough {
+        host: HostId,
+        through: Option<String>,
+    },
     /// Say how Leto's own WireGuard tunnel is doing.
     Tunnel,
     /// Use the tunnel that this WireGuard file describes instead of any

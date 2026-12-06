@@ -41,6 +41,10 @@ pub struct SavedHost {
     /// to wake it with. `None` until the host has told it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// Another device the signal that wakes the host goes to as well, as
+    /// the person set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_through: Option<String>,
 }
 
 /// One more address of a saved host.
@@ -149,6 +153,7 @@ mod tests {
             kind: HostKind::Apollo,
             certificate: Some("PEM".into()),
             card: Some("00:11:22:33:44:55".into()),
+            wake_through: Some("192.168.1.2".into()),
         };
         let saved = Saved {
             identity: Some(Identity { certificate: "C".into(), private_key: "K".into() }),

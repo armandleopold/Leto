@@ -169,6 +169,7 @@ mod tests {
             tunnel: false,
             tunnel_address: None,
             lan: false,
+            wake_through: None,
         }
     }
 

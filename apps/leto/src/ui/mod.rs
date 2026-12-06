@@ -11,4 +11,5 @@ pub mod pcs;
 pub mod settings;
 pub mod stream;
 pub mod tunnel;
+pub mod wake;
 pub mod widgets;

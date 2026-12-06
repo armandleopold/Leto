@@ -19,6 +19,7 @@ enum Chosen {
     /// The card of the PC Leto runs on.
     ThisPc,
     Forget(HostId),
+    WakeThrough(HostId),
     Add,
     /// The card of a device that reaches this PC, or the one that pairs
     /// one more.
@@ -116,6 +117,7 @@ pub fn show(ui: &mut Ui, state: &mut State, this_pc: ThisPc<'_>, now: f64) -> Op
     match chosen {
         Some(Chosen::Open(id)) => state.open(&id, now),
         Some(Chosen::Forget(id)) => state.forget(&id),
+        Some(Chosen::WakeThrough(id)) => state.edit_wake_through(&id),
         Some(Chosen::Add) => state.open_add_form(),
         Some(Chosen::ThisPc) => settings = settings.or(Some(Asked::ThisPc)),
         Some(Chosen::Client(opened)) => settings = settings.or(Some(Asked::Client(opened))),
@@ -315,14 +317,17 @@ fn host_card(
         Rect::from_min_size(pos2(rect.right() - 46.0, rect.top() + 10.0), Vec2::splat(36.0));
     let menu_id = response.id.with("more");
     let menu = widgets::icon_button_at(ui, menu_rect, menu_id, icons::more, "More");
-    let mut forget = false;
+    let (mut forget, mut wake_through) = (false, false);
     egui::Popup::menu(&menu).show(|ui| {
         ui.set_min_width(170.0);
+        wake_through = ui.button("Wake through another device…").clicked();
         forget = ui.button("Forget this PC").clicked();
     });
 
     if forget {
         Some(Chosen::Forget(host.id.clone()))
+    } else if wake_through {
+        Some(Chosen::WakeThrough(host.id.clone()))
     } else if response.on_hover_cursor(CursorIcon::PointingHand).clicked() || started {
         Some(Chosen::Open(host.id.clone()))
     } else {

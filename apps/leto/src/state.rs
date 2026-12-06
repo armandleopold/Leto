@@ -206,6 +206,19 @@ pub struct TunnelForm {
     pub camera: Option<(egui::TextureId, [usize; 2])>,
 }
 
+/// The window where the person names another device to wake a PC through:
+/// one that stays on beside it, such as the machine its virtual machine
+/// runs on, which starts it when it hears the signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeThroughForm {
+    pub host: HostId,
+    pub name: String,
+    /// Leto knows the address of the PC's network card: the signal can be
+    /// made.
+    pub wakeable: bool,
+    pub text: String,
+}
+
 #[derive(Debug)]
 pub struct State {
     pub screen: Screen,
@@ -224,6 +237,8 @@ pub struct State {
     /// The PCs asked to wake up, until they answer or Leto gives up.
     pub waking: Vec<HostId>,
     pub tunnel: TunnelForm,
+    /// The person is naming another device to wake a PC through.
+    pub wake_through: Option<WakeThroughForm>,
     tunnel_asked: f64,
     last_search: f64,
     attempts: u64,
@@ -243,6 +258,7 @@ impl State {
             notice: None,
             waking: Vec::new(),
             tunnel: TunnelForm::default(),
+            wake_through: None,
             tunnel_asked: f64::NEG_INFINITY,
             last_search: f64::NEG_INFINITY,
             attempts: 0,
@@ -504,6 +520,30 @@ impl State {
         self.add.busy = true;
         self.add.error = None;
         self.requests.push(Request::Add(address));
+    }
+
+    /// Opens the window that names another device to wake a PC through.
+    pub fn edit_wake_through(&mut self, id: &HostId) {
+        let Some(host) = self.hosts.iter().find(|host| host.id == *id) else { return };
+        self.wake_through = Some(WakeThroughForm {
+            host: host.id.clone(),
+            name: host.name.clone(),
+            wakeable: host.wakeable,
+            text: host.wake_through.clone().unwrap_or_default(),
+        });
+    }
+
+    /// Keeps what the window holds, nothing for none, and closes it.
+    pub fn save_wake_through(&mut self) {
+        let Some(form) = self.wake_through.take() else { return };
+        let text = form.text.trim();
+        let through = (!text.is_empty()).then(|| text.to_owned());
+        self.requests.push(Request::WakeThrough { host: form.host, through });
+    }
+
+    /// Closes the window and changes nothing.
+    pub fn cancel_wake_through(&mut self) {
+        self.wake_through = None;
     }
 
     pub fn forget(&mut self, id: &HostId) {
@@ -820,6 +860,7 @@ mod tests {
             tunnel: false,
             tunnel_address: None,
             lan: false,
+            wake_through: None,
         }
     }
 
@@ -1010,6 +1051,40 @@ mod tests {
         state.apply(Event::Added(Ok(salon.clone())), 2.0);
         assert_eq!(state.add, AddForm::default());
         assert!(matches!(&state.screen, Screen::Pairing(pairing) if pairing.host == salon));
+    }
+
+    #[test]
+    fn another_device_is_named_to_wake_a_pc_through() {
+        let salon = host("Salon", true, Reachability::Offline);
+        let mut state = state_with(vec![salon.clone()]);
+
+        state.edit_wake_through(&salon.id);
+        let form = state.wake_through.as_mut().expect("the window is open");
+        assert_eq!((form.name.as_str(), form.text.as_str()), ("Salon", ""));
+        form.text = " 192.168.1.2 ".into();
+        state.save_wake_through();
+        assert_eq!(state.wake_through, None);
+        assert_eq!(
+            state.take_requests(),
+            [Request::WakeThrough { host: salon.id.clone(), through: Some("192.168.1.2".into()) }]
+        );
+
+        // Shown as it is kept, and emptied to stop.
+        let kept = HostSummary { wake_through: Some("192.168.1.2".into()), ..salon.clone() };
+        state.apply(Event::Hosts(vec![kept]), 2.0);
+        state.edit_wake_through(&salon.id);
+        let form = state.wake_through.as_mut().expect("the window is open");
+        assert_eq!(form.text, "192.168.1.2");
+        form.text.clear();
+        state.save_wake_through();
+        assert_eq!(
+            state.take_requests(),
+            [Request::WakeThrough { host: salon.id.clone(), through: None }]
+        );
+
+        state.edit_wake_through(&salon.id);
+        state.cancel_wake_through();
+        assert_eq!((state.wake_through.clone(), state.take_requests()), (None, vec![]));
     }
 
     #[test]
