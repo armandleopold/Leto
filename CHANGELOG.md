@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.17](https://github.com/armandleopold/Leto/compare/v0.0.16...v0.0.17) (2026-12-08)
+
+
+### Bug fixes
+
+* **android:** keep the Fire TV keyboard's Delete from closing the app ([#112](https://github.com/armandleopold/Leto/issues/112)) ([d842ea5](https://github.com/armandleopold/Leto/commit/d842ea564fec0c314869e40ef799049ff7d1d554))
+
 ## [0.0.16](https://github.com/armandleopold/Leto/compare/v0.0.15...v0.0.16) (2026-12-06)
 
 
