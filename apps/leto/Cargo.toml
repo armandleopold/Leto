@@ -45,6 +45,10 @@ leto-testhost = { workspace = true }
 qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+# The window draws with OpenGL. Where no graphics card gives OpenGL, as in a
+# virtual machine with Windows' basic display adapter, it draws through
+# wgpu instead, on Direct3D 12 and Windows' card made of software (WARP).
+eframe = { workspace = true, features = ["wgpu"] }
 # Gamepads. On Linux it needs the udev headers (`libudev-dev`) to build.
 # Android has none: its gamepads come with the window's input events.
 gilrs = { version = "0.11", default-features = false, features = ["wgi"] }
