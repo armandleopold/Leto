@@ -235,6 +235,13 @@ environment, the screen "Camera and microphone" shows a test card instead of
 the system's camera, read and converted as a camera's pictures are. The same
 card is what the app and `leto-cli play --camera` then send to a PC.
 
+The window draws with OpenGL, and through wgpu (Direct3D 12 or Vulkan) where
+OpenGL cannot open it, as in a virtual machine with no 3D. To try the
+second way on a computer that has OpenGL, set `LETO_RENDERER=wgpu` in the
+app's environment; under Xvfb, `MESA_GL_VERSION_OVERRIDE=1.1
+MESA_GLES_VERSION_OVERRIDE=1.0` has OpenGL fail as it does there, and adding
+`VK_ICD_FILENAMES=/nonexistent.json` has wgpu fail too, to see the message.
+
 The app is light or dark as the system asks. To see one look on a system
 that does not say which it wants, as the container, set `LETO_THEME=light`
 or `LETO_THEME=dark` in the app's environment. A colour is asked of
