@@ -3,7 +3,9 @@ package re.leto.app;
 import android.app.Activity;
 import android.content.Context;
 import android.os.Build;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Selection;
 import android.util.Log;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -285,7 +287,16 @@ public final class Screen {
         }
     }
 
+    /**
+     * The most characters one call rubs out. A keyboard may ask for far
+     * more than a field holds: a Fire TV's asks for everything before the
+     * cursor with a count of two thousand million, and the app ran out of
+     * memory writing that many rub-outs.
+     */
+    static final int MOST_RUBBED_OUT = 4096;
+
     private static void rubOut(int count) {
+        count = Math.min(count, MOST_RUBBED_OUT);
         synchronized (TYPED) {
             for (int i = 0; i < count; i++) {
                 TYPED.append('\b');
@@ -327,6 +338,29 @@ public final class Screen {
             super(view, true);
         }
 
+        /**
+         * How many characters of the app's field a keyboard's
+         * {@code deleteSurroundingText} rubs out. One is one, even with
+         * nothing kept here: the field may hold text typed before the
+         * keyboard showed. More is at most what this connection holds before
+         * its cursor, which is what the keyboard sees: a Fire TV's keyboard
+         * asks for {@link Integer#MAX_VALUE} to mean all of it.
+         */
+        static int rubbedOut(int before, Editable kept) {
+            if (before <= 1) {
+                return Math.max(before, 0);
+            }
+            if (kept == null) {
+                return 0;
+            }
+            int cursor = Selection.getSelectionStart(kept);
+            if (cursor < 0 || cursor > kept.length()) {
+                cursor = kept.length();
+            }
+            int held = Character.codePointCount(kept, 0, cursor);
+            return Math.min(before, held);
+        }
+
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
             rubOut(composing);
@@ -338,7 +372,7 @@ public final class Screen {
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
             rubOut(composing);
-            composing = text.length();
+            composing = Character.codePointCount(text, 0, text.length());
             type(text);
             return super.setComposingText(text, newCursorPosition);
         }
@@ -351,7 +385,7 @@ public final class Screen {
 
         @Override
         public boolean deleteSurroundingText(int before, int after) {
-            rubOut(before);
+            rubOut(rubbedOut(before, getEditable()));
             return super.deleteSurroundingText(before, after);
         }
 
