@@ -464,3 +464,108 @@ fn fec_loss_recover() {
     );
     assert_eq!(depayloader.poll_frame().unwrap(), None);
 }
+
+// Leto: sequence numbers are sixteen bits and start again from zero after
+// 65536 packets, five and a half minutes of sound at 5 ms a packet. The
+// tests below cross that point, as moonlight-common-c's `isBefore16` does.
+
+/// The packets, recovery packets included, that a host sends for the
+/// frames from the first to the 65616th, 80 past the wrap. Each frame holds
+/// its own number, so that what comes out says which it was.
+fn packets_past_the_wrap() -> Vec<(u32, Bytes)> {
+    let mut payloader = AudioPayloader::new(
+        AudioPayloaderConfig {
+            encryption: None,
+            fec: true,
+            frame_len: 4,
+        },
+        Arc::new(DisabledCryptoBackend),
+    );
+    let mut packets = Vec::new();
+    for number in 0..65616u32 {
+        payloader
+            .push_frame(
+                Duration::from_millis(5 * u64::from(number)),
+                &number.to_be_bytes(),
+            )
+            .unwrap();
+        while let Some(packet) = payloader.poll_packet() {
+            packets.push((number, Bytes::copy_from_slice(&packet)));
+        }
+    }
+    packets
+}
+
+fn number(frame: &AudioFrame<Bytes>) -> u32 {
+    u32::from_be_bytes(frame.buffer[..4].try_into().unwrap())
+}
+
+/// Hands every frame that comes out to `out`, as the stream does after a
+/// packet arrives or a while without one (`handle_timeout`), which looks
+/// for a packet to skip to when frames are late.
+fn drain(depayloader: &mut AudioDepayloader, skip: bool, out: &mut Vec<u32>) {
+    if skip {
+        depayloader.try_skip_samples().unwrap();
+    }
+    while let Some(frame) = depayloader.poll_frame().unwrap() {
+        out.push(number(&frame));
+    }
+}
+
+fn new_depayloader() -> AudioDepayloader {
+    AudioDepayloader::new(
+        AudioDepayloaderConfig {
+            encryption: None,
+            fec: true,
+        },
+        Arc::new(DisabledCryptoBackend),
+    )
+}
+
+/// Feeds every packet that `lost` keeps, and gives what came out.
+fn received(lost: impl Fn(u32, &[u8]) -> bool, skip: bool) -> (AudioDepayloader, Vec<u32>) {
+    let mut depayloader = new_depayloader();
+    let mut out = Vec::new();
+    for (number, packet) in &packets_past_the_wrap() {
+        if !lost(*number, packet) {
+            depayloader.handle_packet(packet).unwrap();
+            drain(&mut depayloader, skip, &mut out);
+        }
+    }
+    (depayloader, out)
+}
+
+#[test]
+fn silence_after_the_wrap_plays_nothing_old_again() {
+    let (mut depayloader, mut out) = received(|_, _| false, true);
+    let expected: Vec<u32> = (0..65616).collect();
+    assert_eq!(out, expected);
+
+    // The PC plays nothing: no packet comes, and the stream looks for one
+    // it could skip to, again and again.
+    for _ in 0..10 {
+        drain(&mut depayloader, true, &mut out);
+    }
+    assert_eq!(
+        out.len(),
+        expected.len(),
+        "nothing from before the wrap plays again"
+    );
+}
+
+#[test]
+fn a_packet_lost_just_before_the_wrap_does_not_stop_the_sound() {
+    // The last data packet before the wrap, and its block's recovery
+    // packets, are lost: it cannot be recovered, and the sound skips it.
+    let (_, out) = received(|number, _| number == 65535, true);
+    let expected: Vec<u32> = (0..65535).chain(65536..65616).collect();
+    assert_eq!(out, expected);
+}
+
+#[test]
+fn a_packet_lost_across_the_wrap_is_recovered() {
+    // The first data packet after the wrap is lost; its block's recovery
+    // packets bring it back.
+    let (_, out) = received(|number, packet| number == 65536 && packet[1] == 97, false);
+    assert_eq!(out, (0..65616).collect::<Vec<_>>());
+}

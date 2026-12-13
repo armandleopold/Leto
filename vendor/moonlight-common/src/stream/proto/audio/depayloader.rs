@@ -55,6 +55,20 @@ pub struct AudioDepayloaderConfig {
     pub encryption: Option<SunshineEncryption>,
 }
 
+/// Leto: whether sequence number `a` comes before `b`. Sequence numbers are
+/// sixteen bits and start again from zero after 65535, five and a half
+/// minutes of sound at 5 ms a packet: the one of two that is less than half
+/// the range behind the other comes first, as moonlight-common-c's
+/// `isBefore16` says. The commit compared them as plain numbers, so after
+/// the first wrap the last packets before it stayed in the queue as if
+/// still to come, and were played again whenever the sound paused: a
+/// crackle while the PC played nothing, until the stream was started again
+/// (Armand, 2026-12-13). A packet lost just before the wrap stopped the
+/// sound for good, every later one counted as too old.
+fn is_before(a: u16, b: u16) -> bool {
+    (a.wrapping_sub(b) as i16) < 0
+}
+
 #[derive(Debug, Clone)]
 struct DataPacket {
     timestamp: u32,
@@ -126,18 +140,17 @@ impl AudioDepayloader {
 
             // Cleanup old data
             // The minimum sequence number that we need to store for fec reconstruction
+            // Leto: in sequence order, across the wrap.
             let minimum_sequence_number = self
                 .current_sequence_number
-                .saturating_sub(RTP_AUDIO_DATA_SHARDS as u16);
+                .wrapping_sub(RTP_AUDIO_DATA_SHARDS as u16);
 
             self.data_packets
-                .retain(|sequence_number, _| *sequence_number >= minimum_sequence_number);
+                .retain(|sequence_number, _| !is_before(*sequence_number, minimum_sequence_number));
 
-            while self
-                .fec_packets
-                .pop_front_if(|packet| packet.header.base_sequence_number < minimum_sequence_number)
-                .is_some()
-            {}
+            self.fec_packets.retain(|packet| {
+                !is_before(packet.header.base_sequence_number, minimum_sequence_number)
+            });
 
             // -- Decrypt data if necessary
             if let Some(encrypted_output) = output.as_mut()
@@ -197,10 +210,13 @@ impl AudioDepayloader {
     ///
     /// IMPORTANT: After calling this function [AudioDepayloader::poll_sample] MUST be called to get the lowest packets.
     pub fn try_skip_samples(&mut self) -> Result<(), AudioDepayloaderError> {
-        let Some((next_data_sequence_number, _)) = self
+        // Leto: the nearest one at or after the current one, across the wrap.
+        let current = self.current_sequence_number;
+        let Some(next_data_sequence_number) = self
             .data_packets
-            .iter()
-            .find(|(sequence_number, _)| **sequence_number >= self.current_sequence_number)
+            .keys()
+            .filter(|sequence_number| !is_before(**sequence_number, current))
+            .min_by_key(|sequence_number| sequence_number.wrapping_sub(current))
         else {
             // We can't do anything without at least 2 data packets
             return Ok(());
@@ -254,9 +270,9 @@ impl AudioDepayloader {
 
         // -- Check data shards
         let data_shard1 = self.data_packets.get(&base_sequence_number);
-        let data_shard2 = self.data_packets.get(&(base_sequence_number + 1));
-        let data_shard3 = self.data_packets.get(&(base_sequence_number + 2));
-        let data_shard4 = self.data_packets.get(&(base_sequence_number + 3));
+        let data_shard2 = self.data_packets.get(&base_sequence_number.wrapping_add(1));
+        let data_shard3 = self.data_packets.get(&base_sequence_number.wrapping_add(2));
+        let data_shard4 = self.data_packets.get(&base_sequence_number.wrapping_add(3));
 
         let data_shards = data_shard1.is_some() as usize
             + data_shard2.is_some() as usize
@@ -316,7 +332,7 @@ impl AudioDepayloader {
         // Store the data shards back into the lists
         for (shard_index, data_shard) in shards[0..RTP_AUDIO_DATA_SHARDS].iter_mut().enumerate() {
             self.data_packets
-                .entry(base_sequence_number + shard_index as u16)
+                .entry(base_sequence_number.wrapping_add(shard_index as u16))
                 .or_insert_with(|| DataPacket {
                     timestamp: base_timestamp + (timestamp_increment * shard_index as u32),
                     // We just reconstructed all data shards
@@ -377,7 +393,7 @@ impl AudioDepayloader {
 
         // -- Handle packet
         if rtp_header.packet_type == RTP_PAYLOAD_TYPE_AUDIO {
-            if rtp_header.sequence_number < self.current_sequence_number {
+            if is_before(rtp_header.sequence_number, self.current_sequence_number) {
                 // Drop the packet because it is too old
                 return Ok(());
             }
@@ -392,13 +408,10 @@ impl AudioDepayloader {
 
             // Maybe this is a late data packet -> try fec recovery
             let fec_packet = self.fec_packets.iter().find(|packet| {
-                let sequence_number_range = packet.header.base_sequence_number
-                    ..(packet
-                        .header
-                        .base_sequence_number
-                        .saturating_add(RTP_AUDIO_DATA_SHARDS as u16));
-
-                sequence_number_range.contains(&rtp_header.sequence_number)
+                rtp_header
+                    .sequence_number
+                    .wrapping_sub(packet.header.base_sequence_number)
+                    < RTP_AUDIO_DATA_SHARDS as u16
             });
             if let Some(packet) = fec_packet {
                 self.try_reconstruct_fec_block(packet.header.base_sequence_number)?;
@@ -441,9 +454,10 @@ impl AudioDepayloader {
             }
 
             let base_sequence_number = fec_header.base_sequence_number;
-            if self.current_sequence_number
-                > (base_sequence_number.saturating_add(RTP_AUDIO_TOTAL_SHARDS as u16))
-            {
+            if is_before(
+                base_sequence_number.wrapping_add(RTP_AUDIO_TOTAL_SHARDS as u16),
+                self.current_sequence_number,
+            ) {
                 // Drop the packet because it is too old
                 return Ok(());
             }
