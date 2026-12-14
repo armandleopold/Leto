@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.0.17](https://github.com/armandleopold/Leto/compare/v0.0.16...v0.0.17) (2026-12-14)
+
+
+### Bug fixes
+
+* **android:** keep the Fire TV keyboard's Delete from closing the app ([#112](https://github.com/armandleopold/Leto/issues/112)) ([d842ea5](https://github.com/armandleopold/Leto/commit/d842ea564fec0c314869e40ef799049ff7d1d554))
+* open the window without a 3D graphics card, or say why it cannot ([#115](https://github.com/armandleopold/Leto/issues/115)) ([bbe3887](https://github.com/armandleopold/Leto/commit/bbe3887a28c811ed0027cb67034d136622b3337f))
+* stop the crackle in the sound while the PC plays nothing ([#113](https://github.com/armandleopold/Leto/issues/113)) ([c6a131e](https://github.com/armandleopold/Leto/commit/c6a131e7a21addd0b23ec85862bcf920fa4a7313))
+
 ## [0.0.16](https://github.com/armandleopold/Leto/compare/v0.0.15...v0.0.16) (2026-12-06)
 
 
