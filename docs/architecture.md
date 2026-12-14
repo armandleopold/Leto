@@ -293,7 +293,15 @@ What this first version does, and what it leaves for later:
   is less than half the bytes of the pixels, and the processor no longer
   spends 6 ms a picture at 1920 × 1200 making pixels. It needs OpenGL 3.1 or
   OpenGL ES 3: where the card offers less, or turns the program down, the
-  processor makes the pixels as before. With V-Sync on, each drawing first
+  processor makes the pixels as before. Where nothing gives the window
+  OpenGL 2 at all, as in a virtual machine with Windows' basic display
+  adapter, whose OpenGL stops at 1.1, the window draws through wgpu instead
+  (`apps/leto/src/drawing.rs`): on Direct3D 12, which Windows always has
+  with its card made of software (WARP), or on Vulkan. The pictures then
+  come through memory and the processor makes their pixels. When neither
+  opens the window, the log says what each said and Windows shows it in a
+  message box: before, the app ended without a word. `LETO_RENDERER=wgpu`
+  or `glow` in the app's environment keeps to one of the two. With V-Sync on, each drawing first
   waits until the card is done with the one before (`glFinish`), so that a
   picture never waits behind others to reach the screen: the driver would
   otherwise queue two or three, each a refresh later.

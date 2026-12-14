@@ -10,6 +10,8 @@ mod backend;
 #[cfg(not(target_arch = "wasm32"))]
 mod clipboard;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod drawing;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod host;
 mod input;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -44,9 +46,9 @@ pub fn run_desktop() -> eframe::Result {
     }
 
     // The app has no terminal on Windows: what it says goes to a file.
-    if let Ok(settings) = leto_client::default_directory() {
-        leto_client::logs::start("leto", &settings);
-    }
+    let log = leto_client::default_directory()
+        .ok()
+        .and_then(|settings| leto_client::logs::start("leto", &settings));
 
     // One Leto at a time: started again, it shows the one that runs, even
     // put away beside the clock, and opens no window of its own.
@@ -62,10 +64,64 @@ pub fn run_desktop() -> eframe::Result {
         }
         Err(_) => None,
     };
+    // Taken by the window that opens: one that could not open leaves it
+    // to the next way of drawing.
+    let first = std::cell::RefCell::new(first);
 
     // V-Sync is chosen once, before the window opens.
     let settings = settings::load();
 
+    let order = drawing::order(std::env::var(drawing::VARIABLE).ok().as_deref());
+    let ended = drawing::run(&order, |renderer| {
+        let app_made = std::cell::Cell::new(false);
+        let result = eframe::run_native(
+            leto_core::brand::NAME,
+            native_options(renderer, settings.vsync),
+            Box::new(|cc| {
+                app_made.set(true);
+                log::info!("the window draws with {}", drawn_with(cc));
+                if let Some(first) = first.borrow_mut().take() {
+                    first.listen(shower(cc));
+                }
+                Ok(Box::new(app::LetoApp::new(cc, settings.clone())))
+            }),
+        );
+        drawing::Opened { result, app_made: app_made.get() }
+    });
+
+    match ended {
+        drawing::Ended::Ran(result) => {
+            if let Err(error) = &result {
+                log::error!("Leto's window ended on an error: {error}");
+            }
+            result
+        }
+        drawing::Ended::Unopened(unopened) => {
+            let tried = unopened.lines();
+            log::error!("Leto cannot open its window. What was tried:\n{tried}");
+            let log = log.map_or_else(String::new, |log| {
+                format!("\n\nThe log tells more: {}", log.display())
+            });
+            leto_system::alert::show(
+                leto_core::brand::NAME,
+                &format!(
+                    "Leto cannot open its window: nothing on this computer draws it in 3D, \
+                     neither OpenGL nor Direct3D. A virtual machine with Windows' basic \
+                     display adapter can be like that, until it is given a graphics card or \
+                     3D acceleration.\n\nWhat was tried:\n{tried}{log}"
+                ),
+            );
+            Err(eframe::Error::AppCreation(
+                format!("no way to draw the window opened it:\n{tried}").into(),
+            ))
+        }
+    }
+}
+
+/// The window's options, drawn with `renderer`. With `vsync`, a picture
+/// waits for the screen.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn native_options(renderer: eframe::Renderer, vsync: bool) -> eframe::NativeOptions {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!(
         "../../../assets/brand/png/leto-icon-256.png"
     ))
@@ -82,19 +138,38 @@ pub fn run_desktop() -> eframe::Result {
         // A stream needs Ctrl+C and Ctrl+V as keys, for the PC. Leto's own
         // text fields get them back through `clipboard`.
         clipboard_shortcuts: false,
+        renderer,
         ..Default::default()
     };
-    options.glow_options.vsync = settings.vsync;
+    options.glow_options.vsync = vsync;
+    options.wgpu_options.surface.present_mode = if vsync {
+        eframe::wgpu::PresentMode::AutoVsync
+    } else {
+        eframe::wgpu::PresentMode::AutoNoVsync
+    };
+    options
+}
 
-    eframe::run_native(
-        leto_core::brand::NAME,
-        options,
-        Box::new(move |cc| {
-            if let Some(first) = first {
-                first.listen(shower(cc));
-            }
-            Ok(Box::new(app::LetoApp::new(cc, settings)))
-        }),
+/// What the window draws with, for the log: the graphics card, or the card
+/// made of software, and through what.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn drawn_with(cc: &eframe::CreationContext<'_>) -> String {
+    if cc.gl.is_some() {
+        return "OpenGL".to_owned();
+    }
+    cc.wgpu_render_state.as_ref().map_or_else(
+        || "nothing known".to_owned(),
+        |state| {
+            let adapter = state.adapter.get_info();
+            format!(
+                "wgpu on {} ({:?}, {:?}, driver {} {})",
+                adapter.name,
+                adapter.backend,
+                adapter.device_type,
+                adapter.driver,
+                adapter.driver_info
+            )
+        },
     )
 }
 

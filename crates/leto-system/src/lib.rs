@@ -14,6 +14,7 @@
 
 #![allow(unsafe_code)]
 
+pub mod alert;
 pub mod awake;
 pub mod bars;
 #[cfg(target_os = "android")]
