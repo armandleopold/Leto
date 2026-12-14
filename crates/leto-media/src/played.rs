@@ -8,7 +8,10 @@
 //! into packets and encodes each with Opus, at a steady size.
 //!
 //! An output that plays nothing hands nothing over, and a device that gets
-//! nothing cannot tell silence from a lost PC: silence is sent then.
+//! nothing cannot tell silence from a lost PC: silence is sent then. Sound
+//! and silence go through the same encoder: Opus carries over from one
+//! packet to the next, and a packet from another encoder is heard as a
+//! click wherever the two meet.
 //!
 //! Only Windows hands over what it plays for now.
 
@@ -36,7 +39,7 @@ pub const PLAYED_RATE: u32 = 48_000;
 /// No Opus packet is longer than this.
 const LARGEST_PACKET: usize = 1500;
 
-/// Packets that wait for whoever sends them, at most. More than that and
+/// Pieces of sound that wait for whoever sends them, at most. More than that and
 /// nobody is taking them: the newest are dropped.
 const WAITING: usize = 64;
 
@@ -153,10 +156,8 @@ fn encoder(bitrate: u32) -> Result<OpusEncoder, Error> {
 /// What the output's thread works with.
 struct Capture {
     mixer: Mixer,
-    encoder: OpusEncoder,
     samples: Vec<f32>,
-    packet: Vec<u8>,
-    packets: SyncSender<Vec<u8>>,
+    pieces: SyncSender<Vec<f32>>,
 }
 
 impl Capture {
@@ -165,15 +166,11 @@ impl Capture {
         T: SizedSample,
         f32: FromSample<T>,
     {
-        let Self { mixer, encoder, samples, packet, packets } = self;
+        let Self { mixer, samples, pieces } = self;
         samples.clear();
         samples.extend(captured.iter().map(|sample| f32::from_sample_(*sample)));
-        let piece = mixer.piece;
-        mixer.push(samples, |sound| match encoder.encode(sound, piece, packet) {
-            // A full queue means nobody listens at this moment.
-            Ok(length) => drop(packets.try_send(packet[..length].to_vec())),
-            Err(error) => log::debug!("a moment of the PC's sound was not encoded: {error}"),
-        });
+        // A full queue means nobody listens at this moment.
+        mixer.push(samples, |sound| drop(pieces.try_send(sound.to_vec())));
     }
 }
 
@@ -181,13 +178,13 @@ impl Capture {
 ///
 /// Capturing starts when this is opened and stops when it is dropped.
 pub struct Played {
-    packets: Receiver<Vec<u8>>,
+    pieces: Receiver<Vec<f32>>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
     /// The packet last given.
     packet: Vec<u8>,
-    /// Encodes silence while the output plays nothing.
-    quiet: OpusEncoder,
+    /// Encodes the sound, and silence while the output plays nothing.
+    encoder: OpusEncoder,
     silence: Vec<f32>,
     /// The last packet given was silence.
     was_quiet: bool,
@@ -206,7 +203,7 @@ impl Played {
         if piece == 0 {
             return Err(Error::Speaker("a packet of sound lasts no time at all".to_owned()));
         }
-        let (send, packets) = mpsc::sync_channel(WAITING);
+        let (send, pieces) = mpsc::sync_channel(WAITING);
         let (tell, told) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let name = name.map(str::to_owned);
@@ -217,7 +214,7 @@ impl Played {
             .spawn({
                 let stop = Arc::clone(&stop);
                 move || {
-                    let stream = match capture(name.as_deref(), bitrate, piece, send) {
+                    let stream = match capture(name.as_deref(), piece, send) {
                         Ok(stream) => stream,
                         Err(error) => {
                             let _ = tell.send(Err(error));
@@ -238,11 +235,11 @@ impl Played {
             Err(_) => return Err(Error::Speaker("the sound of this PC did not start".to_owned())),
         }
         Ok(Self {
-            packets,
+            pieces,
             stop,
             thread: Some(thread),
             packet: Vec::new(),
-            quiet: encoder(bitrate)?,
+            encoder: encoder(bitrate)?,
             silence: vec![0.0; piece * 2],
             was_quiet: false,
             lasts,
@@ -256,20 +253,23 @@ impl Played {
         // After silence, more of it is due a packet's time later. After
         // sound, the output may only be late.
         let patience = if self.was_quiet { self.lasts } else { QUIET_AFTER };
-        match self.packets.recv_timeout(patience) {
-            Ok(packet) => {
-                self.packet = packet;
-                self.was_quiet = false;
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                self.packet.resize(LARGEST_PACKET, 0);
-                let samples = self.silence.len() / 2;
-                let length = self.quiet.encode(&self.silence, samples, &mut self.packet).ok()?;
-                self.packet.truncate(length);
-                self.was_quiet = true;
-            }
+        let piece = match self.pieces.recv_timeout(patience) {
+            Ok(piece) => Some(piece),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return None,
-        }
+        };
+        self.was_quiet = piece.is_none();
+        let sound = piece.as_deref().unwrap_or(&self.silence);
+        let samples = self.silence.len() / 2;
+        self.packet.resize(LARGEST_PACKET, 0);
+        let length = match self.encoder.encode(sound, samples, &mut self.packet) {
+            Ok(length) => length,
+            Err(error) => {
+                log::debug!("a moment of the PC's sound was not encoded: {error}");
+                self.encoder.encode(&self.silence, samples, &mut self.packet).ok()?
+            }
+        };
+        self.packet.truncate(length);
         Some(&self.packet)
     }
 }
@@ -287,22 +287,15 @@ impl Drop for Played {
 /// Starts capturing what an output plays.
 fn capture(
     name: Option<&str>,
-    bitrate: u32,
     piece: usize,
-    packets: SyncSender<Vec<u8>>,
+    pieces: SyncSender<Vec<f32>>,
 ) -> Result<cpal::Stream, Error> {
     let device = endpoints::output(name)?;
     // What the output mixes everything it plays into: the only form
     // Windows hands it over in.
     let mixed = device.default_output_config().map_err(played_error)?;
     let (rate, channels) = (mixed.sample_rate(), usize::from(mixed.channels()));
-    let capture = Capture {
-        mixer: Mixer::new(rate, channels, piece),
-        encoder: encoder(bitrate)?,
-        samples: Vec::new(),
-        packet: vec![0; LARGEST_PACKET],
-        packets,
-    };
+    let capture = Capture { mixer: Mixer::new(rate, channels, piece), samples: Vec::new(), pieces };
     let config = mixed.config();
     let stream = match mixed.sample_format() {
         SampleFormat::F32 => build::<f32>(&device, config, capture),

@@ -828,7 +828,16 @@ fn process_input(
             debug_assert!(!buffer.is_null());
 
             let byte_count = frames_available as usize * stream.bytes_per_frame as usize;
-            let data = if stream.sample_format == SampleFormat::I24 {
+            // Leto: a packet flagged silent is silence, whatever its bytes
+            // hold. Windows says to ignore them, and in loopback while
+            // nothing plays they are left over, heard as crackling.
+            let silence;
+            let data = if flags & Audio::AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                // Eight-byte words, so that the zeros line up for any
+                // sample format.
+                silence = vec![0u64; byte_count.div_ceil(size_of::<u64>())];
+                silence.as_ptr().cast_mut().cast()
+            } else if stream.sample_format == SampleFormat::I24 {
                 // WASAPI stores i24 in the upper bits
                 let source_data =
                     slice::from_raw_parts(buffer.cast(), byte_count / size_of::<i32>());

@@ -83,6 +83,16 @@ Each is marked with a comment that starts with `Leto:`.
   late, a packet at a time, and the speakers ran dry several times a second
   while the picture played on (2026-11-22). The commit left them at the
   default priority.
+- `src/stream/proto/audio/depayloader.rs` (`is_before`): sound packets
+  are put in order across the wrap of their sixteen-bit numbers, which
+  comes after five and a half minutes of sound, as moonlight-common-c's
+  `isBefore16` does. The commit compared them as plain numbers: after the
+  first wrap the last packets before it stayed queued as if still to come
+  and played again every time the sound paused, a crackle while the PC
+  played nothing until the stream was started again (Armand, 2026-12-13);
+  a packet lost just before the wrap stopped the sound for good. Tests at
+  the end of `depayloader_tests.rs`, which do not build here either: they
+  were run with `src/test.rs` and `enet.rs`'s tests patched to build.
 - `src/high/std.rs` (`pair`): before pairing, one step out of order makes
   the host drop an attempt that never got its PIN. Sunshine and Apollo keep
   one such attempt under the unique id every Moonlight client shares, and
