@@ -110,22 +110,18 @@ jobs:
             os: ubuntu-22.04
             platform: linux-x86_64
             exe: ""
-          - name: macOS
-            os: macos-latest
-            platform: macos-arm64
-            exe: ""
     runs-on: ${{ matrix.os }}
     # SignPath fetches the unsigned Windows files from this run's artifacts.
     permissions:
       contents: read
       actions: read
-    env:
+    env: &desktop-env
       ARCHIVE: leto-${{ needs.version.outputs.version }}-${{ matrix.platform }}
       # Signing is skipped where its secrets are not set. docs/signing.md
       # says how to get each of them.
       SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
-    steps:
+    steps: &desktop-steps
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
@@ -264,6 +260,57 @@ jobs:
           path: ${{ env.ARCHIVE }}.*
           if-no-files-found: error
 
+  # The same build on macOS, in a job of its own: GitHub can leave a macOS
+  # job queued for an hour or more when it has no runner free, and the
+  # other files must not wait for it. It attaches its archive to the
+  # release itself, after the others, and adds its line to SHA256SUMS.txt.
+  macos:
+    name: Build (macOS)
+    needs: [version, web]
+    strategy:
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            platform: macos-arm64
+            exe: ""
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
+    env: *desktop-env
+    steps: *desktop-steps
+
+  attach-macos:
+    name: Attach the macOS files to the release
+    needs: [version, macos, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-arm64
+          path: out
+      - name: Attest where the file comes from
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/*
+      - name: Attach it, with its line in SHA256SUMS.txt
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir sums
+          cd out
+          name=$(ls)
+          grep -v "  $name\$" ../sums/SHA256SUMS.txt > SHA256SUMS.txt || true
+          sha256sum "$name" >> SHA256SUMS.txt
+          sort -k 2 -o SHA256SUMS.txt SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" "$name" SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+
   # A phone only installs an update signed with the same key as the version
   # it has. With the ANDROID_KEYSTORE_BASE64 and ANDROID_KEY_PASSWORD secrets
   # every release is signed with that one key; without them each release
@@ -372,13 +419,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
+      # Every artifact but the macOS one, which a later job attaches.
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: "{web,android,windows-x86_64,linux-x86_64}"
       - name: Gather the files
         run: |
           mkdir out
-          cp artifacts/windows-x86_64/* artifacts/linux-x86_64/* artifacts/macos-arm64/* artifacts/android/* out/
+          cp artifacts/windows-x86_64/* artifacts/linux-x86_64/* artifacts/android/* out/
           (cd artifacts/web && zip -qr "../../out/leto-$VERSION-web.zip" .)
           # Leto is GPL-3.0 and includes GPL code of other projects, so
           # whoever gets a build is offered the source it was built from.
