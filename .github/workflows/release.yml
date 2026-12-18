@@ -104,6 +104,13 @@ jobs:
             os: windows-latest
             platform: windows-x86_64
             exe: .exe
+          # Windows on Arm (Snapdragon X and the like), built natively on an
+          # Arm runner: it runs faster and spends less battery than the x64
+          # build does under Windows' translation.
+          - name: Windows arm64
+            os: windows-11-arm
+            platform: windows-arm64
+            exe: .exe
           # The oldest supported Ubuntu runner, so the build runs on as many
           # distributions as it can (glibc is only ever compatible upwards).
           - name: Linux
@@ -125,6 +132,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
+      # The Windows Arm runner's image may come without rustup.
+      - name: Install rustup
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: pwsh
+        run: ./.github/scripts/install-rustup.ps1
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -136,8 +148,10 @@ jobs:
       - name: Install NASM
         if: runner.os == 'macOS'
         run: brew install nasm
+      # On Arm the codec has no assembly routines for Windows' compiler, so
+      # NASM would not be used.
       - name: Install NASM
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.arch != 'ARM64'
         shell: pwsh
         run: |
           choco install nasm --yes --no-progress
@@ -152,7 +166,7 @@ jobs:
         if: runner.os == 'Windows' && env.SIGNPATH_API_TOKEN != ''
         uses: actions/upload-artifact@v7
         with:
-          name: windows-unsigned
+          name: windows-unsigned-${{ matrix.platform }}
           path: |
             target/release/leto.exe
             target/release/leto-cli.exe
@@ -423,11 +437,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-          pattern: "{web,android,windows-x86_64,linux-x86_64}"
+          pattern: "{web,android,windows-x86_64,windows-arm64,linux-x86_64}"
       - name: Gather the files
         run: |
           mkdir out
-          cp artifacts/windows-x86_64/* artifacts/linux-x86_64/* artifacts/android/* out/
+          cp artifacts/windows-x86_64/* artifacts/windows-arm64/* artifacts/linux-x86_64/* artifacts/android/* out/
           (cd artifacts/web && zip -qr "../../out/leto-$VERSION-web.zip" .)
           # Leto is GPL-3.0 and includes GPL code of other projects, so
           # whoever gets a build is offered the source it was built from.

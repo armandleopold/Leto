@@ -66,6 +66,24 @@ jobs:
           # is set up on it, tried, and taken away (apps/leto/tests).
           LETO_TRY_SERVICE: "1"
 
+  # The same tests on Windows on Arm (Snapdragon X and the like), which
+  # gets a build of its own. The runner may come without rustup.
+  windows-arm:
+    name: Tests (Windows arm64)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup
+        shell: pwsh
+        run: ./.github/scripts/install-rustup.ps1
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo xtask test
+        env:
+          LETO_TRY_SERVICE: "1"
+
   # macOS runners are the most expensive, so real tests there run on `main`
   # and on demand. Pull requests still compile-check macOS from Linux.
   macos:
