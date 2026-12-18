@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.0.18](https://github.com/armandleopold/Leto/compare/v0.0.17...v0.0.18) (2026-12-18)
+
+
+### Bug fixes
+
+* **tunnel:** read the WireGuard QR code in a webcam's soft picture ([#118](https://github.com/armandleopold/Leto/issues/118)) ([ea6a14d](https://github.com/armandleopold/Leto/commit/ea6a14d0cf7704e7a4bb988ce110b132b1e3d5d3))
+
 ## [0.0.17](https://github.com/armandleopold/Leto/compare/v0.0.16...v0.0.17) (2026-12-14)
 
 
