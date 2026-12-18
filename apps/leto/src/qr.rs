@@ -43,21 +43,31 @@ impl Grey {
 
     /// Halves the picture until no side is larger than [`LARGEST_SIDE`].
     fn small_enough(mut self) -> Self {
-        while self.width.max(self.height) > LARGEST_SIDE && self.width >= 2 && self.height >= 2 {
-            let (width, height) = (self.width / 2, self.height / 2);
-            let mut pixels = Vec::with_capacity(width * height);
-            for y in 0..height {
-                for x in 0..width {
-                    let at = |dx: usize, dy: usize| {
-                        u16::from(self.pixels[(2 * y + dy) * self.width + 2 * x + dx])
-                    };
-                    let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
-                    pixels.push((sum / 4) as u8);
-                }
-            }
-            self = Self { width, height, pixels };
+        while self.width.max(self.height) > LARGEST_SIDE {
+            let Some(half) = self.halved() else { break };
+            self = half;
         }
         self
+    }
+
+    /// The picture at half its width and height, each pixel the mean of
+    /// four: `None` when it is too small for that.
+    fn halved(&self) -> Option<Self> {
+        if self.width < 2 || self.height < 2 {
+            return None;
+        }
+        let (width, height) = (self.width / 2, self.height / 2);
+        let mut pixels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            for x in 0..width {
+                let at = |dx: usize, dy: usize| {
+                    u16::from(self.pixels[(2 * y + dy) * self.width + 2 * x + dx])
+                };
+                let sum = at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1);
+                pixels.push((sum / 4) as u8);
+            }
+        }
+        Some(Self { width, height, pixels })
     }
 }
 
@@ -65,25 +75,45 @@ fn luma(r: u8, g: u8, b: u8) -> u8 {
     ((u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000) as u8
 }
 
-/// Looks for QR codes in `grey`: `None` when there is none it can read.
-/// A WireGuard file wins over any other code beside it.
+/// Looks for a QR code in `grey`: `None` when there is none it can read.
+///
+/// A webcam's picture is never quite sharp, the less so for a code held
+/// close to it: the edges of the squares in its corners are soft. A reader
+/// that wants them crisp, as rqrr did, sees no code at all there. ZXing's
+/// way finds it, and reads it mirrored or turned. A picture that gives
+/// nothing is tried once more at half its size, where a blur is half as
+/// wide.
 pub fn read(grey: &Grey) -> Option<Found> {
-    if grey.pixels.len() < grey.width * grey.height {
+    if grey.width == 0 || grey.height == 0 || grey.pixels.len() < grey.width * grey.height {
         return None;
     }
-    let mut prepared =
-        rqrr::PreparedImage::prepare_from_greyscale(grey.width, grey.height, |x, y| {
-            grey.pixels[y * grey.width + x]
-        });
-    let mut found = None;
-    for grid in prepared.detect_grids() {
-        let Ok((_, text)) = grid.decode() else { continue };
-        if is_wireguard(&text) {
-            return Some(Found::WireGuard(text));
-        }
-        found = Some(Found::Other);
-    }
-    found
+    read_once(grey).or_else(|| {
+        let half = grey.halved()?;
+        read_once(&half)
+    })
+}
+
+fn read_once(grey: &Grey) -> Option<Found> {
+    let (Ok(width), Ok(height)) = (u32::try_from(grey.width), u32::try_from(grey.height)) else {
+        return None;
+    };
+    let pixels = grey.pixels[..grey.width * grey.height].to_vec();
+    // A reader that breaks on an odd picture must not take the camera's
+    // thread, nor the window, with it.
+    let text = std::panic::catch_unwind(move || {
+        let mut hints = rxing::DecodeHints { TryHarder: Some(true), ..Default::default() };
+        rxing::helpers::detect_in_luma_with_hints(
+            pixels,
+            width,
+            height,
+            Some(rxing::BarcodeFormat::QR_CODE),
+            &mut hints,
+        )
+        .ok()
+        .map(|found| found.getText().to_owned())
+    })
+    .ok()??;
+    Some(if is_wireguard(&text) { Found::WireGuard(text) } else { Found::Other })
 }
 
 /// The text is a WireGuard file, as far as one can tell without trying it:
@@ -224,6 +254,56 @@ mod tests {
         let picture = photo(FILE, 6, 300, 80, [1280, 720]);
         let found = read(&Grey::of_colors(&picture));
         assert_eq!(found, Some(Found::WireGuard(FILE.to_owned())));
+    }
+
+    /// `picture` as a webcam sees a code held close to it: soft, each
+    /// pixel the mean of those up to `reach` away, and maybe mirrored.
+    fn soft(picture: &egui::ColorImage, reach: usize, mirrored: bool) -> egui::ColorImage {
+        let [width, height] = picture.size;
+        let grey: Vec<u32> = picture.pixels.iter().map(|color| u32::from(color.r())).collect();
+        // Twice a box: close to the blur of a lens out of focus.
+        let mut blurred = grey;
+        for _ in 0..2 {
+            let mut across = vec![0; width * height];
+            for y in 0..height {
+                for x in 0..width {
+                    let (from, to) = (x.saturating_sub(reach), (x + reach).min(width - 1));
+                    let sum: u32 = (from..=to).map(|x| blurred[y * width + x]).sum();
+                    across[y * width + x] = sum / (to - from + 1) as u32;
+                }
+            }
+            for y in 0..height {
+                for x in 0..width {
+                    let (from, to) = (y.saturating_sub(reach), (y + reach).min(height - 1));
+                    let sum: u32 = (from..=to).map(|y| across[y * width + x]).sum();
+                    blurred[y * width + x] = sum / (to - from + 1) as u32;
+                }
+            }
+        }
+        let pixels = (0..width * height)
+            .map(|at| {
+                let (x, y) = (at % width, at / width);
+                let x = if mirrored { width - 1 - x } else { x };
+                let level = blurred[y * width + x] as u8;
+                egui::Color32::from_rgb(level, level, level)
+            })
+            .collect();
+        egui::ColorImage::new(picture.size, pixels)
+    }
+
+    #[test]
+    fn a_soft_webcam_picture_of_the_code_still_reads() {
+        // What Armand saw: the camera shows the code in the frame, and
+        // nothing happens. rqrr found no code in any of these.
+        let sharp = photo(FILE, 7, 340, 60, [1280, 720]);
+        for (reach, mirrored) in [(1, false), (2, false), (3, false), (2, true)] {
+            let picture = soft(&sharp, reach, mirrored);
+            assert_eq!(
+                read(&Grey::of_colors(&picture)),
+                Some(Found::WireGuard(FILE.to_owned())),
+                "blurred {reach} pixels, mirrored: {mirrored}"
+            );
+        }
     }
 
     #[test]
