@@ -862,8 +862,10 @@ The QR code is the one WireGuard servers and the WireGuard app show to add
 a phone: the whole file, as text. "Scan a QR code" on the tunnel's card
 turns the camera to it, the one on the back of a phone, the chosen one on
 a computer, and shows what it sees, not mirrored. A thread of its own reads
-the pictures (`apps/leto/src/qr.rs`, with `rqrr`), one at a time and at
-most 1280 pixels a side, so the camera never waits. A code that holds a
+the pictures (`apps/leto/src/qr.rs`, with `rxing`, a port of ZXing), one
+at a time and at most 1280 pixels a side, so the camera never waits. rqrr,
+used before, found no code at all once its edges were a little soft, as in
+any webcam's picture. A code that holds a
 WireGuard file (an `[Interface]` line) fills the form, where the person
 looks at it and chooses to use it; another code only says so, and the
 camera goes on looking. A picture of the code dropped on the window (PNG or
