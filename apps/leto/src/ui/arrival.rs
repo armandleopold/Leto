@@ -56,19 +56,18 @@ pub fn logo(painter: &Painter, center: Pos2, size: f32, time: f64) {
     #[allow(clippy::cast_possible_truncation)]
     let time = time as f32;
 
-    // A slow halo breathing around the sun, under everything.
-    let breath = 0.5 - 0.5 * (time * TAU / 1.6).cos();
-    let sun_at = at(70.0, 49.0);
-    for ring in 0..4_u8 {
-        let grow = f32::from(ring) * 5.0 + breath * 6.0;
-        let alpha = (36.0 - f32::from(ring) * 8.0) * (0.6 + 0.4 * breath);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        painter.circle_filled(sun_at, (19.0 + grow) * unit, sun.gamma_multiply(alpha / 255.0));
-    }
     // The moon, then its bite in the colour of what is around it.
     painter.circle_filled(at(55.0, 64.0), 39.0 * unit, moon);
     painter.circle_filled(at(68.0, 51.0), 31.0 * unit, Color32::BLACK);
-    // The sun, beating gently.
+    // A slow halo breathing around the sun, inside the bite, and the sun
+    // beating gently in it.
+    let breath = 0.5 - 0.5 * (time * TAU / 1.6).cos();
+    let sun_at = at(70.0, 49.0);
+    for ring in (1..4_u8).rev() {
+        let grow = f32::from(ring) * (2.0 + 2.0 * breath);
+        let alpha = (0.10 + 0.08 * breath) / f32::from(ring);
+        painter.circle_filled(sun_at, (18.0 + grow) * unit, sun.gamma_multiply(alpha));
+    }
     painter.circle_filled(sun_at, (17.5 + 1.5 * breath) * unit, sun);
 
     // A small light going round, as a spinner does, on a faint track.
