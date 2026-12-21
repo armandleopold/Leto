@@ -247,8 +247,12 @@ fn a_pc_behind_wireguard_is_found_paired_and_streamed_through_leto_s_tunnel() {
         let tally = counter.tally();
         tally.frames >= 15 && tally.audio_packets >= 40
     });
+    // Pictures are sent before the control connection is up, which takes
+    // longer through the tunnel on a slow runner.
+    wait_for("the host to see the client's control connection", || {
+        home.host.stream_report().is_some_and(|report| report.connected)
+    });
     let report = home.host.stream_report().expect("the host is streaming");
-    assert!(report.connected);
     assert_eq!((report.width, report.height), (320, 180));
     session.stop();
     wait_for("the stream to wind down", || counter.tally().stopped);
