@@ -68,7 +68,12 @@ mod desktop {
     pub fn watch(ctx: &Context) {
         // A key taken for the stream is passed on at the next frame.
         let ctx = ctx.clone();
-        keyboard::set_wake(move || ctx.request_repaint());
+        keyboard::set_wake({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
+        // And so is a gesture on the touchpad.
+        leto_system::touchpad::set_wake(move || ctx.request_repaint());
     }
 
     /// Leaves every key to the stream, the system's shortcuts too, or gives
