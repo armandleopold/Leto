@@ -1,2 +1,20 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The stream's pictures, sound and inputs are deciphered with AES (AES-GCM,
+# and AES-CBC for the sound) by RustCrypto's crates. On 64-bit Arm they use
+# the processor's AES and PMULL instructions only when asked by these
+# flags, and otherwise work it out in plain code, many times slower
+# (`aes`, `polyval`). Every 64-bit Arm phone, Mac and Windows PC Leto runs
+# on has them, and the crates still check at run time where the system lets
+# them: Linux, Android and Apple's systems.
+[target.'cfg(target_arch = "aarch64")']
+rustflags = ["--cfg", "aes_armv8", "--cfg", "polyval_armv8"]
+
+# Windows lets no program ask the processor what it has, so the crates
+# above use what the build says it may. Windows 11 24H2 and later need
+# Armv8.1 (atomic instructions, CRC32), and every Windows PC on Arm
+# (Snapdragon, Microsoft SQ) has the cryptography extension (AES, SHA).
+# Cargo adds these flags to the ones above.
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+v8.1a,+aes,+sha2"]
