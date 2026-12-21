@@ -1,6 +1,6 @@
-//! Where the camera, the microphone and the sound output of this device are
-//! chosen and tried out, with no PC involved: what the camera shows, whether
-//! the microphone hears, and where sound plays.
+//! The camera, the microphone and the sound output of this device, chosen
+//! and tried out in the settings with no PC involved: what the camera shows,
+//! whether the microphone hears, and where sound plays.
 
 use egui::{
     Align, Color32, Layout, Painter, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions,
@@ -15,12 +15,9 @@ use crate::{
     theme,
 };
 
-/// The page's name. In a browser, which chooses the devices itself, it is
-/// about the camera and the microphone only.
-#[cfg(not(target_arch = "wasm32"))]
-pub const NAME: &str = "Camera, microphone and sound";
-#[cfg(target_arch = "wasm32")]
-pub const NAME: &str = "Camera and microphone";
+/// The name of the section that tries the camera and the microphone, for
+/// the button that opens it.
+pub const NAME: &str = "Camera & microphone";
 
 /// The choice that leaves the camera to Leto: the first one that films in
 /// colour.
@@ -86,6 +83,7 @@ pub struct Asked {
     pub test_sound: bool,
 }
 
+/// The camera and the microphone of this device, chosen and tried.
 /// `heard` is how loud the microphone is, from 0 to 1, while it captures.
 pub fn show(
     ui: &mut Ui,
@@ -94,27 +92,9 @@ pub fn show(
     preview: &Preview,
     heard: Option<f32>,
     choices: Choices<'_>,
-    now: f64,
 ) -> Asked {
     let mut asked = Asked::default();
-    if widgets::back_button(ui, "PCs").clicked() || widgets::back_asked(ui) {
-        state.back(now);
-        return asked;
-    }
-    ui.add_space(4.0);
-    widgets::title(ui, NAME);
-    let about = if choices.names.is_some() {
-        "Choose the camera, microphone and sound output Leto uses, and check them: see what the \
-         camera shows, that the microphone hears you, and where sound plays. Nothing leaves \
-         this device from here."
-    } else {
-        "See what your camera shows and check that your microphone hears you. Nothing leaves \
-         this device from here."
-    };
-    ui.add(egui::Label::new(widgets::dim(about)).wrap());
-    ui.add_space(8.0);
-
-    let Choices { chosen, names, chime } = choices;
+    let Choices { chosen, names, chime: _ } = choices;
     let mut switched = None;
     let mut camera = |ui: &mut Ui, asked: &mut Asked| {
         let cameras = names.map(|names| names.cameras.as_deref());
@@ -128,7 +108,7 @@ pub fn show(
         }
     };
     let mut microphone_switched = None;
-    let mut sound = |ui: &mut Ui, asked: &mut Asked| {
+    let mut microphone = |ui: &mut Ui, asked: &mut Asked| {
         let microphones = names.map(|names| names.microphones.as_slice());
         let pressed = microphone_card(
             ui,
@@ -145,10 +125,6 @@ pub fn show(
             }
             Pressed::Choice | Pressed::Nothing => {}
         }
-        if let Some(names) = names {
-            ui.add_space(GAP - ui.spacing().item_spacing.y);
-            sound_card(ui, &mut chosen.speakers, &names.speakers, chime, asked);
-        }
     };
     let width = ui.available_width();
     if width >= SIDE_BY_SIDE {
@@ -156,15 +132,27 @@ pub fn show(
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             column(ui, left, |ui| camera(ui, &mut asked));
-            column(ui, width - GAP - left, |ui| sound(ui, &mut asked));
+            column(ui, width - GAP - left, |ui| microphone(ui, &mut asked));
         });
     } else {
         camera(ui, &mut asked);
         ui.add_space(GAP - ui.spacing().item_spacing.y);
-        sound(ui, &mut asked);
+        microphone(ui, &mut asked);
     }
     for device in [switched, microphone_switched].into_iter().flatten() {
         state.switch_device(device);
+    }
+    ui.add_space(GAP - ui.spacing().item_spacing.y);
+    asked
+}
+
+/// Where the sound of the PCs plays, where Leto chooses it: a browser
+/// plays where the system says.
+pub fn sound(ui: &mut Ui, choices: Choices<'_>) -> Asked {
+    let mut asked = Asked::default();
+    if let Some(names) = choices.names {
+        sound_card(ui, &mut choices.chosen.speakers, &names.speakers, choices.chime, &mut asked);
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
     }
     asked
 }
@@ -506,7 +494,10 @@ mod tests {
                 let mut output = ctx.run_ui(input, |ui| {
                     let choices = Choices { chosen: &mut kept, names, chime };
                     let preview = Preview::default();
-                    asked = Some(show(ui, &mut state, &devices, &preview, Some(0.4), choices, 0.0));
+                    asked = Some(show(ui, &mut state, &devices, &preview, Some(0.4), choices));
+                    let choices = Choices { chosen: &mut kept, names, chime };
+                    let sounded = sound(ui, choices);
+                    assert_eq!(sounded, Asked::default());
                 });
                 // Nothing draws the frame: its textures go nowhere.
                 output.textures_delta.clear();

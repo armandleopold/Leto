@@ -136,6 +136,12 @@ pub fn back(painter: &Painter, rect: Rect, color: Color32) {
     painter.line(points, stroke(rect, color));
 }
 
+/// An arrowhead pointing right: forward, into what it is on.
+pub fn forward(painter: &Painter, rect: Rect, color: Color32) {
+    let points = vec![at(rect, 0.38, 0.14), at(rect, 0.72, 0.5), at(rect, 0.38, 0.86)];
+    painter.line(points, stroke(rect, color));
+}
+
 /// Three dots: more actions.
 pub fn more(painter: &Painter, rect: Rect, color: Color32) {
     for x in [0.14, 0.5, 0.86] {

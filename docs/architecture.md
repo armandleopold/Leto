@@ -215,6 +215,13 @@ its screen's size but not its pace: it gets 60, lying down.
 
 Those are the defaults, and the settings change them, after Moonlight's
 (`settings.rs`, drawn by `ui/settings.rs` behind the cog on the list of PCs).
+Every setting of the app is there, in sections: Picture, Sound, Camera &
+microphone, Keyboard & mouse, Gamepads and Remote PC for a stream, the
+WireGuard tunnel, Sharing and Camera & mic received for this PC on a
+desktop, Appearance (light, dark or the system's) and Advanced. A wide
+window lists the sections on the left of the one open; a phone, a
+television or a narrow window shows their list first, and back goes from a
+section to it.
 The person may choose the stream's size and pace instead of the screen's, its
 bit rate (from 0.5 to 150 Mbit/s, as in Moonlight), no screen of its own on
 the PC, the PC's speakers playing too, no optimized game settings, the app
@@ -597,13 +604,14 @@ of the device: capturing it, showing it to the person, and sending it to a PC
 that takes one. No Sunshine or Apollo does, and Leto's own host is not written
 yet, so the only PC that takes it today is the stand-in host of the tests.
 
-- **A screen of its own.** "Camera, microphone and sound", reached from the
-  list of PCs, shows what the camera sees and how loud the microphone is,
-  with no PC involved. Both are off at every visit, each has its switch, and
-  leaving the screen lets go of both. While one captures, its icon is lit and
-  a line under it says so.
+- **A section of its own.** "Camera & microphone", in the settings, which
+  the camera's button on the list of PCs opens, shows what the camera sees
+  and how loud the microphone is, with no PC involved. Both are off at every
+  visit, each has its switch, and leaving the section lets go of both.
+  While one captures, its icon is lit and a line under it says so.
 - **Which camera, microphone and sound output.** On the desktop the same
-  screen has a list for each, for a device that has several: a laptop's own
+  section has a list for the camera and the microphone, and the Sound
+  section one for the sound output, for a device that has several: a laptop's own
   camera and one on USB, a headset beside the loudspeakers. A device is
   chosen by the name the system gives it, kept with the settings
   (`DeviceChoices`), and "Restore the defaults" leaves it alone. The first

@@ -112,6 +112,8 @@ pub struct Settings {
     pub codec: Option<Codec>,
     /// The statistics show from the start of every stream.
     pub statistics: bool,
+    /// Light or dark, or as the system asks.
+    pub look: Look,
 
     /// The camera, microphone and speakers of this device that Leto uses,
     /// chosen on their own page.
@@ -195,6 +197,29 @@ pub struct DeviceChoices {
     pub speakers: Option<String>,
 }
 
+/// Leto's look away from a stream, which is always dark.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    /// Light or dark as the system asks: `LETO_THEME` decides where the
+    /// system does not say.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Look {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+}
+
 /// Who decodes the pictures of a stream.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decoder {
@@ -273,6 +298,7 @@ impl Default for Settings {
             decoder: Decoder::Automatic,
             codec: None,
             statistics: false,
+            look: Look::System,
             devices: DeviceChoices::default(),
             share_this_pc: false,
             stream_this_pc: false,
@@ -306,10 +332,17 @@ impl Capture {
 
 impl Settings {
     /// What "Restore the defaults" leaves: every default, and the camera,
-    /// microphone and sound output chosen, which have a page of their own
-    /// and are this device's, not a matter of taste.
+    /// microphone and sound output chosen, and how this PC is shared, which
+    /// are this device's, not a matter of taste.
     pub fn defaults(&self) -> Self {
-        Self { devices: self.devices.clone(), ..Self::default() }
+        Self {
+            devices: self.devices.clone(),
+            share_this_pc: self.share_this_pc,
+            stream_this_pc: self.stream_this_pc,
+            cable: self.cable.clone(),
+            client_icons: self.client_icons.clone(),
+            ..Self::default()
+        }
     }
 
     /// The screen a stream is made for, from `native`, this screen when the
@@ -601,11 +634,23 @@ mod tests {
     }
 
     #[test]
-    fn restoring_the_defaults_keeps_the_devices_chosen() {
+    fn restoring_the_defaults_keeps_the_devices_chosen_and_the_sharing() {
         let devices = DeviceChoices { camera: Some("USB Camera".to_owned()), ..Default::default() };
         let chosen = Settings { statistics: true, devices: devices.clone(), ..Settings::default() };
         assert_eq!(chosen.defaults(), Settings { devices, ..Settings::default() });
         assert_eq!(Settings::default().defaults(), Settings::default());
+        // Nor does it stop sharing this PC, or forget what it shares with.
+        let shared = Settings {
+            look: Look::Light,
+            share_this_pc: true,
+            stream_this_pc: true,
+            cable: Some("CABLE Input".to_owned()),
+            ..Settings::default()
+        };
+        let kept = shared.defaults();
+        assert_eq!(kept.look, Look::System);
+        assert!(kept.share_this_pc && kept.stream_this_pc);
+        assert_eq!(kept.cable.as_deref(), Some("CABLE Input"));
     }
 
     #[test]

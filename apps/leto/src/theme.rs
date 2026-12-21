@@ -97,6 +97,10 @@ pub fn surface() -> Color32 {
     now().surface
 }
 
+pub fn sun_text() -> Color32 {
+    now().sun_text
+}
+
 pub fn surface_hover() -> Color32 {
     now().surface_hover
 }
@@ -183,6 +187,17 @@ pub fn follow(ui: &mut egui::Ui, night_only: bool) {
     if ui.visuals().panel_fill != now().ground {
         ui.set_style(ctx.style_of(ctx.theme()));
     }
+}
+
+/// Wears `look` from the next frame on: the system's light or dark setting,
+/// or `LETO_THEME` where the system does not say, unless one is chosen.
+pub fn choose(ctx: &egui::Context, look: crate::settings::Look) {
+    use crate::settings::Look;
+    ctx.set_theme(match look {
+        Look::System => asked(std::env::var("LETO_THEME").ok().as_deref()),
+        Look::Light => ThemePreference::Light,
+        Look::Dark => ThemePreference::Dark,
+    });
 }
 
 /// What `LETO_THEME` asks for.

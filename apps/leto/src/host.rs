@@ -293,43 +293,34 @@ impl Sharing {
         }
     }
 
-    /// The screen. `share`, `stream` and `cable` are the settings. Returns
-    /// whether the person asked to go back to `back_to`.
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        share: &mut bool,
-        stream: &mut bool,
-        cable: &mut Option<String>,
-        back_to: &str,
-    ) -> bool {
+    /// The screen, which shows how this PC is shared: its switches and
+    /// choices are in the settings, which `share` and `stream` come from.
+    pub fn show(&mut self, ui: &mut Ui, share: bool, stream: bool, back_to: &str) -> Shown {
         if self.devices_read.elapsed() >= DEVICES_EVERY {
             self.read_devices();
         }
-        let back = widgets::back_button(ui, back_to).clicked();
+        let mut shown = Shown::Stays;
+        if widgets::back_button(ui, back_to).clicked() {
+            shown = Shown::Back;
+        }
         widgets::title(ui, THIS_PC);
         ui.add_space(8.0);
 
-        card(ui, "Share this PC", |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 64.0).max(120.0));
-                    ui.add(
-                        egui::Label::new(widgets::dim(
-                            "Your devices reach this PC through Leto. For now Leto works \
-                             beside Apollo or Sunshine, which stream the screen: it shows \
-                             the devices they are paired with and what each may do, and \
-                             takes what they do not, the camera and the microphone of your \
-                             devices.",
-                        ))
-                        .wrap(),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::switch(ui, share, "Share this PC");
-                });
+        if !share && !stream {
+            card(ui, "Not shared", |ui| {
+                ui.add(
+                    egui::Label::new(widgets::dim(
+                        "Your devices reach this PC through Leto once it is shared. Turn it on \
+                         in the settings, under Sharing.",
+                    ))
+                    .wrap(),
+                );
+                ui.add_space(4.0);
+                if widgets::primary_button(ui, "Open Sharing").clicked() {
+                    shown = Shown::Settings;
+                }
             });
-        });
+        }
 
         let mut again = false;
         match &self.state {
@@ -396,7 +387,9 @@ impl Sharing {
                     );
                 });
                 camera(ui, companion, sender.as_deref(), handing.given(), &mut self.camera);
-                microphone(ui, companion, voicing, cable);
+                if microphone(ui, companion, voicing) {
+                    shown = Shown::Received;
+                }
                 if cfg!(windows) {
                     ui.add(
                         egui::Label::new(
@@ -422,9 +415,135 @@ impl Sharing {
         if again {
             self.start();
         }
-        self.own_host.show(ui, stream);
-        back
+        self.own_host.show_state(ui);
+        shown
     }
+
+    /// The section of the settings that shares this PC: `share` and
+    /// `stream` are the settings. Returns whether the person asked to see
+    /// the screen that shows how it goes.
+    pub fn show_sharing(&mut self, ui: &mut Ui, share: &mut bool, stream: &mut bool) -> bool {
+        card(ui, "Share this PC", |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 64.0).max(120.0));
+                    ui.add(
+                        egui::Label::new(widgets::dim(
+                            "For now Leto works beside Apollo or Sunshine, which stream the \
+                             screen: it shows the devices they are paired with and what each \
+                             may do, and takes what they do not, the camera and the microphone \
+                             of your devices.",
+                        ))
+                        .wrap(),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::switch(ui, share, "Share this PC");
+                });
+            });
+            let (colour, said) = match &self.state {
+                State::Off => (None, None),
+                State::Beside(companion, ..) => (
+                    Some(theme::ready()),
+                    Some(format!("Running beside Apollo, on port {}", companion.port())),
+                ),
+                State::Stopped(..) => (Some(theme::problem()), Some("Not running".to_owned())),
+            };
+            if let (Some(colour), Some(said)) = (colour, said) {
+                ui.horizontal(|ui| {
+                    dot(ui, colour);
+                    ui.label(said);
+                });
+            }
+        });
+        self.own_host.show_switch(ui, stream);
+        ui.add_space(4.0);
+        widgets::quiet_button(ui, "See how this PC is shared").clicked()
+    }
+
+    /// The section of the settings about what the devices send this PC:
+    /// where its apps find the camera, and the sound output a microphone
+    /// plays on, `cable`, which is the setting.
+    pub fn show_received(&mut self, ui: &mut Ui, cable: &mut Option<String>) {
+        let State::Beside(_, handing, voicing) = &self.state else {
+            card(ui, "Not shared", |ui| {
+                ui.add(
+                    egui::Label::new(widgets::dim(
+                        "This PC takes the camera and the microphone of your devices once it \
+                         is shared beside Apollo or Sunshine, in Sharing.",
+                    ))
+                    .wrap(),
+                );
+            });
+            return;
+        };
+        card(ui, "Camera", |ui| {
+            ui.add(egui::Label::new(widgets::dim(given_said(handing.given()))).wrap());
+        });
+        card(ui, "Microphone", |ui| {
+            match voicing.heard_as() {
+                Some(heard_as) => {
+                    let said = format!(
+                        "The apps of this PC hear it as \"{heard_as}\": choose that microphone \
+                         in Teams."
+                    );
+                    ui.add(egui::Label::new(widgets::dim(said)).wrap());
+                }
+                None => {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(no_cable(cable.as_deref())).color(theme::problem()),
+                        )
+                        .wrap(),
+                    );
+                    ui.hyperlink_to("vb-audio.com/Cable", "https://vb-audio.com/Cable/");
+                }
+            }
+            cable_picker(ui, voicing, cable);
+        });
+    }
+}
+
+/// Where the apps of this PC see the camera a device sends.
+const fn given_said(given: apps::Given) -> &'static str {
+    match given {
+        apps::Given::Yes => {
+            "The apps of this PC see it as \"OBS Virtual Camera\", the camera that comes with \
+             OBS Studio: choose that one in Teams."
+        }
+        apps::Given::Taken => {
+            "The apps of this PC do not see it: OBS is using its virtual camera itself. Stop the \
+             virtual camera in OBS and Leto takes it."
+        }
+        apps::Given::No => "The apps of this PC do not see it as a camera here.",
+    }
+}
+
+/// Why a device's microphone is not taken, with `cable` the sound output
+/// chosen for it.
+fn no_cable(cable: Option<&str>) -> String {
+    match cable {
+        Some(output) => format!(
+            "Not taken: the sound output \"{output}\" chosen for it is not on this PC now, or \
+             did not open. Devices see no microphone here meanwhile."
+        ),
+        None => "Not taken yet: Windows needs a virtual cable for the apps of this PC to hear a \
+                 device as a microphone, and Leto found none it knows. Install VB-CABLE, which \
+                 is free, and Leto finds it by itself, or choose the sound output of the cable \
+                 you have."
+            .to_owned(),
+    }
+}
+
+/// What the person asked for on the screen of this PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Stays,
+    Back,
+    /// The section of the settings that shares this PC.
+    Settings,
+    /// The section of the settings about what devices send this PC.
+    Received,
 }
 
 /// Whether `address` is one of this computer: the system only lets a
@@ -524,46 +643,22 @@ fn camera(
                 .size(theme::SMALL),
             );
         }
-        let said = match given {
-            apps::Given::Yes => {
-                "The apps of this PC see it as \"OBS Virtual Camera\", the camera that comes \
-                 with OBS Studio: choose that one in Teams."
-            }
-            apps::Given::Taken => {
-                "The apps of this PC do not see it: OBS is using its virtual camera itself. \
-                 Stop the virtual camera in OBS and Leto takes it."
-            }
-            apps::Given::No => "The apps of this PC do not see it as a camera here.",
-        };
+        let said = given_said(given);
         ui.add(egui::Label::new(widgets::dim(said).size(theme::SMALL)).wrap());
     });
 }
 
 /// The microphone that is being sent, and where the apps of this PC hear
-/// it.
-/// `cable` is the setting: the sound output it plays on, chosen here.
-fn microphone(
-    ui: &mut Ui,
-    companion: &Companion,
-    voicing: &voice::Voicing,
-    cable: &mut Option<String>,
-) {
+/// it. Returns whether the person asked to choose where it plays, in the
+/// settings.
+fn microphone(ui: &mut Ui, companion: &Companion, voicing: &voice::Voicing) -> bool {
+    let mut choose = false;
     card(ui, "Microphone", |ui| {
         let Some(heard_as) = voicing.heard_as() else {
-            let said = match cable {
-                Some(output) => format!(
-                    "Not taken: the sound output \"{output}\" chosen below is not on this PC \
-                     now, or did not open. Devices see no microphone here meanwhile."
-                ),
-                None => "Not taken yet: Windows needs a virtual cable for the apps of this PC \
-                         to hear a device as a microphone, and Leto found none it knows. \
-                         Install VB-CABLE, which is free, and Leto finds it by itself, or \
-                         choose below the sound output of the cable you have."
-                    .to_owned(),
-            };
+            let said = no_cable(voicing.chosen().as_deref());
             ui.add(egui::Label::new(RichText::new(said).color(theme::problem())).wrap());
             ui.hyperlink_to("vb-audio.com/Cable", "https://vb-audio.com/Cable/");
-            cable_picker(ui, voicing, cable);
+            choose = widgets::quiet_button(ui, "Choose where it plays").clicked();
             return;
         };
         let report = companion.cameras().voice_report();
@@ -598,8 +693,9 @@ fn microphone(
             )
             .wrap(),
         );
-        cable_picker(ui, voicing, cable);
+        choose = widgets::quiet_button(ui, "Choose where it plays").clicked();
     });
+    choose
 }
 
 /// The list to choose the sound output a device's microphone plays on.
@@ -730,6 +826,11 @@ mod voice {
             if chosen.as_deref() != output {
                 *chosen = output.map(str::to_owned);
             }
+        }
+
+        /// The sound output the person chose for it, as last told.
+        pub fn chosen(&self) -> Option<String> {
+            self.told.chosen()
         }
 
         /// The sound outputs of this PC, as last looked at.
