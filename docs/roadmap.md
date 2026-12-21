@@ -179,6 +179,11 @@ What input does not do yet:
   mouse's own rate. Fast games may want better.
 - Gamepads do not rumble, and their motion sensors and touchpads are not
   sent. Touch screens act as a mouse. Pens are not sent.
+- A laptop's precision touchpad is read on Windows only: pinching is sent as
+  the wheel with Ctrl held, and three- and four-finger swipes and taps as
+  the Windows shortcuts they stand for, not as a touchpad of the PC's own.
+  Windows also acts on those gestures on this device unless they are turned
+  off in its touchpad settings, which no program can do for the moment.
 - The clipboard is shared with a PC that shares its own, text only: Apollo,
   as far as its owner allows the device ("Clipboard Set", "Clipboard Read"
   on its PIN page), and Leto's own host. Sunshine has no way for it, and a

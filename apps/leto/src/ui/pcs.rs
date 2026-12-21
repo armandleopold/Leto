@@ -32,6 +32,8 @@ pub const THIS_PC: &str = "This PC";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
     Settings,
+    /// The settings, at the section that tries the camera and microphone.
+    Devices,
     /// The screen where this PC is shared.
     ThisPc,
     /// A page about the devices that reach this PC.
@@ -69,8 +71,6 @@ pub struct Client {
 /// What the list knows of the device Leto runs on.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ThisPc<'a> {
-    /// It can be shared, and has a button for it.
-    pub hosts: bool,
     /// The PCs of the list that are this very one: nobody streams a PC to
     /// itself, so their card leads to sharing and not to pairing.
     pub own: &'a [HostId],
@@ -87,8 +87,7 @@ pub struct ThisPc<'a> {
 
 /// Returns the screen the person asked for, if any.
 pub fn show(ui: &mut Ui, state: &mut State, this_pc: ThisPc<'_>, now: f64) -> Option<Asked> {
-    let hosts = this_pc.hosts;
-    let mut settings = header(ui, state, hosts, now);
+    let mut settings = header(ui, state, now);
     ui.add_space(14.0);
 
     if let Some(notice) = &state.notice {
@@ -125,16 +124,16 @@ pub fn show(ui: &mut Ui, state: &mut State, this_pc: ThisPc<'_>, now: f64) -> Op
 }
 
 /// The title, and on its right what is about this device and not one PC:
-/// the settings, sharing this PC, the camera and the rest, and searching
-/// again. Returns the screen the person asked for.
-fn header(ui: &mut Ui, state: &mut State, hosts: bool, now: f64) -> Option<Asked> {
+/// the settings, the camera and microphone, and searching again. Returns the
+/// screen the person asked for.
+fn header(ui: &mut Ui, state: &mut State, now: f64) -> Option<Asked> {
     if ui.available_width() < NARROW {
         // A phone held upright: the buttons go on a line of their own.
         let settings = ui
             .allocate_ui_with_layout(
                 vec2(ui.available_width(), 36.0),
                 Layout::right_to_left(Align::Center),
-                |ui| header_buttons(ui, state, hosts, now),
+                |ui| header_buttons(ui, state, now),
             )
             .inner;
         titles(ui, state);
@@ -143,7 +142,7 @@ fn header(ui: &mut Ui, state: &mut State, hosts: bool, now: f64) -> Option<Asked
         ui.horizontal(|ui| {
             titles(ui, state);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                header_buttons(ui, state, hosts, now)
+                header_buttons(ui, state, now)
             })
             .inner
         })
@@ -171,21 +170,20 @@ fn titles(ui: &mut Ui, state: &State) {
 
 /// The buttons of the header, from the right. Returns the screen that was
 /// asked for.
-fn header_buttons(ui: &mut Ui, state: &mut State, hosts: bool, now: f64) -> Option<Asked> {
+fn header_buttons(ui: &mut Ui, state: &mut State, now: f64) -> Option<Asked> {
     let again = ui.add_enabled_ui(!state.searching, |ui| {
         widgets::icon_button(ui, icons::refresh, "Search again")
     });
     if again.inner.clicked() {
         state.search_by_hand(now);
     }
-    if widgets::icon_button(ui, icons::camera, super::devices::NAME).clicked() {
-        state.check_devices();
-    }
-    let this_pc = hosts && widgets::icon_button(ui, icons::monitor, THIS_PC).clicked();
+    // Everything is in the settings. The camera's button opens them where
+    // the camera and the microphone are tried, as it did their own page.
+    let devices = widgets::icon_button(ui, icons::camera, super::devices::NAME).clicked();
     if widgets::icon_button(ui, icons::gear, "Settings").clicked() {
         Some(Asked::Settings)
     } else {
-        this_pc.then_some(Asked::ThisPc)
+        devices.then_some(Asked::Devices)
     }
 }
 

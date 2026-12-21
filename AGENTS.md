@@ -65,7 +65,8 @@ Sunshine or an Apollo on a local network as they are installed: the padlock
 of the stream's bar is open, and the log says so.
 
 Leto is one program, host and client: the app shares the PC it runs on
-from its "This PC" screen (`apps/leto/src/host.rs`), and there is no
+from the Sharing section of its settings, and shows how that goes on its
+"This PC" screen (`apps/leto/src/host.rs`); there is no
 separate host program. Only one app runs at a time for one settings
 folder (`leto_system::instance`): started again, it asks the one that runs
 to show its window, even put away beside the clock, and ends. On Linux,

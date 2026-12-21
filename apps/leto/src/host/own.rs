@@ -501,9 +501,8 @@ impl Own {
         self.changing = Some(Changing::start(what, kept, ctx));
     }
 
-    /// The card. `wanted` is the setting.
-    pub fn show(&mut self, ui: &mut Ui, wanted: &mut bool) {
-        let mut again = false;
+    /// The card of the settings that turns it on. `wanted` is the setting.
+    pub fn show_switch(&mut self, ui: &mut Ui, wanted: &mut bool) {
         let mut change = None;
         card(ui, "Stream this PC with Leto itself", |ui| {
             let was = *wanted;
@@ -540,41 +539,60 @@ impl Own {
             if cfg!(windows) {
                 change = change.or(self.with_windows(ui));
             }
-            match &self.state {
-                State::Off => {}
-                State::Starting(_) => {
-                    waiting(ui, "Looking for what encodes the screen of this PC…")
+            if let Some(said) = self.said() {
+                ui.add_space(4.0);
+                ui.label(widgets::dim(said).size(theme::SMALL));
+            }
+        });
+        if let Some(change) = change {
+            self.change(change, ui.ctx());
+        }
+    }
+
+    /// How it goes, in a few words, for the settings, while it is on.
+    fn said(&self) -> Option<&'static str> {
+        match &self.state {
+            State::Off => None,
+            State::Starting(_) => Some("Starting…"),
+            State::Stopped(_) => Some("Stopped: see the This PC screen."),
+            State::Running(_) | State::Apart(_) => Some("Streaming this PC."),
+        }
+    }
+
+    /// The card of the screen of this PC that shows how it goes, while it
+    /// is on.
+    pub fn show_state(&mut self, ui: &mut Ui) {
+        if matches!(self.state, State::Off) {
+            return;
+        }
+        let mut again = false;
+        card(ui, "Streamed by Leto itself", |ui| match &self.state {
+            State::Off => {}
+            State::Starting(_) => waiting(ui, "Looking for what encodes the screen of this PC…"),
+            State::Stopped(why) => {
+                problem(ui, why);
+                ui.add_space(4.0);
+                again = widgets::primary_button(ui, "Try again").clicked();
+            }
+            State::Running(shared) => {
+                let now = Running::of(shared);
+                // A device still asks, and its window was put away.
+                let waits = self.window.shown.is_none() && now.asking.is_some();
+                if running(ui, &now, self.address, self.gamepads, waits) {
+                    self.window.away = None;
                 }
-                State::Stopped(why) => {
-                    ui.add_space(6.0);
-                    problem(ui, why);
-                    ui.add_space(4.0);
-                    again = widgets::primary_button(ui, "Try again").clicked();
+                ui.ctx().request_repaint_after(GLANCE);
+            }
+            State::Apart(apart) => {
+                let shown = self.window.shown.is_some();
+                if seen_apart(ui, apart, self.address, self.gamepads, shown) {
+                    self.window.away = None;
                 }
-                State::Running(shared) => {
-                    ui.add_space(6.0);
-                    let now = Running::of(shared);
-                    // A device still asks, and its window was put away.
-                    let waits = self.window.shown.is_none() && now.asking.is_some();
-                    if running(ui, &now, self.address, self.gamepads, waits) {
-                        self.window.away = None;
-                    }
-                    ui.ctx().request_repaint_after(GLANCE);
-                }
-                State::Apart(apart) => {
-                    let shown = self.window.shown.is_some();
-                    if seen_apart(ui, apart, self.address, self.gamepads, shown) {
-                        self.window.away = None;
-                    }
-                    ui.ctx().request_repaint_after(GLANCE);
-                }
+                ui.ctx().request_repaint_after(GLANCE);
             }
         });
         if again {
             self.start();
-        }
-        if let Some(change) = change {
-            self.change(change, ui.ctx());
         }
     }
 

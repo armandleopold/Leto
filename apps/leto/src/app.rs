@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use egui::{Align, Id, Layout, Rect, RichText, Sense, UiBuilder, Vec2, pos2};
 use leto_core::{brand, platform::Platform};
-use leto_system::pane::Pane;
+use leto_system::pane::{Hole, Pane};
 
 use crate::{
     backend::{Backend, Door, Pace, Press, Unavailable},
@@ -65,6 +65,13 @@ pub struct LetoApp {
     /// The settings are on screen, over whatever was there: it carries on
     /// underneath, and is back when they close.
     settings_open: bool,
+    /// The section of the settings that is open: `None` for the list of
+    /// them, or where the list stands beside the pages, the first one.
+    settings_at: Option<ui::settings::Section>,
+    /// The list of sections stood beside the pages in the last frame.
+    settings_beside: bool,
+    /// The look the person chose, as last given to egui.
+    look: Option<settings::Look>,
     /// The screen where this PC is shared is on screen, in the same way.
     host_open: bool,
     /// The page of a device that reaches this PC is on screen, or the one
@@ -146,6 +153,9 @@ impl LetoApp {
             saved: settings.clone(),
             settings,
             settings_open: false,
+            settings_at: None,
+            settings_beside: true,
+            look: None,
             host_open: false,
             client_open: None,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -182,9 +192,16 @@ impl LetoApp {
             .player
             .hole()
             .into_iter()
-            .flat_map(|hole| self.player.over().iter().map(move |over| over.intersect(hole)))
-            .filter(|over| over.is_positive())
-            .map(|over| pixels(over, scale))
+            .flat_map(|hole| {
+                self.player.over().iter().filter(move |over| over.rect.intersects(hole))
+            })
+            // Whole, for their rounded corners: what lies outside the pane
+            // cuts nothing out of it.
+            .map(|over| Hole {
+                place: pixels(over.rect, scale),
+                #[allow(clippy::cast_possible_truncation)]
+                radius: (f32::from(over.radius) * scale).round() as i32,
+            })
             .collect();
         pane.place(place, &holes);
     }
@@ -243,6 +260,104 @@ const fn card(_cc: &eframe::CreationContext<'_>, _vsync: bool) -> Option<OnCard>
 
 /// This build of Leto has the screen where this PC is shared.
 const HOSTS: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
+
+impl LetoApp {
+    /// The sections of the settings this device has.
+    fn offered(&self) -> ui::settings::Offered {
+        ui::settings::Offered { tunnel: self.backend.has_tunnel(), this_pc: HOSTS }
+    }
+
+    /// Puts the settings on screen at `at`, or at their list.
+    fn open_settings(&mut self, at: Option<ui::settings::Section>) {
+        self.settings_open = true;
+        self.host_open = false;
+        self.client_open = None;
+        self.settings_at = at;
+    }
+
+    /// Draws the settings of `section`. `heard` is how loud the microphone
+    /// being tried is.
+    fn settings_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        section: ui::settings::Section,
+        heard: Option<f32>,
+        now: f64,
+    ) {
+        use ui::settings::Section;
+        match section {
+            Section::Picture => {
+                let native = crate::window::screen(ui.ctx());
+                let decodable = self.backend.decodable();
+                ui::settings::picture(ui, &mut self.settings, native, decodable);
+            }
+            Section::Sound => {
+                let (names, chime) = (self.backend.device_names(), self.backend.chime());
+                let choices = ui::devices::Choices {
+                    chosen: &mut self.settings.devices,
+                    names: names.as_ref(),
+                    chime: &chime,
+                };
+                let asked = ui::devices::sound(ui, choices);
+                self.devices_asked(&asked);
+                ui::settings::sound(ui, &mut self.settings);
+            }
+            Section::Devices => {
+                let (names, chime) = (self.backend.device_names(), self.backend.chime());
+                let choices = ui::devices::Choices {
+                    chosen: &mut self.settings.devices,
+                    names: names.as_ref(),
+                    chime: &chime,
+                };
+                let devices = self.state.devices.clone();
+                let asked =
+                    ui::devices::show(ui, &mut self.state, &devices, &self.preview, heard, choices);
+                self.devices_asked(&asked);
+            }
+            Section::Keyboard => ui::settings::keyboard(ui, &mut self.settings),
+            Section::Gamepads => ui::settings::gamepads(ui, &mut self.settings),
+            Section::RemotePc => ui::settings::remote_pc(ui, &mut self.settings),
+            Section::Tunnel => {
+                // The tunnel is this device's: a browser has the one of its
+                // bridge, and no say.
+                self.state.watch_tunnel(now);
+                ui.ctx().request_repaint_after_secs(1.0);
+                match ui::settings::tunnel(ui, &mut self.state.tunnel) {
+                    Some(ui::tunnel::Asked::Use) => self.state.use_tunnel(),
+                    Some(ui::tunnel::Asked::Remove) => self.state.remove_tunnel(),
+                    Some(ui::tunnel::Asked::Edit) => self.state.edit_tunnel(),
+                    None => {}
+                }
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Section::Sharing => {
+                let settings = &mut self.settings;
+                let (share, stream) = (&mut settings.share_this_pc, &mut settings.stream_this_pc);
+                if self.sharing.show_sharing(ui, share, stream) {
+                    self.settings_open = false;
+                    self.host_open = true;
+                }
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Section::Received => self.sharing.show_received(ui, &mut self.settings.cable),
+            // Only a desktop shares its PC: the list offers neither here.
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            Section::Sharing | Section::Received => {}
+            Section::Appearance => ui::settings::appearance(ui, &mut self.settings),
+            Section::Advanced => ui::settings::advanced(ui, &mut self.settings),
+        }
+    }
+
+    /// Does what the cards of the devices asked for.
+    fn devices_asked(&self, asked: &ui::devices::Asked) {
+        if asked.look_for_devices {
+            self.backend.look_for_devices();
+        }
+        if asked.test_sound {
+            self.backend.test_sound();
+        }
+    }
+}
 
 impl LetoApp {
     /// The window to put away instead of closing it, while Leto goes on
@@ -469,21 +584,28 @@ impl eframe::App for LetoApp {
         // The devices chosen are used from the next moment, and the page
         // that chooses them starts with the ones there are now.
         self.backend.choose_devices(&self.settings.devices);
-        let choosing = matches!((&door, &self.state.screen), (Door::Open, Screen::Devices(_)));
+        let section = (door == Door::Open && self.settings_open)
+            .then(|| {
+                let offered = self.offered();
+                ui::settings::shown(self.settings_at, offered, self.settings_beside)
+            })
+            .flatten();
+        let choosing =
+            matches!(section, Some(ui::settings::Section::Devices | ui::settings::Section::Sound));
         if choosing && !self.was_choosing {
             self.backend.look_for_devices();
         }
         self.was_choosing = choosing;
 
-        // The camera and the microphone are tried out on one screen, and
-        // are off everywhere else, the settings over it included.
-        let tried = match (&door, &self.state.screen) {
-            (Door::Open, Screen::Devices(devices)) if !self.settings_open => devices.clone(),
-            _ => Devices::default(),
-        };
+        // The camera and the microphone are tried out in one section of the
+        // settings, and are off everywhere else.
+        if section != Some(ui::settings::Section::Devices) {
+            self.state.stop_trying_devices();
+        }
+        let tried = self.state.devices.clone();
         // The camera looks for a QR code only while the tunnel's card shows
         // that it does.
-        let scanning = door == Door::Open && self.settings_open && self.backend.has_tunnel();
+        let scanning = section == Some(ui::settings::Section::Tunnel) && self.backend.has_tunnel();
         if !scanning {
             self.state.tunnel.scanning = false;
         }
@@ -528,7 +650,12 @@ impl eframe::App for LetoApp {
         }
 
         let streaming = matches!((&door, &self.state.screen), (Door::Open, Screen::Stream(_)));
-        // Light or dark as the system asks, and dark around a stream.
+        // Light or dark as the person or the system asks, and dark around a
+        // stream.
+        if self.look != Some(self.settings.look) {
+            self.look = Some(self.settings.look);
+            theme::choose(ui.ctx(), self.settings.look);
+        }
         theme::follow(ui, streaming);
         match (&door, self.state.screen.clone()) {
             // A stream takes the whole window: no bar, no margins.
@@ -646,7 +773,13 @@ impl eframe::App for LetoApp {
                     // does, and only them: the screen under them stays.
                     // The same goes for the screen that shares this PC.
                     if self.settings_open && widgets::back_asked(ui) {
-                        self.settings_open = false;
+                        // On a phone, back goes from a section to their
+                        // list first.
+                        if !self.settings_beside && self.settings_at.is_some() {
+                            self.settings_at = None;
+                        } else {
+                            self.settings_open = false;
+                        }
                     } else if self.host_open && widgets::back_asked(ui) {
                         self.host_open = false;
                     } else if self.client_open.is_some() && widgets::back_asked(ui) {
@@ -670,26 +803,19 @@ impl eframe::App for LetoApp {
                         }
                         widgets::page(ui, |ui| match (door, screen) {
                             _ if self.settings_open => {
-                                let native = crate::window::screen(ui.ctx());
+                                self.settings_beside =
+                                    ui.available_width() >= ui::settings::SIDE_LIST;
                                 let back_to = back_to(&self.state.screen).to_owned();
-                                let decodable = self.backend.decodable();
-                                let settings = &mut self.settings;
-                                // The tunnel is this device's: a browser
-                                // has the one of its bridge, and no say.
-                                let tunnel = self.backend.has_tunnel().then(|| {
-                                    self.state.watch_tunnel(now);
-                                    ui.ctx().request_repaint_after_secs(1.0);
-                                    &mut self.state.tunnel
-                                });
+                                let offered = self.offered();
+                                let mut at = self.settings_at;
                                 let asked = ui::settings::show(
-                                    ui, settings, native, decodable, tunnel, &back_to,
+                                    ui,
+                                    &mut at,
+                                    offered,
+                                    &back_to,
+                                    |ui, section| self.settings_section(ui, section, heard, now),
                                 );
-                                match asked.tunnel {
-                                    Some(ui::tunnel::Asked::Use) => self.state.use_tunnel(),
-                                    Some(ui::tunnel::Asked::Remove) => self.state.remove_tunnel(),
-                                    Some(ui::tunnel::Asked::Edit) => self.state.edit_tunnel(),
-                                    None => {}
-                                }
+                                self.settings_at = at;
                                 if asked.back {
                                     self.settings_open = false;
                                 }
@@ -697,14 +823,17 @@ impl eframe::App for LetoApp {
                             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
                             _ if self.host_open => {
                                 let back_to = back_to(&self.state.screen).to_owned();
-                                let settings = &mut self.settings;
-                                let (share, stream, cable) = (
-                                    &mut settings.share_this_pc,
-                                    &mut settings.stream_this_pc,
-                                    &mut settings.cable,
-                                );
-                                if self.sharing.show(ui, share, stream, cable, &back_to) {
-                                    self.host_open = false;
+                                let (share, stream) =
+                                    (self.settings.share_this_pc, self.settings.stream_this_pc);
+                                match self.sharing.show(ui, share, stream, &back_to) {
+                                    crate::host::Shown::Stays => {}
+                                    crate::host::Shown::Back => self.host_open = false,
+                                    crate::host::Shown::Settings => {
+                                        self.open_settings(Some(ui::settings::Section::Sharing));
+                                    }
+                                    crate::host::Shown::Received => {
+                                        self.open_settings(Some(ui::settings::Section::Received));
+                                    }
                                 }
                             }
                             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -737,14 +866,16 @@ impl eframe::App for LetoApp {
                                 let (own, shared, streamed, clients) =
                                     (Vec::new(), false, None, None::<Vec<_>>);
                                 let this_pc = ui::pcs::ThisPc {
-                                    hosts: HOSTS,
                                     own: &own,
                                     shared,
                                     streamed: streamed.as_ref(),
                                     clients: clients.as_deref(),
                                 };
                                 match ui::pcs::show(ui, &mut self.state, this_pc, now) {
-                                    Some(ui::pcs::Asked::Settings) => self.settings_open = true,
+                                    Some(ui::pcs::Asked::Settings) => self.open_settings(None),
+                                    Some(ui::pcs::Asked::Devices) => {
+                                        self.open_settings(Some(ui::settings::Section::Devices));
+                                    }
                                     Some(ui::pcs::Asked::ThisPc) => self.host_open = true,
                                     Some(ui::pcs::Asked::Client(opened)) => {
                                         self.client_open = Some(opened);
@@ -753,31 +884,6 @@ impl eframe::App for LetoApp {
                                 }
                                 ui.add_space(24.0);
                                 ui.label(widgets::dim(build_line()).size(theme::SMALL - 1.0));
-                            }
-                            (Door::Open, Screen::Devices(devices)) => {
-                                let (names, chime) =
-                                    (self.backend.device_names(), self.backend.chime());
-                                let choices = ui::devices::Choices {
-                                    chosen: &mut self.settings.devices,
-                                    names: names.as_ref(),
-                                    chime: &chime,
-                                };
-                                let preview = &self.preview;
-                                let asked = ui::devices::show(
-                                    ui,
-                                    &mut self.state,
-                                    &devices,
-                                    preview,
-                                    heard,
-                                    choices,
-                                    now,
-                                );
-                                if asked.look_for_devices {
-                                    self.backend.look_for_devices();
-                                }
-                                if asked.test_sound {
-                                    self.backend.test_sound();
-                                }
                             }
                             (Door::Open, Screen::Pairing(pairing)) => {
                                 ui::pairing::show(ui, &mut self.state, &pairing, now);
@@ -1043,7 +1149,6 @@ fn remote_presses(raw_input: &mut egui::RawInput) -> Vec<Press> {
 fn back_to(screen: &Screen) -> &str {
     match screen {
         Screen::Pcs => "PCs",
-        Screen::Devices(_) => ui::devices::NAME,
         Screen::Pairing(_) => "Pairing",
         Screen::Apps(view) => &view.host.name,
         Screen::Stream(_) => "Stream",

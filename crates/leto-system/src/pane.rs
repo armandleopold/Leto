@@ -13,6 +13,14 @@
 /// height.
 pub type Place = [i32; 4];
 
+/// What is cut out of the pane: a rectangle with corners rounded by
+/// `radius` pixels, the shape of what the window shows there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hole {
+    pub place: Place,
+    pub radius: i32,
+}
+
 /// The pane. It is closed when dropped.
 ///
 /// It belongs to the thread that opened it, which must be the one of Leto's
@@ -49,7 +57,7 @@ impl Pane {
 
     /// Shows the pane at `place` with `holes` cut out of it, or hides it
     /// for `None`. Asking for what it already is costs nothing.
-    pub fn place(&mut self, place: Option<Place>, holes: &[Place]) {
+    pub fn place(&mut self, place: Option<Place>, holes: &[Hole]) {
         #[cfg(windows)]
         self.inner.place(place, holes);
         #[cfg(not(windows))]
@@ -66,7 +74,9 @@ mod windows {
 
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn},
+        Graphics::Gdi::{
+            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOP,
@@ -76,7 +86,7 @@ mod windows {
         },
     };
 
-    use super::Place;
+    use super::{Hole, Place};
 
     /// The name of the kind of window a pane is, ending in a zero.
     const CLASS: [u16; 10] = {
@@ -111,7 +121,7 @@ mod windows {
     pub struct Pane {
         window: HWND,
         /// Where it is and what is cut out of it, as Windows was told.
-        placed: Option<(Place, Vec<Place>)>,
+        placed: Option<(Place, Vec<Hole>)>,
     }
 
     impl Pane {
@@ -162,7 +172,7 @@ mod windows {
             self.window as isize
         }
 
-        pub fn place(&mut self, place: Option<Place>, holes: &[Place]) {
+        pub fn place(&mut self, place: Option<Place>, holes: &[Hole]) {
             let Some(place) = place.filter(|place| place[2] > 0 && place[3] > 0) else {
                 if self.placed.take().is_some() {
                     // SAFETY: the pane, which lives as long as this does.
@@ -192,9 +202,16 @@ mod windows {
                 } else {
                     // What is left of the pane, in its own pixels.
                     let shape = CreateRectRgn(0, 0, width, height);
-                    for hole in holes {
-                        let (x, y) = (hole[0] - left, hole[1] - top);
-                        let cut = CreateRectRgn(x, y, x + hole[2], y + hole[3]);
+                    for &Hole { place: [x, y, w, h], radius } in holes {
+                        let (x, y) = (x - left, y - top);
+                        // Windows leaves the right and bottom edges out of
+                        // a rounded shape, and takes the ellipse of its
+                        // corners by its width and height.
+                        let cut = if radius > 0 {
+                            CreateRoundRectRgn(x, y, x + w + 1, y + h + 1, 2 * radius, 2 * radius)
+                        } else {
+                            CreateRectRgn(x, y, x + w, y + h)
+                        };
                         CombineRgn(shape, shape, cut, RGN_DIFF);
                         DeleteObject(cut);
                     }
