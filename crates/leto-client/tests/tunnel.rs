@@ -79,6 +79,14 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// One test at a time among those that take ports: a home's stand-in host
+/// opens some only when a stream starts, and a look for free ports binds,
+/// for a moment, ports a home may be about to use or already uses.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A port with room around it for the others of a host: five below, twenty
 /// one above.
 fn free_port() -> u16 {
@@ -135,8 +143,7 @@ impl Home {
     }
 
     fn with(options: Options) -> Self {
-        static TURN: Mutex<()> = Mutex::new(());
-        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = turn();
         // The PC is on this machine, at the ports of a real one, and so is
         // the door that leads to it: each needs a local address of its own.
         assert!(
@@ -264,6 +271,7 @@ fn a_pc_behind_wireguard_is_found_paired_and_streamed_through_leto_s_tunnel() {
 
 #[test]
 fn a_port_has_no_room_while_another_program_has_one_of_the_ports_above_it() {
+    let _turn = turn();
     let port = free_port();
     // What the pictures of a stream would be sent from, taken by another.
     let taken = UdpSocket::bind(("127.0.0.1", port + 9)).unwrap();
