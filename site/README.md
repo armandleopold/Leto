@@ -12,5 +12,6 @@ that touches this folder publishes it with GitHub Pages
 - The download section is filled by `downloads.js` from
   `downloads/version.json`, which `.github/workflows/pages.yml` writes
   next to the files of the latest release. Nothing in `site/` holds them.
-- "Où en est Leto" only calls something tried on a real PC once it has been.
+- "Honest status" only calls something working once it has worked on a real device. New features carry a "New" badge and stay under "waiting for real hardware" until tried.
   Keep it in step with `docs/roadmap.md`.
+- Illustrations are inline SVG animated with CSS; `prefers-reduced-motion` stops them all.
