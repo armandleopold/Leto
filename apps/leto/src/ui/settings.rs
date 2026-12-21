@@ -288,6 +288,18 @@ fn hands_and_more(ui: &mut Ui, settings: &mut Settings, decodable: Decodable) {
                 widgets::switch(ui, &mut settings.reverse_scroll, "Reverse scrolling");
             },
         );
+        // Only Windows' touchpads are read.
+        if cfg!(windows) {
+            let about = "Pinching zooms on the PC, and three or four fingers swiping or tapping \
+                         do there what they do on Windows. Turn this device's own three- and \
+                         four-finger gestures off in its touchpad settings, or they act here too.";
+            row(ui, "Touchpad gestures", about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut settings.touchpad_gestures, "Touchpad gestures");
+            });
+            if ui.link("Touchpad settings of this device").clicked() {
+                leto_system::touchpad::open_settings();
+            }
+        }
         let about = format!(
             "How far the PC's pointer goes for what the mouse moves, with the game mouse ({}).",
             Shortcut::GameMouse.keys()

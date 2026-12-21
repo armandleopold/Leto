@@ -316,6 +316,7 @@ impl Player {
             window::keep_pointer(ctx, false);
         }
         window::keep_keyboard(false);
+        leto_system::touchpad::listen(false);
         leto_system::bars::hide(false);
         window::keep_awake(false);
         *self = Self::default();
@@ -475,6 +476,16 @@ pub fn show(
                 asked.release |= clicked;
             } else {
                 refused |= clicked && !view.input.mouse;
+            }
+        }
+        // Pinching and the gestures of three and four fingers on this
+        // device's touchpad, which its window never hears of, while the
+        // stream has the keyboard and the mouse.
+        let touchpad = settings.touchpad_gestures && focused && !player.released;
+        leto_system::touchpad::listen(touchpad);
+        for gesture in leto_system::touchpad::take() {
+            if touchpad {
+                player.controls.gesture(gesture);
             }
         }
         if !focused && player.controls.holds_anything() {
@@ -761,6 +772,10 @@ fn mouse(ui: &Ui, player: &mut Player, place: Rect) -> bool {
                 Event::PointerButton { button, pressed: false, .. } => {
                     controls.button(*button, false);
                 }
+                // Two fingers pinching on the touchpad: what Windows makes
+                // of them for the window is no scrolling, and the PC is
+                // told of the pinch itself.
+                Event::MouseWheel { .. } if leto_system::touchpad::pinching() => {}
                 Event::MouseWheel { unit, delta, .. } if !pointer.is_some_and(on_bar) => {
                     controls.wheel(*unit, *delta);
                 }

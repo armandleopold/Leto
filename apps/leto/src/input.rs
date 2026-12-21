@@ -8,11 +8,16 @@ use leto_core::{
     input::{Input, Key, Modifiers, MouseButton, WHEEL_NOTCH},
     model::HostKind,
 };
+use leto_system::touchpad::{Gesture, Way};
 
 /// Points of smooth scrolling, on a touchpad, that count as one wheel notch.
 const POINTS_PER_NOTCH: f32 = 50.0;
 /// Wheel notches that scrolling by a page counts as.
 const NOTCHES_PER_PAGE: f32 = 5.0;
+/// How much further apart two pinching fingers go for one notch of the
+/// wheel with Ctrl held, as a natural logarithm: a quarter further. A
+/// browser zooms in by a step for each notch, a tenth to a quarter.
+const ZOOM_PER_NOTCH: f32 = 0.223;
 
 /// Whether the PC's streaming software leaves its pointer out of the
 /// pictures when asked, and puts it back when asked again: Sunshine and the
@@ -258,6 +263,8 @@ pub struct Controls {
     /// Scrolling and movement too small to send yet.
     wheel: Vec2,
     motion: Vec2,
+    /// Pinching too small to send yet, in notches.
+    zoom: f32,
     queue: Vec<Input>,
     /// The PC hears nothing: the keyboard and the mouse are this device's.
     /// What is held is still followed, for the shortcuts.
@@ -446,6 +453,82 @@ impl Controls {
         }
         self.wheel = Vec2::ZERO;
         self.motion = Vec2::ZERO;
+        self.zoom = 0.0;
+    }
+
+    /// The fingers on this device's touchpad made `gesture`: the PC does
+    /// what Windows does by default for it on a touchpad of its own.
+    /// Pinching is the wheel with Ctrl held, as Windows tells a program
+    /// that does not ask for more, and what zooms in a browser, a document
+    /// or the files' window. Three or four fingers are Windows' shortcuts
+    /// for what they do: up shows the windows, down the desktop, sideways
+    /// goes to the last window with three and to the next desktop with
+    /// four; a tap of three searches, and of four opens the notifications.
+    pub fn gesture(&mut self, gesture: Gesture) {
+        let windows = Key::LEFT_SUPER;
+        let letter = |letter| Key::letter(letter).unwrap_or(Key::TAB);
+        match gesture {
+            Gesture::Zoom(by) => self.zoom(by),
+            Gesture::Swipe { way: Way::Up, .. } => self.chord(&[windows], Key::TAB),
+            Gesture::Swipe { way: Way::Down, .. } => self.chord(&[windows], letter('D')),
+            Gesture::Swipe { fingers: 3, way: Way::Left | Way::Right } => {
+                self.chord(&[Key::LEFT_ALT], Key::TAB);
+            }
+            Gesture::Swipe { way: Way::Left, .. } => {
+                self.chord(&[Key::LEFT_CTRL, windows], Key::LEFT);
+            }
+            Gesture::Swipe { way: Way::Right, .. } => {
+                self.chord(&[Key::LEFT_CTRL, windows], Key::RIGHT);
+            }
+            Gesture::Tap { fingers: 3 } => self.chord(&[windows], letter('S')),
+            Gesture::Tap { .. } => self.chord(&[windows], letter('A')),
+        }
+    }
+
+    /// Two fingers pinched by `by`, a natural logarithm of how much further
+    /// apart they went: whole notches of the wheel with Ctrl held, Ctrl
+    /// pressed for them only if the person does not hold it already.
+    fn zoom(&mut self, by: f32) {
+        self.zoom += by / ZOOM_PER_NOTCH;
+        let notches = self.zoom.trunc();
+        if notches == 0.0 {
+            return;
+        }
+        self.zoom -= notches;
+        let limit = f32::from(i16::MAX / WHEEL_NOTCH);
+        let vertical = notches.clamp(-limit, limit) as i16 * WHEEL_NOTCH;
+        let held = self.modifiers().ctrl;
+        let mut modifiers = self.modifiers();
+        modifiers.ctrl = true;
+        if !held {
+            self.send(Input::Key { key: Key::LEFT_CTRL, down: true, modifiers });
+        }
+        self.send(Input::Scroll { horizontal: 0, vertical });
+        if !held {
+            modifiers.ctrl = false;
+            self.send(Input::Key { key: Key::LEFT_CTRL, down: false, modifiers });
+        }
+    }
+
+    /// Presses `with`, then `key`, on the PC and lets go of them again in
+    /// the other order: those of `with` the person holds stay held.
+    fn chord(&mut self, with: &[Key], key: Key) {
+        let mut modifiers = self.modifiers();
+        let mut pressed = Vec::new();
+        for &modifier in with {
+            let Some(flag) = flag(modifier) else { continue };
+            if !*flag(&mut modifiers) {
+                *flag(&mut modifiers) = true;
+                self.send(Input::Key { key: modifier, down: true, modifiers });
+                pressed.push((modifier, flag));
+            }
+        }
+        self.send(Input::Key { key, down: true, modifiers });
+        self.send(Input::Key { key, down: false, modifiers });
+        while let Some((modifier, flag)) = pressed.pop() {
+            *flag(&mut modifiers) = false;
+            self.send(Input::Key { key: modifier, down: false, modifiers });
+        }
     }
 
     /// Asks the PC to stop drawing its pointer in the pictures, or to start
@@ -543,6 +626,17 @@ impl Controls {
 
 /// Where [`Modifiers`] says that one of them is held.
 type Flag = fn(&mut Modifiers) -> &mut bool;
+
+/// Where [`Modifiers`] says that `key` is held, for the left ones.
+fn flag(key: Key) -> Option<Flag> {
+    Some(match key {
+        Key::LEFT_CTRL => |held| &mut held.ctrl,
+        Key::LEFT_ALT => |held| &mut held.alt,
+        Key::LEFT_SHIFT => |held| &mut held.shift,
+        Key::LEFT_SUPER => |held| &mut held.meta,
+        _ => return None,
+    })
+}
 
 /// Takes the whole part out of `amount` and leaves the rest for next time.
 fn whole(amount: &mut Vec2) -> [i16; 2] {
@@ -961,6 +1055,107 @@ mod tests {
                 Input::MouseMove { dx: 12, dy: 2 },
                 Input::MouseButton { button: MouseButton::Right, down: true },
                 Input::MouseMove { dx: -3, dy: 0 },
+            ]
+        );
+    }
+
+    #[test]
+    fn pinching_on_the_touchpad_is_the_wheel_with_ctrl_held() {
+        let ctrl = |down, held| Input::Key {
+            key: Key::LEFT_CTRL,
+            down,
+            modifiers: Modifiers { ctrl: held, ..NO_MODIFIERS },
+        };
+        let mut controls = Controls::default();
+        // A little apart is not a notch yet; a quarter further in all is.
+        controls.gesture(Gesture::Zoom(0.1));
+        assert_eq!(controls.take(), []);
+        controls.gesture(Gesture::Zoom(0.13));
+        assert_eq!(
+            controls.take(),
+            [ctrl(true, true), Input::Scroll { horizontal: 0, vertical: 120 }, ctrl(false, false)]
+        );
+        // Together by twice as much: two notches the other way, whichever
+        // way the person has the wheel scroll.
+        controls.choose(false, true);
+        controls.gesture(Gesture::Zoom(-0.48));
+        assert_eq!(
+            controls.take(),
+            [ctrl(true, true), Input::Scroll { horizontal: 0, vertical: -240 }, ctrl(false, false)]
+        );
+
+        // Ctrl already held by the person stays held.
+        let mut controls = Controls::default();
+        controls.stroke(Some(Key::LEFT_CTRL), None, true);
+        controls.take();
+        controls.gesture(Gesture::Zoom(0.3));
+        assert_eq!(controls.take(), [Input::Scroll { horizontal: 0, vertical: 120 }]);
+
+        // Muted, the PC hears nothing.
+        let mut controls = Controls::default();
+        controls.mute(true);
+        controls.gesture(Gesture::Zoom(1.0));
+        controls.gesture(Gesture::Tap { fingers: 3 });
+        assert_eq!(controls.take(), []);
+    }
+
+    #[test]
+    fn three_and_four_fingers_are_windows_shortcuts_on_the_pc() {
+        let press = |keys: &[Key], key: Key| {
+            let mut controls = Controls::default();
+            for &held in keys {
+                controls.stroke(Some(held), None, true);
+            }
+            controls.stroke(Some(key), None, true);
+            controls.stroke(Some(key), None, false);
+            for &held in keys.iter().rev() {
+                controls.stroke(Some(held), None, false);
+            }
+            controls.take()
+        };
+        let windows = Key::LEFT_SUPER;
+        let cases = [
+            (Gesture::Swipe { fingers: 3, way: Way::Up }, vec![windows], Key::TAB),
+            (Gesture::Swipe { fingers: 4, way: Way::Up }, vec![windows], Key::TAB),
+            (Gesture::Swipe { fingers: 3, way: Way::Down }, vec![windows], letter('D')),
+            (Gesture::Swipe { fingers: 3, way: Way::Left }, vec![Key::LEFT_ALT], Key::TAB),
+            (Gesture::Swipe { fingers: 3, way: Way::Right }, vec![Key::LEFT_ALT], Key::TAB),
+            (
+                Gesture::Swipe { fingers: 4, way: Way::Left },
+                vec![Key::LEFT_CTRL, windows],
+                Key::LEFT,
+            ),
+            (
+                Gesture::Swipe { fingers: 4, way: Way::Right },
+                vec![Key::LEFT_CTRL, windows],
+                Key::RIGHT,
+            ),
+            (Gesture::Tap { fingers: 3 }, vec![windows], letter('S')),
+            (Gesture::Tap { fingers: 4 }, vec![windows], letter('A')),
+        ];
+        for (gesture, keys, key) in cases {
+            let mut controls = Controls::default();
+            controls.gesture(gesture);
+            assert_eq!(controls.take(), press(&keys, key), "{gesture:?}");
+        }
+
+        // What the person holds stays held: only the rest is pressed.
+        let mut controls = Controls::default();
+        controls.stroke(Some(Key::LEFT_CTRL), None, true);
+        controls.take();
+        controls.gesture(Gesture::Swipe { fingers: 4, way: Way::Right });
+        let both = Modifiers { ctrl: true, meta: true, ..NO_MODIFIERS };
+        assert_eq!(
+            controls.take(),
+            [
+                Input::Key { key: windows, down: true, modifiers: both },
+                Input::Key { key: Key::RIGHT, down: true, modifiers: both },
+                Input::Key { key: Key::RIGHT, down: false, modifiers: both },
+                Input::Key {
+                    key: windows,
+                    down: false,
+                    modifiers: Modifiers { ctrl: true, ..NO_MODIFIERS }
+                },
             ]
         );
     }
