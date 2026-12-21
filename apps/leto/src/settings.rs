@@ -93,6 +93,9 @@ pub struct Settings {
     pub swap_mouse_buttons: bool,
     /// The wheel scrolls the other way on the PC.
     pub reverse_scroll: bool,
+    /// Pinching, and three or four fingers swiping or tapping on this
+    /// device's touchpad, act on the PC. Windows only.
+    pub touchpad_gestures: bool,
     /// How far the game mouse moves on the PC for what the mouse moved
     /// here, in percent: a PC and this device do not make a pointer go as
     /// far for the same hand.
@@ -264,6 +267,7 @@ impl Default for Settings {
             pointers_left_out: Vec::new(),
             swap_mouse_buttons: false,
             reverse_scroll: false,
+            touchpad_gestures: true,
             game_mouse_speed: default_mouse_speed(),
             swap_gamepad_buttons: false,
             decoder: Decoder::Automatic,

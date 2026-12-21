@@ -411,6 +411,15 @@ passes them on.
   to a millisecond while clicks leave at once, so a click could overtake the
   movement before it. The engine sends movement and the wheel around that
   queue. The app merges movement that follows movement, never across a click.
+- **A precision touchpad says more than a mouse.** Windows tells a window of
+  one finger and two scrolling, which go to the PC as the mouse and the
+  wheel. Pinching and three or four fingers swiping or tapping it keeps for
+  itself, so on Windows Leto reads the fingers from the touchpad too
+  (`leto_system::touchpad`, raw input of the digitizers' page, on a thread of
+  its own), recognises those gestures, and sends what Windows does by
+  default for them: the wheel with Ctrl held, Windows+Tab, Windows+D,
+  Alt+Tab, Ctrl+Windows+arrows, Windows+S and Windows+A. While two fingers
+  pinch, the wheel Windows makes of them is left out.
 - **The mouse has two modes.** By default the pointer of the PC goes where
   the pointer of this device is on the picture. The "game mouse" sends how
   far the mouse moved instead, with the pointer kept inside the window, for

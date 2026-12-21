@@ -47,6 +47,7 @@ pub mod service;
 pub mod shown;
 pub mod task;
 pub mod television;
+pub mod touchpad;
 pub mod typing;
 pub mod vcam;
 
