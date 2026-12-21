@@ -76,6 +76,9 @@ pub struct Settings {
     pub optimize_games: bool,
     /// Leaving a stream closes the app on the PC too.
     pub quit_on_leave: bool,
+    /// What is copied on this device can be pasted on the PC, and the
+    /// other way round, with a PC that shares its clipboard.
+    pub share_clipboard: bool,
 
     // Keyboard, mouse and gamepads.
     /// When the system's own shortcuts go to the PC.
@@ -287,6 +290,7 @@ impl Default for Settings {
             mute_in_background: false,
             optimize_games: true,
             quit_on_leave: false,
+            share_clipboard: true,
             capture_shortcuts: Capture::Always,
             local_pointer: true,
             pointers_left_out: Vec::new(),

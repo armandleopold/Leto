@@ -18,7 +18,10 @@ use std::{
 };
 
 use leto_core::{
-    engine::{AppsProblem, Event, ImageFile, Request, SendEnd, Sending, StreamEnd, WireGuardFile},
+    engine::{
+        AppsProblem, ClipboardText, Event, ImageFile, Request, SendEnd, Sending, StreamEnd,
+        WireGuardFile,
+    },
     input::Input,
     model::VoiceCoding,
 };
@@ -107,6 +110,9 @@ struct Watching {
     /// The PC takes the microphone beside the stream as samples too,
     /// nothing compressed.
     lossless: bool,
+    /// The person was told why the clipboard is not shared with this PC:
+    /// once a stream is enough.
+    clipboard_told: bool,
 }
 
 /// The microphone of this device on its way to a PC that takes none inside
@@ -192,6 +198,7 @@ impl<S: Shell> Service<S> {
                 watching.camera = None;
                 watching.voice = Voice::No;
                 watching.host = None;
+                watching.clipboard_told = false;
             }
             Request::Leave => {
                 let mut watching = lock(&watching);
@@ -273,6 +280,10 @@ impl<S: Shell> Service<S> {
                 shell.tell(Event::Tunnel { summary: client.tunnel(), refused });
                 search(&client, &*shell);
             }
+            Request::SendClipboard(text) => {
+                share_clipboard(&client, &*shell, &watching, Some(text));
+            }
+            Request::FetchClipboard => share_clipboard(&client, &*shell, &watching, None),
         });
         if let Err(error) = spawned {
             log::error!("could not start a worker thread: {error}");
@@ -908,6 +919,62 @@ fn lock<T>(watching: &Mutex<T>) -> MutexGuard<'_, T> {
     watching.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The largest text put on the clipboard of a PC. A PC takes more, but a
+/// clipboard that large is a mistake more often than a wish.
+pub const CLIPBOARD_LIMIT: usize = 1024 * 1024;
+
+/// Puts `text` on the clipboard of the PC being watched, or with `None`
+/// tells what is on it. A PC that shares no clipboard with this device says
+/// why once a stream; anything else that goes wrong only goes to the log:
+/// the person did not ask for it.
+fn share_clipboard<S: Shell>(
+    client: &Client,
+    shell: &S,
+    watching: &Mutex<Watching>,
+    text: Option<ClipboardText>,
+) {
+    let (host, attempt) = {
+        let watching = lock(watching);
+        match (watching.host.clone(), watching.playing()) {
+            (Some(host), Some(attempt)) => (host, attempt),
+            _ => return,
+        }
+    };
+    let result = match text {
+        Some(text) if text.0.len() > CLIPBOARD_LIMIT => {
+            log::info!(
+                "{} bytes on the clipboard are too many for the PC: kept here",
+                text.0.len()
+            );
+            return;
+        }
+        Some(text) => client.send_clipboard(&host, &text.0).map(|()| {
+            log::debug!("{} bytes of text put on the clipboard of the PC", text.0.len());
+        }),
+        None => client.pc_clipboard(&host).map(|text| {
+            if !text.is_empty() && lock(watching).playing() == Some(attempt) {
+                shell.tell(Event::Clipboard { attempt, text: ClipboardText(text) });
+            }
+        }),
+    };
+    match result {
+        Ok(()) => {}
+        Err(error @ (Error::NotAllowed(_) | Error::NoClipboard)) => {
+            let told = std::mem::replace(&mut lock(watching).clipboard_told, true);
+            if told {
+                return;
+            }
+            if matches!(error, Error::NoClipboard) {
+                // Sunshine: nothing to do about it, nothing to say.
+                log::info!("{}", words(&error));
+            } else {
+                shell.tell(Event::Notice(explain(&error)));
+            }
+        }
+        Err(error) => log::debug!("the clipboard was not shared with the PC: {error:?}"),
+    }
+}
+
 /// Says what went wrong and what to do about it, for the person. The log
 /// gets the details too, which the words leave out.
 pub fn explain(error: &Error) -> String {
@@ -993,6 +1060,9 @@ fn words(error: &Error) -> String {
             "Leto cannot use this WireGuard file: {why}. Paste the whole file the WireGuard \
              app exports for this device."
         ),
+        Error::NoClipboard => "This PC does not share its clipboard: Apollo and Leto do, \
+                               Sunshine does not."
+            .to_owned(),
         Error::Discovery(_) | Error::Protocol(_) => sentence(&error.to_string()),
     }
 }

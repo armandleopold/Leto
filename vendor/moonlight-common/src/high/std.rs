@@ -186,6 +186,12 @@ where
         self.server_info(|info| info.leto_takes_pin)
     }
 
+    /// Leto: whether the host is Leto's own and shares its clipboard with
+    /// every paired device, on Apollo's `/actions/clipboard`.
+    pub fn shares_clipboard(&self) -> Result<bool, Error> {
+        self.server_info(|info| info.leto_clipboard)
+    }
+
     pub fn host_name(&self) -> Result<String, Error> {
         self.server_info(|info| info.host_name.clone())
     }

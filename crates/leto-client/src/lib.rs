@@ -173,6 +173,8 @@ pub enum Error {
     DidNotWake(u64),
     #[error("the WireGuard file cannot be used: {0}")]
     Tunnel(String),
+    #[error("the PC does not share its clipboard")]
+    NoClipboard,
 }
 
 /// Something the owner of a PC allows or refuses device by device.
@@ -185,6 +187,10 @@ pub enum Permission {
     ListApps,
     ViewStreams,
     LaunchApps,
+    /// Put text on the clipboard of the PC.
+    SetClipboard,
+    /// Read the clipboard of the PC.
+    ReadClipboard,
 }
 
 impl Permission {
@@ -194,6 +200,8 @@ impl Permission {
             Self::ListApps => "List Apps",
             Self::ViewStreams => "View Streams",
             Self::LaunchApps => "Launch Apps",
+            Self::SetClipboard => "Clipboard Set",
+            Self::ReadClipboard => "Clipboard Read",
         }
     }
 }
@@ -204,6 +212,8 @@ impl fmt::Display for Permission {
             Self::ListApps => "list its apps",
             Self::ViewStreams => "watch what is running",
             Self::LaunchApps => "start or close apps",
+            Self::SetClipboard => "paste what it copied",
+            Self::ReadClipboard => "copy from it",
         })
     }
 }
@@ -944,6 +954,69 @@ impl Client {
         )
     }
 
+    /// Puts `text` on the clipboard of a paired host this device streams
+    /// from, as Apollo and Leto's own host take it: what is pasted there
+    /// next. Blocks for a few seconds at most.
+    pub fn send_clipboard(&self, id: &HostId, text: &str) -> Result<(), Error> {
+        let (transport, hostport) = self.clipboard_way(id, Permission::SetClipboard)?;
+        transport
+            .request_with("POST", &hostport, CLIPBOARD_TARGET, Some((text.as_bytes(), TEXT)))
+            .map_err(|error| clipboard_error(error, Permission::SetClipboard))?;
+        Ok(())
+    }
+
+    /// The text on the clipboard of a paired host this device streams
+    /// from: what was copied there last. Empty when there is none. Blocks
+    /// for a few seconds at most.
+    pub fn pc_clipboard(&self, id: &HostId) -> Result<String, Error> {
+        let (transport, hostport) = self.clipboard_way(id, Permission::ReadClipboard)?;
+        let reply = transport
+            .request("GET", &hostport, CLIPBOARD_TARGET, None)
+            .map_err(|error| clipboard_error(error, Permission::ReadClipboard))?;
+        String::from_utf8(reply.body)
+            .map_err(|_| Error::Protocol("the clipboard of the PC is not text".to_owned()))
+    }
+
+    /// The way to the clipboard of a paired host, once it is known to share
+    /// it with this device for `wanted`: Apollo says what each device may do,
+    /// Leto's own host shares it with every one, Sunshine has none.
+    fn clipboard_way(&self, id: &HostId, wanted: Permission) -> Result<(Transport, String), Error> {
+        let handle = self.handle(id)?;
+        if !handle.is_paired()? {
+            return Err(Error::NotPaired);
+        }
+        match handle.apollo_permissions()? {
+            Some(allowed) => {
+                let needed = match wanted {
+                    Permission::ReadClipboard => ApolloPermissions::CLIPBOARD_READ,
+                    _ => ApolloPermissions::CLIPBOARD_SET,
+                };
+                // Its owner may have allowed it since the PC last said.
+                if !allowed.contains(needed.clone()) {
+                    handle.update()?;
+                }
+                if !handle.apollo_permissions()?.is_some_and(|allowed| allowed.contains(needed)) {
+                    return Err(Error::NotAllowed(wanted));
+                }
+            }
+            None if handle.shares_clipboard()? => {}
+            None => return Err(Error::NoClipboard),
+        }
+        let https_port = handle.https_port()?;
+        let (address, certificate) = {
+            let hosts = self.lock();
+            let entry = hosts.get(id).ok_or(Error::UnknownHost)?;
+            (entry.reached_at(), entry.certificate.clone())
+        };
+        let transport = Transport::paired(
+            &self.secret.to_pem(),
+            &self.identifier.to_pem(),
+            &parse_pem(&certificate.ok_or(Error::NotPaired)?)?,
+            CLIPBOARD_PATIENCE,
+        )?;
+        Ok((transport, join_address(&address, https_port)))
+    }
+
     /// Closes the app running on a paired host.
     pub fn quit_app(&self, id: &HostId) -> Result<HostSummary, Error> {
         let (address, reached_at, port, certificate) = {
@@ -1464,6 +1537,26 @@ fn paired_handle(
 fn device_name() -> String {
     let name = gethostname::gethostname().to_string_lossy().trim().to_owned();
     if name.is_empty() { "Leto".to_owned() } else { name }
+}
+
+/// Where Apollo shares the clipboard of the PC, text only.
+const CLIPBOARD_TARGET: &str = "/actions/clipboard?type=text";
+
+/// How the text put on the clipboard of a PC is sent.
+const TEXT: &str = "text/plain; charset=utf-8";
+
+/// How long a PC has to answer about its clipboard.
+const CLIPBOARD_PATIENCE: Duration = Duration::from_secs(5);
+
+/// What an answer about the clipboard that is not a success means.
+fn clipboard_error(error: ProtocolError, wanted: Permission) -> Error {
+    match error {
+        // Its owner took the right away since the PC last said what this
+        // device may do.
+        ProtocolError::StatusCode { code: 401, .. } => Error::NotAllowed(wanted),
+        ProtocolError::StatusCode { code: 404 | 405, .. } => Error::NoClipboard,
+        other => other.into(),
+    }
 }
 
 fn parse_pem(text: &str) -> Result<pem::Pem, Error> {

@@ -19,6 +19,8 @@ mod modes;
 #[cfg(not(target_arch = "wasm32"))]
 mod qr;
 mod settings;
+#[cfg(not(target_arch = "wasm32"))]
+mod shared_clipboard;
 mod state;
 mod stats;
 mod theme;

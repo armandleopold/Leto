@@ -184,7 +184,12 @@ What input does not do yet:
   the Windows shortcuts they stand for, not as a touchpad of the PC's own.
   Windows also acts on those gestures on this device unless they are turned
   off in its touchpad settings, which no program can do for the moment.
-- The clipboard is not shared between this device and the PC.
+- The clipboard is shared with a PC that shares its own, text only: Apollo,
+  as far as its owner allows the device ("Clipboard Set", "Clipboard Read"
+  on its PIN page), and Leto's own host. Sunshine has no way for it, and a
+  browser page through the bridge does not share it yet. A PC says nothing
+  when its clipboard changes, so it is asked when the stream's window loses
+  the person's attention and a moment after a shortcut that copies.
 
 The receiver for microphone and camera on the PC (the companion in
 [return-channel.md](return-channel.md)) stays at the start of step 4. In this

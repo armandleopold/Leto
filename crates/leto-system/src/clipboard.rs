@@ -13,6 +13,20 @@ pub fn text() -> Option<String> {
     None
 }
 
+/// When what is on the clipboard was put there, as Android tells it, in
+/// milliseconds of its own clock. Android shows that an app read the
+/// clipboard every time it does, so an app that only wants to know whether
+/// it changed asks this first. `None` where the system does not say.
+pub fn stamp() -> Option<i64> {
+    #[cfg(target_os = "android")]
+    return android::stamp().unwrap_or_else(|error| {
+        log::debug!("the clipboard does not say when it changed: {error}");
+        None
+    });
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
 /// Puts `text` on the clipboard. Returns whether this did it: where it
 /// does not, the app uses its own way.
 pub fn copy(text: &str) -> bool {
@@ -81,6 +95,25 @@ mod android {
             );
             let text: String = env.get_string(&text)?.into();
             Ok((!text.is_empty()).then_some(text))
+        })
+    }
+
+    pub fn stamp() -> Result<Option<i64>> {
+        with_java(|env, app| {
+            let manager = manager(env, app)?;
+            let description = env
+                .call_method(
+                    &manager,
+                    "getPrimaryClipDescription",
+                    "()Landroid/content/ClipDescription;",
+                    &[],
+                )?
+                .l()?;
+            if description.is_null() {
+                return Ok(None);
+            }
+            let stamp = env.call_method(&description, "getTimestamp", "()J", &[])?.j()?;
+            Ok(Some(stamp))
         })
     }
 

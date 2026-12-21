@@ -60,6 +60,25 @@ pub enum Request {
     /// it. Only the device the tunnel belongs to answers: it holds a
     /// private key.
     TunnelFile,
+    /// Put this text on the clipboard of the PC being watched, for the
+    /// person to paste there. Nothing happens when no stream plays, or the
+    /// PC shares no clipboard with this device.
+    SendClipboard(ClipboardText),
+    /// Ask the PC being watched what is on its clipboard: answered with
+    /// [`Event::Clipboard`] when there is text.
+    FetchClipboard,
+}
+
+/// Text on a clipboard, on its way between this device and a PC. What was
+/// copied can be anything, a password too, so it never shows in a log.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ClipboardText(pub String);
+
+impl fmt::Debug for ClipboardText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ClipboardText({} bytes)", self.0.len())
+    }
 }
 
 /// The text of a WireGuard file, as WireGuard apps and servers write it. It
@@ -177,6 +196,12 @@ pub enum Event<Image = ImageFile> {
     /// The WireGuard file of the tunnel, as kept, for the person to change
     /// it. `None` when there is none.
     TunnelFile(Option<WireGuardFile>),
+    /// The text on the clipboard of the PC of this attempt's stream, for
+    /// this device's own clipboard: told after [`Request::FetchClipboard`].
+    Clipboard {
+        attempt: u64,
+        text: ClipboardText,
+    },
     /// Something the person should know that belongs to no screen.
     Notice(String),
 }
@@ -209,6 +234,7 @@ impl<Image> Event<Image> {
             Self::WakeEnded { host, result } => Event::WakeEnded { host, result },
             Self::Tunnel { summary, refused } => Event::Tunnel { summary, refused },
             Self::TunnelFile(file) => Event::TunnelFile(file),
+            Self::Clipboard { attempt, text } => Event::Clipboard { attempt, text },
             Self::Notice(message) => Event::Notice(message),
         }
     }

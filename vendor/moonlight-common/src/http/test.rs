@@ -169,6 +169,7 @@ fn response_host_info_sunshine() {
     test_response(
         ServerInfoResponse {
             leto_takes_pin: false,
+            leto_clipboard: false,
             host_name: "PCNAME".to_string(),
             app_version: ServerVersion::new(7, 1, 431, -1),
             gfe_version: "3.23.0.74".to_string(),
@@ -215,6 +216,7 @@ fn response_host_info_apollo() {
     test_response(
         ServerInfoResponse {
             leto_takes_pin: false,
+            leto_clipboard: false,
             host_name: "PCNAME".to_string(),
             app_version: ServerVersion::new(7, 1, 431, -1),
             gfe_version: "3.23.0.74".to_string(),
@@ -263,6 +265,7 @@ fn response_host_info_foundation() {
     test_response(
         ServerInfoResponse {
             leto_takes_pin: false,
+            leto_clipboard: false,
             host_name: "PCNAME".to_string(),
             app_version: ServerVersion::new(7, 1, 431, -1),
             foundation_sunshine_version: Some("Sunshine v2026.324.103456.杂鱼".to_owned()),
@@ -311,6 +314,7 @@ fn response_host_info_moonshine() {
     test_response(
         ServerInfoResponse {
             leto_takes_pin: false,
+            leto_clipboard: false,
             host_name: "PCNAME".to_string(),
             // See https://github.com/hgaiser/moonshine/blob/91602b5bcfed0a5189d97ed3e8ca6bf6bcae0ca0/moonshine-core/src/webserver/mod.rs#L79
             app_version: ServerVersion::new(7, 1, 431, -1),

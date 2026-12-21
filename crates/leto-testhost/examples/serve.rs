@@ -25,6 +25,10 @@
 //! could, and `camera on` to take them again. With `--no-camera` it takes
 //! none, like every Sunshine and Apollo.
 //!
+//! It shares a clipboard with the device that streams, as Apollo and
+//! Leto's own host share the PC's: type `clipboard` to see what is on it,
+//! and `clipboard <text>` to put text there, as if copied on the PC.
+//!
 //! With `--clear-pictures` it does not offer to encrypt its pictures, like a
 //! Sunshine or an Apollo on a local network as they are installed.
 
@@ -35,12 +39,15 @@ use std::{
     io::{self, BufRead},
     path::Path,
     process::ExitCode,
+    sync::Arc,
     time::Duration,
 };
 
 use image::{ImageFormat, Rgb, RgbImage};
 use leto_core::model::Pin;
-use leto_testhost::{ApolloPages, App, FakeHost, FilesTo, HOST_ID, Options, permission};
+use leto_testhost::{
+    ApolloPages, App, Clipboard, FakeHost, FilesTo, HOST_ID, KeptText, Options, permission,
+};
 
 /// How many inputs the "inputs" command prints, counted from the last.
 const SHOWN_INPUTS: usize = 24;
@@ -110,6 +117,9 @@ fn main() -> ExitCode {
         id: HOST_ID.to_owned(),
         ..Options::default()
     };
+    // The clipboard of the "PC", which the "clipboard" command shows.
+    let clipboard = Arc::new(KeptText::default());
+    options.clipboard = Some(clipboard.clone());
     let mut announce = false;
 
     let mut args = std::env::args().skip(1);
@@ -200,6 +210,9 @@ fn main() -> ExitCode {
     println!("Type \"voice\" to save what the microphone of the client sent to {VOICE_FILE}.");
     println!("Type \"camera\" to save what the camera of the client shows to {CAMERA_FILE},");
     println!("\"camera off\" to refuse cameras and \"camera on\" to take them again.");
+    println!(
+        "Type \"clipboard\" to see what is on the clipboard, \"clipboard <text>\" to copy text."
+    );
     // Apollo's own pages, once a folder was written for them.
     let mut pages: Option<ApolloPages> = None;
     for line in io::stdin().lock().lines() {
@@ -289,6 +302,15 @@ fn main() -> ExitCode {
                     ),
                     Err(error) => println!("Could not save {CAMERA_FILE}: {error}"),
                 }
+            }
+            "clipboard" => match clipboard.text() {
+                Some(text) => println!("On the clipboard: {text:?}"),
+                None => println!("Nothing is on the clipboard."),
+            },
+            copied if copied.starts_with("clipboard ") => {
+                let text = copied.trim_start_matches("clipboard ");
+                clipboard.set_text(text);
+                println!("Copied {text:?}: the device that streams can paste it.");
             }
             "camera off" => {
                 host.refuse_camera(true);

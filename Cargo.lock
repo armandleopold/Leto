@@ -2650,6 +2650,7 @@ dependencies = [
 name = "leto-host"
 version = "0.0.18"
 dependencies = [
+ "arboard",
  "gethostname",
  "leto-client",
  "leto-core",

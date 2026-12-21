@@ -55,6 +55,11 @@ refuses new ones as an owner would, and `camera on` takes them again. With
 `--no-camera` it takes none, and with `--camera 640x360` none larger than
 that, which a client answers by halving its own.
 
+It shares a clipboard with the device that streams, as Leto's own host
+shares the PC's: `clipboard` shows what is on it, and `clipboard <text>`
+copies text there, as if copied on the PC. With `--apollo` only as far as
+the device is allowed, as on Apollo, which `allow` does.
+
 With `--clear-pictures` it does not offer to encrypt its pictures, like a
 Sunshine or an Apollo on a local network as they are installed: the padlock
 of the stream's bar is open, and the log says so.

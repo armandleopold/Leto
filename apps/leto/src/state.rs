@@ -819,6 +819,8 @@ impl State {
             }
             // Covers are pictures: the drawing side keeps them.
             Event::Cover { .. } => {}
+            // What was copied on the PC: the drawing side has the clipboard.
+            Event::Clipboard { .. } => {}
             Event::Notice(message) => self.notice = Some(message),
         }
     }

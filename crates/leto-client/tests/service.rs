@@ -16,11 +16,12 @@ use std::{
 
 use leto_client::{
     AudioSink, CameraSettings, Client, Counter, Service, Shell, VideoSink, VoiceCoding,
-    engine::{CameraOffer, Choices, Event, Request, ScreenMode, StreamEnd},
+    engine::{CameraOffer, Choices, ClipboardText, Event, Request, ScreenMode, StreamEnd},
     input::{Input, InputAllowed, Key, Modifiers},
 };
 use leto_testhost::{
-    CLIENT_MISSED_WITHIN, FakeHost, Options, ScreenAsked, permission, quiet_voice,
+    CLIENT_MISSED_WITHIN, Clipboard, FakeHost, KeptText, Options, ScreenAsked, permission,
+    quiet_voice,
 };
 
 /// How long any step may take before the test gives up.
@@ -343,6 +344,44 @@ fn a_pc_that_takes_no_microphone_says_so_and_gets_none() {
     });
     assert!(!microphone);
     assert!(!desk.service.microphone(Duration::ZERO, &quiet_voice(), VoiceCoding::Opus));
+}
+
+#[test]
+fn the_clipboard_of_the_pc_is_written_and_read_for_the_stream_on_screen() {
+    let clipboard = Arc::new(KeptText::default());
+    let host =
+        FakeHost::start_with(Options { clipboard: Some(clipboard.clone()), ..Options::default() });
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    desk.service.ask(Request::Play {
+        host: id,
+        app: 1,
+        attempt: 4,
+        screen: None,
+        choices: Choices::default(),
+    });
+    desk.wait(|event| match event {
+        Event::Playing { attempt: 4, .. } => Some(()),
+        Event::PlayFailed { message, .. } => panic!("{message}"),
+        _ => None,
+    });
+    desk.service.ask(Request::SendClipboard(ClipboardText("from the device".to_owned())));
+    let start = Instant::now();
+    while clipboard.text().is_none() {
+        assert!(start.elapsed() < PATIENCE, "the text never reached the PC");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(clipboard.text().as_deref(), Some("from the device"));
+
+    clipboard.set_text("from the PC");
+    desk.service.ask(Request::FetchClipboard);
+    let text = desk.wait(|event| match event {
+        Event::Clipboard { attempt: 4, text } => Some(text),
+        _ => None,
+    });
+    assert_eq!(text.0, "from the PC");
+    // What was copied never shows in a log.
+    assert!(!format!("{text:?}").contains("PC"));
 }
 
 #[test]

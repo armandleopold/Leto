@@ -100,6 +100,12 @@ Each is marked with a comment that starts with `Leto:`.
   last step was refused ("The PC refused the pairing."). Tested against the
   stand-in host, which keeps attempts the same way.
 
+- `src/http/server_info.rs` (`leto_clipboard`) and `src/high/std.rs`
+  (`shares_clipboard`): Leto's own host says with
+  `<LetoClipboard>1</LetoClipboard>` in its `serverinfo` that it shares its
+  clipboard on Apollo's `/actions/clipboard`, as `<LetoPairing>` says that
+  it takes the PIN with a pairing request.
+
 ## Updating
 
 Copy `src/` from a newer commit, apply the changes above again, and compare

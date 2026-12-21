@@ -153,6 +153,13 @@ pub struct ServerInfoResponse {
     /// (`<LetoPairing>1</LetoPairing>`), so that the person accepts the
     /// device with one click instead of typing its PIN.
     pub leto_takes_pin: bool,
+    /// Leto Extension
+    ///
+    /// Leto's own host shares its clipboard on Apollo's
+    /// `/actions/clipboard` with every paired device
+    /// (`<LetoClipboard>1</LetoClipboard>`), where Apollo says it with the
+    /// bits of [`ApolloPermissions`].
+    pub leto_clipboard: bool,
     pub foundation_app_list_etag: Option<String>,
 }
 
@@ -285,6 +292,11 @@ impl TextResponse for ServerInfoResponse {
         // <LetoPairing> (Leto Extension)
         if self.leto_takes_pin {
             body_writer.write_str("<LetoPairing>1</LetoPairing>")?;
+        }
+
+        // <LetoClipboard> (Leto Extension)
+        if self.leto_clipboard {
+            body_writer.write_str("<LetoClipboard>1</LetoClipboard>")?;
         }
 
         // close root
@@ -434,6 +446,9 @@ impl FromStr for ServerInfoResponse {
             leto_takes_pin: root
                 .children()
                 .any(|child| child.has_tag_name("LetoPairing") && child.text() == Some("1")),
+            leto_clipboard: root
+                .children()
+                .any(|child| child.has_tag_name("LetoClipboard") && child.text() == Some("1")),
         })
     }
 }
