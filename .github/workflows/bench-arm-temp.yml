@@ -1,0 +1,21 @@
+name: Bench AES on Arm (temporary)
+on:
+  push:
+    branches: [claude/project-thread-khj5jl]
+jobs:
+  bench:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install rustup
+        shell: pwsh
+        run: ./.github/scripts/install-rustup.ps1
+      - run: rustup toolchain install
+      - name: Without the flags (RUSTFLAGS replaces the config's)
+        working-directory: bench-arm
+        shell: bash
+        run: RUSTFLAGS="-Cdebuginfo=0" cargo run -q --release --target-dir ../t-plain
+      - name: With the flags of .cargo/config.toml
+        working-directory: bench-arm
+        shell: bash
+        run: cargo run -q --release --target-dir ../t-arm

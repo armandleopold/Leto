@@ -1,0 +1,16 @@
+[package]
+name = "bench-arm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+aes = "=0.8.4"
+aes-gcm = "=0.10.3"
+cbc = { version = "=0.1.2", features = ["alloc"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
