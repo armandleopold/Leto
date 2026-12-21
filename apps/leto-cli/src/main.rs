@@ -137,6 +137,16 @@ enum Command {
         /// Name, address or id of the PC.
         pc: String,
     },
+    /// Put files and folders of this device on the desktop of a PC shared
+    /// by Leto itself. Nothing there is written over: a name that is taken
+    /// gets a number.
+    Send {
+        /// Name, address or id of the PC.
+        pc: String,
+        /// The files and folders to send.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// On the PC that is shared: take the camera of your devices, beside
     /// the Apollo or the Sunshine of this PC, until Ctrl+C. The Leto app
     /// does the same behind "This PC".
@@ -275,6 +285,7 @@ fn run(cli: &Cli) -> Result<String, String> {
             stream::play(&client, pc, app, *seconds, asked, back, json)
         }
         Command::Quit { pc } => stream::quit(&client(cli)?, pc, json),
+        Command::Send { pc, files } => stream::send(&client(cli)?, pc, files, json),
         Command::Companion { apollo, save, local } => {
             companion::run(apollo.as_deref(), save.as_deref(), *local)
         }

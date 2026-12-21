@@ -19,8 +19,8 @@ use std::ops::Deref;
 mod pages;
 
 pub use leto_host::server::{
-    App, CLIENT_MISSED_WITHIN, COVER_PNG, CameraReport, HOST_CARD, HOST_ID, HOST_NAME, Host,
-    Options, ScreenAsked, Seen, StreamReport, permission,
+    App, CLIENT_MISSED_WITHIN, COVER_PNG, CameraReport, FilesReport, FilesTo, HOST_CARD, HOST_ID,
+    HOST_NAME, Host, Options, ScreenAsked, Seen, StreamReport, permission,
 };
 
 pub use pages::ApolloPages;

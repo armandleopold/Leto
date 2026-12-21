@@ -24,7 +24,7 @@ use std::{
 use leto_return::{
     api::{self, Answer, Ask, CameraAsk, CameraOffer, Grant, Info, Offer},
     camera::{Assembler, Key},
-    voice,
+    files, voice,
 };
 use openh264::{
     OpenH264API,
@@ -33,6 +33,8 @@ use openh264::{
 };
 use rustls::{HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
 use serde::Serialize;
+
+use crate::files::{Arriving, Files};
 
 /// How far above the host's own port Leto's API and the camera are.
 pub const OFFSET: u16 = 13;
@@ -229,6 +231,7 @@ impl Cameras {
                     max_height: self.largest.1,
                     max_fps: FASTEST,
                 }),
+                files: false,
             },
         }
     }
@@ -468,12 +471,13 @@ struct Request {
 pub enum Access {
     /// Not a device the host is paired with.
     Stranger,
-    /// A paired device, which the owner of the PC lets send its camera and
-    /// its microphone, or not.
+    /// A paired device, which the owner of the PC lets send its camera, its
+    /// microphone and files, or not.
     Paired { camera: bool },
 }
 
-/// Answers one connection to Leto's API.
+/// Answers one connection to Leto's API, for a host that takes a camera, or
+/// files, or both.
 ///
 /// `tls` asks the device for its certificate, and `access` says what the
 /// host knows of the one it showed: the certificate is all that tells a
@@ -482,7 +486,8 @@ pub fn handle(
     stream: TcpStream,
     tls: Arc<ServerConfig>,
     access: impl FnOnce(&[u8]) -> Access,
-    cameras: &Cameras,
+    cameras: Option<&Cameras>,
+    files: Option<&Files>,
 ) {
     // A stranger that connects and says nothing does not keep a thread.
     let _ = stream.set_read_timeout(Some(PATIENCE));
@@ -490,7 +495,7 @@ pub fn handle(
     let Ok(connection) = ServerConnection::new(tls) else { return };
     let mut stream = StreamOwned::new(connection, stream);
     // Reading the request runs the handshake first.
-    let Some(request) = read_request(&mut stream) else { return };
+    let Some((head, start)) = read_head(&mut stream) else { return };
     // Apollo and Sunshine answer a session that is taken up again with an
     // alert. A Leto host beside one of them keeps to the same rule, so that
     // a client never succeeds here with what fails next door.
@@ -499,21 +504,69 @@ pub fn handle(
     }
     let device =
         stream.conn.peer_certificates().and_then(|chain| chain.first()).map(|c| c.to_vec());
-    let (status, body) = match device {
-        Some(device) => match access(&device) {
-            Access::Paired { camera } => answer(cameras, &device, camera, &request),
-            Access::Stranger => (401, Vec::new()),
-        },
-        None => (401, Vec::new()),
+    let allowed = match device.as_deref().map(access) {
+        Some(Access::Paired { camera }) => camera,
+        Some(Access::Stranger) | None => {
+            write_response(&mut stream, 401, &[]);
+            stream.conn.send_close_notify();
+            let _ = stream.flush();
+            return;
+        }
+    };
+    let device = device.unwrap_or_default();
+    let (status, body) = if head.method == "PUT" && head.path == files::FILES_PATH {
+        // A file is too large to read first: it goes where it goes as it
+        // arrives.
+        put_file(files, &device, allowed, &head, start, &mut stream)
+    } else {
+        match read_body(&mut stream, head, start) {
+            Some(request) => answer(cameras, files.is_some(), &device, allowed, &request),
+            None => return,
+        }
     };
     write_response(&mut stream, status, &body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
 }
 
-fn answer(cameras: &Cameras, device: &[u8], allowed: bool, request: &Request) -> (u16, Vec<u8>) {
+/// Takes a file a device puts on the PC.
+fn put_file(
+    files: Option<&Files>,
+    device: &[u8],
+    allowed: bool,
+    head: &Head,
+    start: Vec<u8>,
+    stream: &mut impl Read,
+) -> (u16, Vec<u8>) {
+    let Some(files) = files else { return (404, Vec::new()) };
+    if !allowed {
+        return (403, Vec::new());
+    }
+    let Some(length) = head.length else { return (411, Vec::new()) };
+    let Some((path, batch)) = files::asked(&head.query) else { return (400, Vec::new()) };
+    let arriving = Arriving { path: &path, batch, length };
+    match files.take(device, &arriving, &start, stream) {
+        Ok(saved) => (201, json(&saved)),
+        Err(status) => (status, Vec::new()),
+    }
+}
+
+fn answer(
+    cameras: Option<&Cameras>,
+    takes_files: bool,
+    device: &[u8],
+    allowed: bool,
+    request: &Request,
+) -> (u16, Vec<u8>) {
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", api::INFO_PATH) => (200, json(&cameras.info())),
+        ("GET", api::INFO_PATH) => {
+            let mut info = cameras.map_or_else(
+                || Info { api: api::VERSION, return_channel: Offer::default() },
+                Cameras::info,
+            );
+            info.return_channel.files = takes_files;
+            (200, json(&info))
+        }
         ("POST", api::RETURN_CHANNEL_PATH) => {
             let Ok(ask) = serde_json::from_slice::<Ask>(&request.body) else {
                 return (400, Vec::new());
@@ -521,16 +574,22 @@ fn answer(cameras: &Cameras, device: &[u8], allowed: bool, request: &Request) ->
             if (ask.camera.is_some() || ask.microphone) && !allowed {
                 return (403, Vec::new());
             }
+            let Some(cameras) = cameras else {
+                // Neither is taken here: as `info` said.
+                return (200, json(&Answer::default()));
+            };
             match cameras.ask(device, &ask) {
                 Ok(answer) => (200, json(&answer)),
                 Err(status) => (status, Vec::new()),
             }
         }
         ("DELETE", api::RETURN_CHANNEL_PATH) => {
-            cameras.close(device, api::goodbye_key(&request.query));
+            if let Some(cameras) = cameras {
+                cameras.close(device, api::goodbye_key(&request.query));
+            }
             (204, Vec::new())
         }
-        (_, api::INFO_PATH | api::RETURN_CHANNEL_PATH) => (405, Vec::new()),
+        (_, api::INFO_PATH | api::RETURN_CHANNEL_PATH | files::FILES_PATH) => (405, Vec::new()),
         _ => (404, Vec::new()),
     }
 }
@@ -540,44 +599,67 @@ fn json(value: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_default()
 }
 
-/// Reads one request: its method, its path and its body.
-fn read_request(stream: &mut impl Read) -> Option<Request> {
+/// The start of a request: its method, its path and query, and the length
+/// of its body when it says it.
+struct Head {
+    method: String,
+    path: String,
+    query: String,
+    length: Option<u64>,
+}
+
+/// Reads the start of a request, and returns it with what arrived of its
+/// body with it.
+fn read_head(stream: &mut impl Read) -> Option<(Head, Vec<u8>)> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
-    let mut read_more = |buffer: &mut Vec<u8>| {
-        let read = stream.read(&mut chunk).ok().filter(|read| *read != 0)?;
-        buffer.extend_from_slice(&chunk[..read]);
-        (buffer.len() <= REQUEST_LIMIT).then_some(())
-    };
     let head_end = loop {
         if let Some(at) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
             break at + 4;
         }
-        read_more(&mut buffer)?;
+        let read = stream.read(&mut chunk).ok().filter(|read| *read != 0)?;
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.len() > REQUEST_LIMIT {
+            return None;
+        }
     };
     let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
     let mut lines = head.lines();
     let mut words = lines.next()?.split(' ');
     let (method, target) = (words.next()?, words.next()?);
-    let length = lines
+    let length = match lines
         .filter_map(|line| line.split_once(':'))
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .map_or(Some(0), |(_, value)| value.trim().parse::<usize>().ok())?;
+    {
+        Some((_, value)) => Some(value.trim().parse::<u64>().ok()?),
+        None => None,
+    };
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let head =
+        Head { method: method.to_owned(), path: path.to_owned(), query: query.to_owned(), length };
+    Some((head, buffer.split_off(head_end)))
+}
+
+/// Reads the rest of a request that is not a file: a small one.
+fn read_body(stream: &mut impl Read, head: Head, mut body: Vec<u8>) -> Option<Request> {
+    let length = usize::try_from(head.length.unwrap_or(0)).ok()?;
     if length > REQUEST_LIMIT {
         return None;
     }
-    let mut body = buffer.split_off(head_end);
+    let mut chunk = [0u8; 4096];
     while body.len() < length {
-        read_more(&mut body)?;
+        let read = stream.read(&mut chunk).ok().filter(|read| *read != 0)?;
+        body.extend_from_slice(&chunk[..read]);
     }
     body.truncate(length);
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    Some(Request {
-        method: method.to_owned(),
-        path: path.to_owned(),
-        query: query.to_owned(),
-        body,
-    })
+    Some(Request { method: head.method, path: head.path, query: head.query, body })
+}
+
+/// Reads one request: its method, its path and its body.
+#[cfg(test)]
+fn read_request(stream: &mut impl Read) -> Option<Request> {
+    let (head, start) = read_head(stream)?;
+    read_body(stream, head, start)
 }
 
 fn write_response(stream: &mut impl Write, status: u16, body: &[u8]) {
@@ -585,11 +667,15 @@ fn write_response(stream: &mut impl Write, status: u16, body: &[u8]) {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
+        201 => "Created",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        411 => "Length Required",
+        503 => "Service Unavailable",
+        507 => "Insufficient Storage",
         _ => "Internal Server Error",
     };
     let head = format!(

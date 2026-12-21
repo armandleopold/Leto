@@ -23,8 +23,9 @@ use std::{
 use leto_client::{
     Client, Counter, Error, StreamSettings,
     engine::{Codec, Codecs},
+    files,
 };
-use leto_testhost::{FakeHost, Options};
+use leto_testhost::{FakeHost, FilesTo, Options};
 use leto_tunnel::{Config, Relay, Tunnel};
 
 /// Addresses kept for examples, which no network leads to: the PC is there
@@ -130,6 +131,10 @@ struct Home {
 
 impl Home {
     fn new() -> Self {
+        Self::with(Options::default())
+    }
+
+    fn with(options: Options) -> Self {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         // The PC is on this machine, at the ports of a real one, and so is
@@ -140,7 +145,7 @@ impl Home {
              on macOS, add it with `sudo ifconfig lo0 alias 127.77.0.1`"
         );
         let port = free_port();
-        let host = FakeHost::start_with(Options { port, real_ports: true, ..Options::default() });
+        let host = FakeHost::start_with(Options { port, real_ports: true, ..options });
         let file = format!(
             "[Interface]\nPrivateKey = {HOME_KEY}\nAddress = {PC}/24\n\n\
              [Peer]\nPublicKey = {}\nAllowedIPs = {LAPTOP}/32\n",
@@ -168,6 +173,32 @@ impl Home {
     fn address(&self) -> String {
         format!("{PC}:{}", self.port)
     }
+}
+
+#[test]
+fn files_reach_a_pc_behind_wireguard_through_leto_s_tunnel() {
+    let settings = Settings::new();
+    let desktop = settings.0.with_extension("desktop");
+    let here = settings.0.with_extension("here");
+    fs::create_dir_all(&desktop).unwrap();
+    fs::create_dir_all(&here).unwrap();
+    let home = Home::with(Options { files: Some(FilesTo::folder(&desktop)), ..Options::default() });
+    let client = Client::open(&settings.0).unwrap();
+    client.use_tunnel(&home.file()).unwrap();
+    let added = client.add(&home.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    home.host.type_pin(pin);
+    let paired = client.pair(&added.id, pin).unwrap();
+    assert!(paired.tunnel);
+
+    let report: Vec<u8> = (0..700_000u32).map(|at| (at % 253) as u8).collect();
+    fs::write(here.join("report.pdf"), &report).unwrap();
+    let outgoing = files::gather(&[here.join("report.pdf")]).unwrap();
+    let saved = client.send_files(&paired.id, &outgoing, &mut |_| true).unwrap();
+    assert_eq!(saved, ["report.pdf"]);
+    assert_eq!(fs::read(desktop.join("report.pdf")).unwrap(), report);
+    let _ = fs::remove_dir_all(&desktop);
+    let _ = fs::remove_dir_all(&here);
 }
 
 #[test]

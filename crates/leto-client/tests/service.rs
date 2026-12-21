@@ -801,3 +801,58 @@ fn a_service_that_goes_away_leaves_its_stream() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn files_dropped_on_a_stream_go_to_its_pc_and_say_how_they_did() {
+    use leto_client::engine::SendEnd;
+    use leto_testhost::FilesTo;
+
+    let desktop = Settings::new();
+    let here = Settings::new();
+    fs::create_dir_all(&desktop.0).unwrap();
+    fs::create_dir_all(&here.0).unwrap();
+    let host = FakeHost::start_with(Options {
+        files: Some(FilesTo::folder(&desktop.0)),
+        ..Options::default()
+    });
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    desk.service.ask(Request::Play {
+        host: id,
+        app: 1,
+        attempt: 1,
+        screen: None,
+        choices: Choices::default(),
+    });
+    let taken = desk.wait(|event| match event {
+        Event::Files { attempt: 1, taken } => Some(taken),
+        Event::PlayFailed { message, .. } => panic!("{message}"),
+        _ => None,
+    });
+    assert!(taken);
+
+    fs::write(here.0.join("notes.txt"), b"hello").unwrap();
+    desk.service.send_files(vec![here.0.join("notes.txt")]);
+    let shown = desk.wait(|event| match event {
+        Event::Sending(sending) => match sending.end {
+            Some(SendEnd::Arrived { shown }) => Some(shown),
+            Some(other) => panic!("{other:?}"),
+            None => None,
+        },
+        _ => None,
+    });
+    assert_eq!(shown, ["notes.txt"]);
+    assert_eq!(fs::read(desktop.0.join("notes.txt")).unwrap(), b"hello");
+
+    // What cannot be read is told in words.
+    desk.service.send_files(vec![here.0.join("gone.txt")]);
+    let why = desk.wait(|event| match event {
+        Event::Sending(sending) => match sending.end {
+            Some(SendEnd::Failed(why)) => Some(why),
+            Some(other) => panic!("{other:?}"),
+            None => None,
+        },
+        _ => None,
+    });
+    assert_eq!(why, "Leto could not read \"gone.txt\" on this device.");
+}

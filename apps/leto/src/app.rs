@@ -708,6 +708,10 @@ impl eframe::App for LetoApp {
                 // Before anything else is asked of the backend: what was
                 // held down is let go of before the stream is left.
                 self.backend.input(inputs);
+                let (dropped, stop) = self.player.take_files();
+                if !dropped.is_empty() || stop {
+                    self.backend.send_files(dropped, stop);
+                }
                 self.backend.place_picture(self.player.hole());
                 self.place_pane(ui.ctx(), window);
             }

@@ -111,6 +111,7 @@ fn the_app_pairs_renames_and_forgets_a_device_of_a_host_apart_from_it() {
         interface: "127.0.0.1".to_owned(),
         announce: false,
         apps: Some(leto_host::apps::usual()),
+        ..Sharing::default()
     };
     let shared = Shared::start_with(
         &kept.0.join("host"),

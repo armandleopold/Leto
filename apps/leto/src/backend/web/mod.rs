@@ -520,6 +520,10 @@ impl Backend {
         None
     }
 
+    /// A browser keeps where the files dropped on it are to itself: none
+    /// is sent from here yet.
+    pub fn send_files(&self, _dropped: Vec<std::path::PathBuf>, _stop: bool) {}
+
     /// Shows the pictures at `place`, in the app's points, or hides them.
     pub fn place_picture(&self, place: Option<egui::Rect>) {
         let inner = self.page.inner.borrow();
