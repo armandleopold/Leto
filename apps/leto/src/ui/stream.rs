@@ -843,7 +843,7 @@ fn files(
     });
     if hovering {
         let sign = drop_sign(ui.ctx(), window, view);
-        player.over.push(sign);
+        player.over.push(Over::card(sign));
     }
     if DROPS_FILES && view.files && !dropped.is_empty() {
         player.dropped.extend(dropped);
@@ -868,7 +868,7 @@ fn files(
     }
     let card = sending_card(ui.ctx(), window, view, sending, asked);
     player.files_card = Some(card);
-    player.over.push(card);
+    player.over.push(Over::card(card));
 }
 
 /// Over the whole stream while files are dragged over it: what dropping
