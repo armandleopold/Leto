@@ -33,6 +33,7 @@ use leto_system::{hands::Hands, pads::Pads};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::apps;
+use crate::files::FilesTo;
 use crate::server::{
     Card, Host, Options, Tune,
     source::{
@@ -236,6 +237,9 @@ pub struct Sharing {
     /// The apps offered, when they are not those of this PC
     /// ([`apps::of_this_pc`]): what the tests offer.
     pub apps: Option<Vec<apps::Offered>>,
+    /// Where the files devices send go: the desktop of the person signed
+    /// in, or the folder `LETO_HOST_FILES` names in the environment.
+    pub files: FilesTo,
 }
 
 impl Default for Sharing {
@@ -248,6 +252,10 @@ impl Default for Sharing {
             interface: "0.0.0.0".to_owned(),
             announce: true,
             apps: None,
+            files: match std::env::var_os("LETO_HOST_FILES") {
+                Some(folder) if !folder.is_empty() => FilesTo::folder(folder),
+                _ => FilesTo::desktop(),
+            },
         }
     }
 }
@@ -287,6 +295,8 @@ pub fn options(
         // companion for now, beside Apollo.
         microphone: false,
         camera: None,
+        // On the desktop of the person signed in, from any paired device.
+        files: Some(sharing.files.clone()),
         encodes,
         answer_after: Duration::ZERO,
         waits_for_goodbye: false,

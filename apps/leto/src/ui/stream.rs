@@ -8,10 +8,10 @@ use egui::{
     text::{LayoutJob, TextWrapping},
     vec2,
 };
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use leto_core::{
-    engine::Codec,
+    engine::{Codec, SendEnd, Sending},
     input::Input,
     model::{Encrypted, Way},
 };
@@ -173,6 +173,16 @@ pub struct Player {
     /// Android's back gesture or button, since the last frame: it is
     /// Leto's, never the PC's.
     went_back: bool,
+    /// Files and folders dropped on the stream since the last frame, for
+    /// the backend to send.
+    dropped: Vec<PathBuf>,
+    /// The person asked to stop the files on their way.
+    files_stopped: bool,
+    /// App time the files sent last ended at, for their news to go away.
+    sent_at: Option<f64>,
+    /// Where the card of the files sent was in the last frame: what
+    /// happens on it is for it, as on the bar.
+    files_card: Option<Rect>,
 }
 
 /// What the statistics show, and what they were worked out from.
@@ -319,6 +329,12 @@ impl Player {
         leto_system::bars::hide(false);
         window::keep_awake(false);
         *self = Self::default();
+    }
+
+    /// What was dropped on the stream to send to the PC since the last
+    /// frame, and whether the person asked to stop the files on their way.
+    pub fn take_files(&mut self) -> (Vec<PathBuf>, bool) {
+        (std::mem::take(&mut self.dropped), std::mem::take(&mut self.files_stopped))
     }
 
     /// Leaves the stream at the next frame, because the window is closing.
@@ -541,6 +557,9 @@ pub fn show(
     overlay(ui, window, view, player, status, pointers, &mut asked);
     player.over.extend(player.bar);
     if view.connected {
+        files(ui, window, view, player, now, &mut asked);
+    }
+    if view.connected {
         let arrived = status.counts.map_or(player.shown, |counts| counts.received);
         if seems_lost(view, picture.is_some(), arrived, now, &mut player.arrived) {
             // Before the first picture, the middle of the window says that
@@ -570,6 +589,11 @@ pub fn show(
     if asked.microphone {
         state.switch_microphone();
     }
+    if asked.forget_files {
+        player.sent_at = None;
+        state.forget_sent_files();
+    }
+    player.files_stopped |= asked.stop_files;
     if asked.camera {
         state.switch_camera();
     }
@@ -698,6 +722,10 @@ struct Asked {
     keyboard: bool,
     /// Say what travels encrypted.
     encrypted: bool,
+    /// Put away the news of files that arrived on the PC, or did not.
+    forget_files: bool,
+    /// Stop the files on their way to the PC.
+    stop_files: bool,
 }
 
 /// Passes what the mouse did on to the controls. Returns whether a button
@@ -706,7 +734,11 @@ fn mouse(ui: &Ui, player: &mut Player, place: Rect) -> bool {
     let game_mouse = player.game_mouse;
     // What happens on the bar is for the bar.
     let bar = player.bar.filter(|_| !game_mouse).map(|bar| bar.expand(BAR_MARGIN));
-    let on_bar = |pointer: Pos2| bar.is_some_and(|bar| bar.contains(pointer));
+    let card = player.files_card.filter(|_| !game_mouse);
+    let on_bar = |pointer: Pos2| {
+        bar.is_some_and(|bar| bar.contains(pointer))
+            || card.is_some_and(|card| card.contains(pointer))
+    };
     let controls = &mut player.controls;
     let touches = &mut player.touches;
     let mut clicked = false;
@@ -769,6 +801,208 @@ fn mouse(ui: &Ui, player: &mut Player, place: Rect) -> bool {
         }
     });
     clicked
+}
+
+/// Whether this device can send the files dropped on its window: only a
+/// desktop has files to drop with their place, which a browser keeps to
+/// itself.
+const DROPS_FILES: bool = !cfg!(any(target_arch = "wasm32", target_os = "android"));
+
+/// How long the news that files arrived stays, unless put away sooner.
+const SENT_STAYS: f64 = 8.0;
+
+/// Files dragged over the stream, dropped on it, and on their way to the
+/// PC.
+fn files(
+    ui: &Ui,
+    window: Rect,
+    view: &StreamView,
+    player: &mut Player,
+    now: f64,
+    asked: &mut Asked,
+) {
+    let (hovering, dropped) = ui.input(|input| {
+        let dropped: Vec<PathBuf> =
+            input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect();
+        (!input.raw.hovered_files.is_empty(), dropped)
+    });
+    if hovering {
+        let sign = drop_sign(ui.ctx(), window, view);
+        player.over.push(sign);
+    }
+    if DROPS_FILES && view.files && !dropped.is_empty() {
+        player.dropped.extend(dropped);
+    }
+    player.files_card = None;
+    let Some(sending) = &view.sending else {
+        player.sent_at = None;
+        return;
+    };
+    if sending.end.is_some() {
+        let at = *player.sent_at.get_or_insert(now);
+        let arrived = matches!(sending.end, Some(SendEnd::Arrived { .. } | SendEnd::Stopped));
+        if arrived && now - at >= SENT_STAYS {
+            asked.forget_files = true;
+            return;
+        }
+        if arrived {
+            ui.ctx().request_repaint_after_secs((at + SENT_STAYS - now).max(0.0) as f32);
+        }
+    } else {
+        player.sent_at = None;
+    }
+    let card = sending_card(ui.ctx(), window, view, sending, asked);
+    player.files_card = Some(card);
+    player.over.push(card);
+}
+
+/// Over the whole stream while files are dragged over it: what dropping
+/// them does, or why it does nothing. Returns where it is.
+fn drop_sign(ctx: &egui::Context, window: Rect, view: &StreamView) -> Rect {
+    let host = &view.host.name;
+    let (text, color) = if !DROPS_FILES {
+        ("Files cannot be sent to the PC from here yet.".to_owned(), theme::problem())
+    } else if view.files {
+        (format!("Drop to put on the desktop of {host}"), theme::sun())
+    } else {
+        (
+            format!(
+                "{host} takes no files. On that PC, open Leto, go to This PC and turn on \
+                 \"Stream this PC with Leto itself\"."
+            ),
+            theme::problem(),
+        )
+    };
+    let painter =
+        ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("stream-drop")));
+    let inside = window.shrink(24.0);
+    painter.rect_filled(window, 0, Color32::from_black_alpha(150));
+    painter.rect_stroke(
+        inside,
+        theme::CARD_RADIUS,
+        Stroke::new(2.0, color),
+        egui::StrokeKind::Inside,
+    );
+    let galley =
+        painter.layout(text, FontId::proportional(20.0), color, (inside.width() - 48.0).max(120.0));
+    let at = inside.center() - galley.size() / 2.0;
+    painter.galley(at, galley, color);
+    window
+}
+
+/// The files on their way to the PC, or the news that they arrived or did
+/// not, at the bottom of the stream. Returns where it is.
+fn sending_card(
+    ctx: &egui::Context,
+    window: Rect,
+    view: &StreamView,
+    sending: &Sending,
+    asked: &mut Asked,
+) -> Rect {
+    let width = (window.width() - 32.0).clamp(160.0, 420.0);
+    egui::Area::new(Id::unique("stream-files"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
+        .show(ctx, |ui| {
+            let stroke = match &sending.end {
+                Some(SendEnd::Failed(_)) => theme::problem(),
+                _ => theme::sun(),
+            };
+            egui::Frame::new()
+                .fill(Color32::from_black_alpha(225))
+                .stroke(Stroke::new(1.0, stroke))
+                .corner_radius(theme::CARD_RADIUS)
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    let (line, problem) = sending_words(sending, &view.host.name);
+                    let color = if problem { theme::problem() } else { Color32::WHITE };
+                    let text = RichText::new(line).size(theme::SMALL).color(color);
+                    ui.add(egui::Label::new(text).wrap().selectable(false));
+                    ui.add_space(8.0);
+                    let row = vec2(ui.available_width(), ui.spacing().interact_size.y + 8.0);
+                    let layout = Layout::right_to_left(Align::Center);
+                    ui.allocate_ui_with_layout(row, layout, |ui| {
+                        let (word, stop) = match sending.end {
+                            None => ("Stop", true),
+                            Some(_) => ("Close", false),
+                        };
+                        if widgets::quiet_button(ui, word).clicked() {
+                            if stop {
+                                asked.stop_files = true;
+                            } else {
+                                asked.forget_files = true;
+                            }
+                        }
+                        if sending.end.is_none() {
+                            ui.add_space(10.0);
+                            let done = if sending.bytes == 0 {
+                                0.0
+                            } else {
+                                sending.bytes_done as f32 / sending.bytes as f32
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(done)
+                                    .desired_width(ui.available_width())
+                                    .desired_height(6.0)
+                                    .fill(theme::sun())
+                                    .corner_radius(3.0),
+                            );
+                        }
+                    });
+                });
+        })
+        .response
+        .rect
+}
+
+/// What the card of files sent says, and whether it is a problem.
+fn sending_words(sending: &Sending, host: &str) -> (String, bool) {
+    match &sending.end {
+        None if sending.files == 0 => ("Looking at what was dropped…".to_owned(), false),
+        None => {
+            let file = sending.current.rsplit('/').next().unwrap_or_default();
+            let count = if sending.files > 1 {
+                format!(" ({} of {})", (sending.files_done + 1).min(sending.files), sending.files)
+            } else {
+                String::new()
+            };
+            let size = format!(
+                "{} of {}",
+                bytes_in_words(sending.bytes_done),
+                bytes_in_words(sending.bytes)
+            );
+            (format!("Sending {file}{count} to {host}: {size}"), false)
+        }
+        Some(SendEnd::Arrived { shown }) => {
+            let named = match shown.as_slice() {
+                [one] => format!("{one} is"),
+                [first, second] => format!("{first} and {second} are"),
+                [first, ..] => format!("{first} and others are"),
+                [] => "The files are".to_owned(),
+            };
+            (format!("{named} on the desktop of {host}."), false)
+        }
+        Some(SendEnd::Stopped) => ("The files were stopped. What arrived stays.".to_owned(), false),
+        Some(SendEnd::Failed(why)) => (why.clone(), true),
+    }
+}
+
+/// A number of bytes as people say it: in kB, MB or GB, as Windows counts
+/// them.
+fn bytes_in_words(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["bytes", "kB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    match unit {
+        0 => format!("{bytes} bytes"),
+        _ if size < 10.0 => format!("{size:.1} {}", UNITS[unit]),
+        _ => format!("{size:.0} {}", UNITS[unit]),
+    }
 }
 
 /// The two pointers a stream can show.
@@ -1862,6 +2096,8 @@ mod tests {
             encrypted: Some(Encrypted::ALL),
             microphone: Mic::Off,
             camera: Cam::Off,
+            files: true,
+            sending: None,
         }
     }
 

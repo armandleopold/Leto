@@ -68,19 +68,23 @@ impl fmt::Display for CameraRefusal {
 
 /// Leto's API on a PC this device is paired with.
 pub(crate) struct LetoApi {
-    transport: Transport,
-    hostport: String,
+    pub(crate) transport: Transport,
+    pub(crate) hostport: String,
 }
 
 impl LetoApi {
     /// The API of the PC at `address`, whose GameStream port is `port` and
     /// whose certificate from pairing is `certificate`.
+    ///
+    /// Each request is given up on after `patience`, a short one by
+    /// default ([`PATIENCE`]).
     pub(crate) fn of(
         address: &str,
         port: u16,
         identifier: &ClientIdentifier,
         secret: &ClientSecret,
         certificate: &str,
+        patience: Option<Duration>,
     ) -> Result<Self, Error> {
         let port = u16::try_from(i32::from(port) + Port::LetoApi.offset())
             .map_err(|_| Error::Camera(CameraRefusal::NotTaken))?;
@@ -88,7 +92,7 @@ impl LetoApi {
             &secret.to_pem(),
             &identifier.to_pem(),
             &parse_pem(certificate)?,
-            PATIENCE,
+            patience.unwrap_or(PATIENCE),
         )?;
         Ok(Self { transport, hostport: join_address(address, port) })
     }
@@ -128,7 +132,8 @@ impl LetoApi {
         });
         let (microphone, lossless) =
             (info.return_channel.microphone, info.return_channel.lossless_microphone);
-        Some(ReturnOffer { microphone, lossless_microphone: microphone && lossless, camera })
+        let files = info.return_channel.files;
+        Some(ReturnOffer { microphone, lossless_microphone: microphone && lossless, camera, files })
     }
 
     /// Asks the PC to take the microphone, and opens the way there.
@@ -198,6 +203,8 @@ pub struct ReturnOffer {
     /// And it takes it as samples too, nothing compressed.
     pub lossless_microphone: bool,
     pub camera: Option<CameraOffer>,
+    /// It takes files, put on its desktop.
+    pub files: bool,
 }
 
 /// A socket whose packets go to `port` at the address that answered, which

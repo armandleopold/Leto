@@ -180,6 +180,55 @@ impl Transport {
         Ok(Reply { body, peer })
     }
 
+    /// Puts the `length` bytes `body` gives at `path` of `hostport`, over
+    /// HTTPS with the certificates of the pairing, and returns the answer.
+    /// `sent` hears how many bytes left so far, and stops the request by
+    /// returning false: the PC then sees the body end early.
+    pub(crate) fn put(
+        &self,
+        hostport: &str,
+        path: &str,
+        length: u64,
+        body: &mut impl Read,
+        sent: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Reply, Error> {
+        let shown = path.split('?').next().unwrap_or_default();
+        log::debug!("PUT https://{hostport}{shown} ({length} bytes)");
+        self.exchange_put(hostport, path, length, body, sent)
+            .inspect_err(|error| log::debug!("PUT https://{hostport}{shown} failed: {error:?}"))
+    }
+
+    fn exchange_put(
+        &self,
+        hostport: &str,
+        path: &str,
+        length: u64,
+        body: &mut impl Read,
+        sent: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<Reply, Error> {
+        let config = self.tls.clone().ok_or(Error::Unauthenticated)?;
+        let tcp = connect(hostport, self.timeout)?;
+        let peer = tcp.peer_addr()?;
+        let head = format!(
+            "PUT {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\
+             Content-Type: application/octet-stream\r\nContent-Length: {length}\r\n\r\n"
+        );
+        let connection =
+            ClientConnection::new(config, server_name(hostport, &tcp)).map_err(other)?;
+        let mut stream = StreamOwned::new(connection, tcp);
+        let written = write_body(&mut stream, head.as_bytes(), length, body, sent);
+        match written {
+            Ok(()) => Ok(Reply { body: exchange(&mut stream, &[])?, peer }),
+            // A PC that will not take it may say so before all of it left,
+            // and close: what it said is worth more than the broken pipe.
+            Err(BodyEnd::Lost(error)) => match exchange(&mut stream, &[]) {
+                Err(refused @ Error::StatusCode { .. }) => Err(refused),
+                _ => Err(error),
+            },
+            Err(BodyEnd::Stopped) => Err(Error::Other("stopped".into())),
+        }
+    }
+
     /// Sends `GET target` to `hostport` and returns the response body.
     fn get(&self, secure: bool, hostport: &str, target: &str) -> Result<Vec<u8>, Error> {
         // Not the query: while pairing, it carries the challenges.
@@ -316,6 +365,45 @@ fn exchange(stream: &mut (impl Read + Write), request: &[u8]) -> Result<Vec<u8>,
             Ok(body)
         }
     }
+}
+
+/// Why the body of a request did not all leave.
+enum BodyEnd {
+    Lost(Error),
+    /// Whoever sent it asked to stop.
+    Stopped,
+}
+
+/// Writes `head`, then the `length` bytes `body` gives, telling `sent` how
+/// far it got after each piece.
+fn write_body(
+    stream: &mut impl Write,
+    head: &[u8],
+    length: u64,
+    body: &mut impl Read,
+    sent: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), BodyEnd> {
+    stream.write_all(head).map_err(|error| BodyEnd::Lost(io_error(error)))?;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut done = 0u64;
+    while done < length {
+        let wanted = chunk.len().min(usize::try_from(length - done).unwrap_or(usize::MAX));
+        let read = match body.read(&mut chunk[..wanted]) {
+            Ok(0) => {
+                let shorter = io::Error::new(io::ErrorKind::UnexpectedEof, "the file got shorter");
+                return Err(BodyEnd::Lost(io_error(shorter)));
+            }
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(BodyEnd::Lost(io_error(error))),
+        };
+        stream.write_all(&chunk[..read]).map_err(|error| BodyEnd::Lost(io_error(error)))?;
+        done += read as u64;
+        if !sent(done) {
+            return Err(BodyEnd::Stopped);
+        }
+    }
+    stream.flush().map_err(|error| BodyEnd::Lost(io_error(error)))
 }
 
 /// Reads once into `buffer`. Returns the number of bytes read, 0 at the end.

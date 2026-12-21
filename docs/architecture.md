@@ -1167,6 +1167,21 @@ takes a stream that ends while its app runs for a lost one, and a Leto
 would take it up again by itself a moment later. A device paired before
 devices had names is listed as "A device" until it is given one.
 
+### Files from a device
+
+Files and folders dragged from a desktop onto the window of a stream land
+on the desktop of the PC, when that PC is shared by Leto itself: the
+engine asks the PC once the stream plays (`Event::Files`), and the stream
+screen then says, while files are dragged over it, what dropping them
+does, or why it does nothing. Dropped, they go one after the other on
+Leto's API (`leto_client::files`, `Service::send_files`), with a card at
+the bottom of the stream that says which file goes, how much of it left,
+and that stops them; then that they are on the PC's desktop, or why not.
+Leaving the stream stops them. A browser and a phone send none: a browser
+keeps where a dropped file is to itself. How they travel, and what the PC
+does with them, is in `return-channel.md`, under "Files".
+`leto-cli send <pc> <files>` does the same without a window.
+
 ### Started with Windows
 
 On Windows, turning on "Stream this PC with Leto itself", on the card of

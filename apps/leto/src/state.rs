@@ -5,7 +5,7 @@
 //! work the backend has to do comes out of [`State::take_requests`].
 
 use leto_core::{
-    engine::{Choices, ScreenMode, WireGuardFile},
+    engine::{Choices, ScreenMode, Sending, WireGuardFile},
     input::InputAllowed,
     model::{AppSummary, Encrypted, HostId, HostSummary, Pin, Reachability, TunnelSummary},
 };
@@ -109,6 +109,11 @@ pub struct StreamView {
     pub encrypted: Option<Encrypted>,
     pub microphone: Mic,
     pub camera: Cam,
+    /// The PC takes files, put on its desktop.
+    pub files: bool,
+    /// Files dropped on the stream, on their way to the PC or arrived,
+    /// until the person puts the news away.
+    pub sending: Option<Sending>,
 }
 
 /// The microphone of this device during a stream.
@@ -355,7 +360,19 @@ impl State {
             // device only once the person says so.
             microphone: Mic::NotTaken,
             camera: Cam::Unknown,
+            files: false,
+            sending: None,
         });
+    }
+
+    /// The person put away the news of files sent to the PC: only once
+    /// they arrived, or did not.
+    pub fn forget_sent_files(&mut self) {
+        if let Screen::Stream(view) = &mut self.screen
+            && view.sending.as_ref().is_some_and(|sending| sending.end.is_some())
+        {
+            view.sending = None;
+        }
     }
 
     /// The person turns the microphone on, or off again. A microphone that
@@ -699,6 +716,20 @@ impl State {
                         (Some(_), Cam::Unknown | Cam::NotTaken) => view.camera = Cam::Off,
                         (Some(_), Cam::Off | Cam::On | Cam::Failed(_)) => {}
                     }
+                }
+            }
+            Event::Files { attempt, taken } => {
+                if let Screen::Stream(view) = &mut self.screen
+                    && view.attempt == attempt
+                {
+                    view.files = taken;
+                }
+            }
+            Event::Sending(sending) => {
+                // Files go to the PC of the stream on screen, whichever
+                // attempt of it: they outlive a stream that came back.
+                if let Screen::Stream(view) = &mut self.screen {
+                    view.sending = Some(sending);
                 }
             }
             Event::PlayFailed { attempt, message } => {
@@ -1181,6 +1212,37 @@ mod tests {
     fn camera_news(attempt: u64, takes: bool) -> Event {
         let offer = CameraOffer { max_width: 1920, max_height: 1080, max_fps: 30 };
         Event::Camera { attempt, offer: takes.then_some(offer) }
+    }
+
+    #[test]
+    fn files_sent_show_until_put_away_once_they_ended() {
+        use leto_core::engine::SendEnd;
+
+        let salon = host("Salon", true, Reachability::Online);
+        let mut state = state_with_apps(&salon);
+        state.play(&app(1, "Desktop"), None, Choices::default());
+        state.apply(playing(1, true), 3.0);
+        let view = |state: &State| {
+            let Screen::Stream(view) = &state.screen else { panic!("{:?}", state.screen) };
+            view.clone()
+        };
+        assert!(!view(&state).files);
+        state.apply(Event::Files { attempt: 0, taken: true }, 3.5);
+        assert!(!view(&state).files, "news of another stream");
+        state.apply(Event::Files { attempt: 1, taken: true }, 4.0);
+        assert!(view(&state).files);
+
+        let going = Sending { current: "a.pdf".into(), files: 2, bytes: 10, ..Sending::default() };
+        state.apply(Event::Sending(going.clone()), 5.0);
+        state.forget_sent_files();
+        assert_eq!(view(&state).sending, Some(going), "not while they go");
+        let done = Sending {
+            end: Some(SendEnd::Arrived { shown: vec!["a.pdf".into()] }),
+            ..Sending::default()
+        };
+        state.apply(Event::Sending(done), 6.0);
+        state.forget_sent_files();
+        assert_eq!(view(&state).sending, None);
     }
 
     fn camera(state: &State) -> &Cam {

@@ -6,7 +6,9 @@
 //! same from either, and says the same things when something goes wrong.
 
 use std::{
+    collections::VecDeque,
     iter,
+    path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, AtomicU64, Ordering},
@@ -16,7 +18,7 @@ use std::{
 };
 
 use leto_core::{
-    engine::{AppsProblem, Event, ImageFile, Request, StreamEnd, WireGuardFile},
+    engine::{AppsProblem, Event, ImageFile, Request, SendEnd, Sending, StreamEnd, WireGuardFile},
     input::Input,
     model::VoiceCoding,
 };
@@ -24,7 +26,15 @@ use leto_core::{
 use crate::{
     AudioSink, CameraLink, CameraRefusal, CameraSettings, Client, Ended, Error, HostId, InputError,
     ReturnOffer, Session, StreamSettings, VideoSink, VoiceLink,
+    files::{self, FilesRefusal},
 };
+
+/// How often the interface hears how files on their way are doing, at
+/// most: it only draws a bar.
+const SENDING_TOLD_EVERY: Duration = Duration::from_millis(100);
+
+/// How many of the files and folders that arrived are named to the person.
+const SHOWN_ARRIVED: usize = 3;
 
 /// How long a search listens for PCs announcing themselves.
 const LISTEN_TIME: Duration = Duration::from_secs(2);
@@ -129,6 +139,18 @@ pub struct Service<S: Shell> {
     /// nobody looks at any more notices and stops.
     apps_asked: Arc<AtomicU64>,
     watching: Arc<Mutex<Watching>>,
+    outbox: Arc<Mutex<Outbox>>,
+}
+
+/// Files the person dropped, on their way to the PC of the stream.
+#[derive(Default)]
+struct Outbox {
+    /// What was dropped and waits its turn, a drop at a time.
+    waiting: VecDeque<Vec<PathBuf>>,
+    /// A worker is sending.
+    sending: bool,
+    /// The person asked to stop what is on its way.
+    stop: bool,
 }
 
 impl<S: Shell> Service<S> {
@@ -140,6 +162,7 @@ impl<S: Shell> Service<S> {
             shell: Arc::new(shell),
             apps_asked: Arc::new(AtomicU64::new(0)),
             watching: Arc::default(),
+            outbox: Arc::default(),
         }
     }
 
@@ -176,6 +199,10 @@ impl<S: Shell> Service<S> {
                 watching.camera = None;
                 watching.voice = Voice::No;
                 left = watching.session.take();
+                drop(watching);
+                // Files go with the stream they were dropped on: nobody
+                // would see them go any more.
+                self.stop_files();
             }
             _ => {}
         }
@@ -396,6 +423,40 @@ impl<S: Shell> Service<S> {
         }
     }
 
+    /// Puts what the person dropped, files and folders of this device, on
+    /// the desktop of the PC of the stream, after what was dropped before.
+    /// Does not wait: how they are doing comes as [`Event::Sending`].
+    pub fn send_files(&self, dropped: Vec<PathBuf>) {
+        if dropped.is_empty() {
+            return;
+        }
+        let mut outbox = lock(&self.outbox);
+        outbox.waiting.push_back(dropped);
+        if outbox.sending {
+            return;
+        }
+        outbox.sending = true;
+        outbox.stop = false;
+        drop(outbox);
+        let (client, shell) = (Arc::clone(&self.client), Arc::clone(&self.shell));
+        let (watching, outbox) = (Arc::clone(&self.watching), Arc::clone(&self.outbox));
+        let spawned = thread::Builder::new()
+            .name("leto: files".to_owned())
+            .spawn(move || send_waiting(&client, &*shell, &watching, &outbox));
+        if let Err(error) = spawned {
+            log::error!("could not start a worker thread: {error}");
+            lock(&self.outbox).sending = false;
+        }
+    }
+
+    /// Stops the files on their way to the PC, and those waiting their
+    /// turn. What arrived stays there; the file on its way does not.
+    pub fn stop_files(&self) {
+        let mut outbox = lock(&self.outbox);
+        outbox.waiting.clear();
+        outbox.stop = outbox.sending;
+    }
+
     /// The attempt whose stream is connected, when one is.
     pub fn streaming(&self) -> Option<u64> {
         let watching = lock(&self.watching);
@@ -570,13 +631,14 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     // waiting to say that it ended.
     drop(before);
     shell.tell(Event::Playing { attempt, input, microphone, encrypted });
-    if !microphone || shell.sends_camera() {
+    {
         // After the news that the stream plays: a PC without Leto's API can
         // take seconds not to answer.
         let offer = client.return_offer(host).unwrap_or_else(|error| {
             log::debug!("nothing goes back with this stream: {error}");
             ReturnOffer::default()
         });
+        shell.tell(Event::Files { attempt, taken: offer.files });
         if !microphone {
             let mut watching = lock(watching);
             let still = watching.connected == number && watching.wanted == Some(attempt);
@@ -601,6 +663,99 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
         log::error!("could not start a worker thread: {error}");
     }
     Ok(())
+}
+
+/// Sends what was dropped, a drop at a time, until nothing waits.
+fn send_waiting(
+    client: &Client,
+    shell: &impl Shell,
+    watching: &Mutex<Watching>,
+    outbox: &Mutex<Outbox>,
+) {
+    loop {
+        let dropped = {
+            let mut outbox = lock(outbox);
+            match outbox.waiting.pop_front() {
+                Some(dropped) => dropped,
+                None => {
+                    outbox.sending = false;
+                    return;
+                }
+            }
+        };
+        let host = lock(watching).host.clone();
+        let end = match host {
+            Some(host) => send_dropped(client, shell, &host, &dropped, outbox),
+            None => Sending {
+                end: Some(SendEnd::Failed(
+                    "Files go to the PC of a stream, and none is playing.".to_owned(),
+                )),
+                ..Sending::default()
+            },
+        };
+        shell.tell(Event::Sending(end));
+    }
+}
+
+/// Sends one drop to `host`, telling how it goes. Returns how it ended.
+fn send_dropped(
+    client: &Client,
+    shell: &impl Shell,
+    host: &HostId,
+    dropped: &[PathBuf],
+    outbox: &Mutex<Outbox>,
+) -> Sending {
+    let mut last = Sending::default();
+    let outgoing = match files::gather(dropped) {
+        Ok(outgoing) if outgoing.is_empty() => {
+            last.end = Some(SendEnd::Failed("There are no files in what was dropped.".to_owned()));
+            return last;
+        }
+        Ok(outgoing) => outgoing,
+        Err(error) => {
+            last.end = Some(SendEnd::Failed(explain(&error)));
+            return last;
+        }
+    };
+    let mut told = Instant::now().checked_sub(SENDING_TOLD_EVERY).unwrap_or_else(Instant::now);
+    let sent = client.send_files(host, &outgoing, &mut |progress| {
+        let next = Sending {
+            current: progress.current.clone(),
+            files_done: progress.files_done,
+            files: progress.files,
+            bytes_done: progress.bytes_done,
+            bytes: progress.bytes,
+            end: None,
+        };
+        let new_file = next.current != last.current || next.files_done != last.files_done;
+        if new_file || told.elapsed() >= SENDING_TOLD_EVERY {
+            told = Instant::now();
+            shell.tell(Event::Sending(next.clone()));
+        }
+        last = next;
+        !lock(outbox).stop
+    });
+    last.end = Some(match sent {
+        Ok(saved) => {
+            log::info!("{} files were put on the PC", saved.len());
+            let mut shown: Vec<String> = Vec::new();
+            for top in saved.iter().filter_map(|path| path.split('/').next()) {
+                if !shown.iter().any(|known| known == top) && shown.len() < SHOWN_ARRIVED {
+                    shown.push(top.to_owned());
+                }
+            }
+            SendEnd::Arrived { shown }
+        }
+        Err(Error::Files(FilesRefusal::Stopped)) => {
+            lock(outbox).stop = false;
+            SendEnd::Stopped
+        }
+        Err(error) => {
+            log::info!("files did not reach the PC: {error}");
+            SendEnd::Failed(explain(&error))
+        }
+    });
+    last
 }
 
 /// Waits for the first picture of the stream that connected as `number`,
@@ -748,7 +903,7 @@ fn still_wanted_after<S: Shell>(stream: &Stream<S>, wait: Duration) -> bool {
     }
 }
 
-fn lock(watching: &Mutex<Watching>) -> MutexGuard<'_, Watching> {
+fn lock<T>(watching: &Mutex<T>) -> MutexGuard<'_, T> {
     // What is being watched stays true even if a thread panicked meanwhile.
     watching.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -821,6 +976,7 @@ fn words(error: &Error) -> String {
         Error::Camera(CameraRefusal::Unsuitable) => {
             "This PC cannot take the pictures of this camera.".to_owned()
         }
+        Error::Files(refused) => files_words(refused),
         Error::Storage(error) => format!("Leto could not read or write its settings: {error}"),
         Error::CannotWake => "Leto cannot wake this PC yet. It learns how the next time the PC \
                               is on, once it is paired."
@@ -838,6 +994,30 @@ fn words(error: &Error) -> String {
              app exports for this device."
         ),
         Error::Discovery(_) | Error::Protocol(_) => sentence(&error.to_string()),
+    }
+}
+
+/// Why files did not reach the PC, in words for the person.
+fn files_words(refused: &FilesRefusal) -> String {
+    match refused {
+        FilesRefusal::NotTaken => "This PC takes no files. It needs Leto's own host, with \
+                                   \"Stream this PC with Leto itself\" on."
+            .to_owned(),
+        FilesRefusal::NotAllowed => {
+            "This PC does not let this device send files. Its owner can allow it on the PC."
+                .to_owned()
+        }
+        FilesRefusal::NowhereToPut => {
+            "Nobody is signed in on the PC, so there is no desktop to put the files on. Sign in \
+             on the PC first."
+                .to_owned()
+        }
+        FilesRefusal::NoRoom => "The PC has no room left for these files.".to_owned(),
+        FilesRefusal::BadName(name) => format!("The PC cannot name a file \"{name}\"."),
+        FilesRefusal::Unreadable(name) => {
+            format!("Leto could not read \"{name}\" on this device.")
+        }
+        FilesRefusal::Stopped => "The files were stopped.".to_owned(),
     }
 }
 
@@ -877,6 +1057,9 @@ mod tests {
             Error::Camera(CameraRefusal::NotAllowed),
             Error::Camera(CameraRefusal::Busy),
             Error::Camera(CameraRefusal::Unsuitable),
+            Error::Files(FilesRefusal::NotTaken),
+            Error::Files(FilesRefusal::NowhereToPut),
+            Error::Files(FilesRefusal::BadName("a.txt".into())),
             Error::Discovery("no network interface".into()),
             Error::Protocol("unexpected answer".into()),
         ];

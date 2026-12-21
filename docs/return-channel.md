@@ -321,6 +321,56 @@ pictures into the packets above without looking into them: see
 [architecture.md](architecture.md#from-a-browser). When the bridge is the
 Leto host itself, the frames go straight to the virtual devices.
 
+## Files (Leto extension)
+
+A person drags files or folders from the device they hold onto the window
+of the stream, and they land on the desktop of the PC, the one of the person
+signed in there. Only Leto's own host takes them: no Sunshine or Apollo has
+anything for files, and the companion beside one does not offer it.
+
+They go on Leto's API, the same HTTPS on the base port + 13 as the camera,
+with the certificates of the pairing in both directions. So they are
+encrypted and only a paired device can send any, and they go wherever that
+port goes: through Leto's own WireGuard tunnel too, whose door to a PC
+carries it already.
+
+- `GET /leto/v1/info` says `"files":true` among what the host takes. A
+  client asks first, so that nothing leaves for a PC that takes none.
+- `PUT /leto/v1/files?path=<where>&batch=<number>`, with the file as the
+  body and its length in `Content-Length`, puts one file. `path` is where
+  it goes under the desktop, folders split by `/`, percent-encoded. `batch`
+  is the same for the files dropped together, in hexadecimal.
+- The host answers `201` and `{"path":"Documents (2)/report.pdf"}`, where
+  the file went, or a status alone: 400 for a path that names nothing, 403
+  when the owner does not let the device, 411 without a length, 503 when
+  nobody is signed in (no desktop), 507 when the disk is full.
+
+The host never writes over anything and never leaves the desktop:
+
+- `.` and `..` refuse the path; a path that starts at a root or a drive
+  stays under the desktop; characters Windows refuses become `_`, dots and
+  spaces at the end go, and names Windows keeps for devices (`CON`,
+  `COM1.txt`) start with `_` (`leto_return::files::clean`).
+- A taken name gets a number, `report (2).pdf`. A folder of a batch whose
+  name is taken goes in a new one, `Documents (2)`, for every file of the
+  batch, rather than among files that were there.
+- A file is written under a name of its own beside where it goes, and
+  takes its name once all of it arrived and is on the disk. A device that
+  stops, or a connection that breaks, leaves nothing.
+
+On Windows the host may run as the system, in Leto's service. It then asks
+Windows for the desktop of the person on the screen (`SHGetKnownFolderPath`
+with their token) and writes as that person (`ImpersonateLoggedOnUser`), so
+the files are theirs and go nowhere they could not write themselves
+(`leto_system::folders`). `LETO_HOST_FILES=<folder>` in the host's
+environment puts them in that folder instead, to try it anywhere.
+
+Files go one after the other, each on a connection of its own, and the
+client tells how far it got as bytes leave. It can stop at any moment.
+Version 1 does not take a file up again where it stopped, and the
+clipboard is not used: copying a file on the device and pasting it on the
+PC can reuse this request later.
+
 ## Companion mode: the return channel next to Apollo
 
 The Leto host will take a long time to replace Apollo. The return channel must
@@ -365,7 +415,7 @@ window. Where it had to choose:
 |---|---|---|---|---|
 | Moonlight, Artemis | Stream | Stream | Stream | Stream |
 | Super Artemis | Stream | Stream + microphone | Stream | Stream + microphone |
-| Leto | Stream | Stream + microphone | Stream + microphone + camera | Stream + microphone + camera |
+| Leto | Stream | Stream + microphone | Stream + microphone + camera | Stream + microphone + camera, files |
 
 ## Permissions and privacy
 

@@ -19,6 +19,7 @@
 //!   starting one runs on the PC.
 //! - [`desktop`] is that host with the screen of this PC and what it plays:
 //!   a PC shared by Leto itself, being tried beside Apollo.
+//! - [`files`] puts the files a device sends on that PC's desktop.
 //! - [`service`] runs that host apart from the app, as Windows' service
 //!   does from the moment the PC starts, and [`link`] is what the app says
 //!   to it: the code of a device, and the devices paired with it.
@@ -29,6 +30,7 @@ pub mod apollo;
 pub mod apps;
 pub mod camera;
 pub mod desktop;
+pub mod files;
 pub mod link;
 pub mod pages;
 pub mod server;
@@ -178,7 +180,13 @@ fn answer(listener: &TcpListener, apollo: &Arc<Apollo>, cameras: &Arc<Cameras>, 
         let spawned = thread::Builder::new().name("leto-host device".to_owned()).spawn({
             let busy = Arc::clone(&busy);
             move || {
-                camera::handle(stream, apollo.tls(), |device| access(&apollo, device), &cameras);
+                camera::handle(
+                    stream,
+                    apollo.tls(),
+                    |device| access(&apollo, device),
+                    Some(&cameras),
+                    None,
+                );
                 busy.fetch_sub(1, Ordering::SeqCst);
             }
         });

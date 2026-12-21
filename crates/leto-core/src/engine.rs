@@ -132,6 +132,15 @@ pub enum Event<Image = ImageFile> {
         attempt: u64,
         offer: Option<CameraOffer>,
     },
+    /// Whether the PC takes files from this device, put on its desktop.
+    /// Told a moment after [`Event::Playing`], as [`Event::Camera`] is.
+    Files {
+        attempt: u64,
+        taken: bool,
+    },
+    /// How files on their way to the PC are doing, told as they go and
+    /// once more when they arrived or did not.
+    Sending(Sending),
     /// The stream did not start.
     PlayFailed {
         attempt: u64,
@@ -191,6 +200,8 @@ impl<Image> Event<Image> {
             }
             Self::Microphone { attempt, taken } => Event::Microphone { attempt, taken },
             Self::Camera { attempt, offer } => Event::Camera { attempt, offer },
+            Self::Files { attempt, taken } => Event::Files { attempt, taken },
+            Self::Sending(sending) => Event::Sending(sending),
             Self::PlayFailed { attempt, message } => Event::PlayFailed { attempt, message },
             Self::Reconnecting { attempt } => Event::Reconnecting { attempt },
             Self::StreamEnded { attempt, why } => Event::StreamEnded { attempt, why },
@@ -201,6 +212,33 @@ impl<Image> Event<Image> {
             Self::Notice(message) => Event::Notice(message),
         }
     }
+}
+
+/// How files on their way to a PC are doing.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sending {
+    /// The file on its way, as it goes on the PC: folders split by `/`.
+    pub current: String,
+    /// Files that arrived so far, of how many.
+    pub files_done: usize,
+    pub files: usize,
+    /// Bytes that left so far, of how many.
+    pub bytes_done: u64,
+    pub bytes: u64,
+    /// `None` while they go.
+    pub end: Option<SendEnd>,
+}
+
+/// How files on their way to a PC ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendEnd {
+    /// All of them are on the PC: `shown` is what the person sees on its
+    /// desktop, the files and folders at the top, the first few of them.
+    Arrived { shown: Vec<String> },
+    /// They did not all arrive, in words for the person.
+    Failed(String),
+    /// The person stopped them.
+    Stopped,
 }
 
 /// A screen of this device, as a stream should fill it.

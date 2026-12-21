@@ -6,6 +6,7 @@
 //! PC this device's microphone and its camera, and tells how that went.
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -19,6 +20,7 @@ use leto_client::{
     AppSummary, CameraLink, CameraSettings, Client, Counter, Decoded, Encrypted, Ended, HostId,
     Session, StreamSettings, VideoFrame, VideoSetup, VideoSink,
     engine::{CameraOffer, Codec},
+    files,
 };
 use leto_media::{
     CameraFeed, Carrier, Encoded, Feeding, Limits, Microphone, Picture, Sending, VideoDecoder,
@@ -327,6 +329,33 @@ pub fn quit(client: &Client, pc: &str, json: bool) -> Result<String, String> {
         return to_json(&host);
     }
     Ok(format!("No app is running on {} now.", host.name))
+}
+
+pub fn send(client: &Client, pc: &str, dropped: &[PathBuf], json: bool) -> Result<String, String> {
+    let host = find(client, pc, false)?;
+    let outgoing = files::gather(dropped).map_err(|error| error.to_string())?;
+    if outgoing.is_empty() {
+        return Err("there are no files in what was given".to_owned());
+    }
+    let mut said = Instant::now();
+    let saved = client
+        .send_files(&host.id, &outgoing, &mut |progress| {
+            if !json && said.elapsed() >= Duration::from_secs(1) {
+                said = Instant::now();
+                eprintln!(
+                    "{} of {} files, {} of {} bytes",
+                    progress.files_done, progress.files, progress.bytes_done, progress.bytes
+                );
+            }
+            true
+        })
+        .map_err(|error| error.to_string())?;
+    if json {
+        return to_json(&saved);
+    }
+    let mut lines = vec![format!("On the desktop of {}:", host.name)];
+    lines.extend(saved.iter().map(|path| format!("  {path}")));
+    Ok(lines.join("\n"))
 }
 
 /// The microphone of this device, sent to a PC for as long as this is kept.
