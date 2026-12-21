@@ -160,6 +160,12 @@ pub enum Event<Image = ImageFile> {
     /// How files on their way to the PC are doing, told as they go and
     /// once more when they arrived or did not.
     Sending(Sending),
+    /// How far a stream the person asked for got on its way, before
+    /// [`Event::Playing`]: what the screen shows while the person waits.
+    Starting {
+        attempt: u64,
+        step: StartStep,
+    },
     /// The stream did not start.
     PlayFailed {
         attempt: u64,
@@ -227,6 +233,7 @@ impl<Image> Event<Image> {
             Self::Camera { attempt, offer } => Event::Camera { attempt, offer },
             Self::Files { attempt, taken } => Event::Files { attempt, taken },
             Self::Sending(sending) => Event::Sending(sending),
+            Self::Starting { attempt, step } => Event::Starting { attempt, step },
             Self::PlayFailed { attempt, message } => Event::PlayFailed { attempt, message },
             Self::Reconnecting { attempt } => Event::Reconnecting { attempt },
             Self::StreamEnded { attempt, why } => Event::StreamEnded { attempt, why },
@@ -507,6 +514,17 @@ pub struct CameraSettings {
     pub bitrate_kbps: u32,
 }
 
+/// What a stream is waiting for, on its way to its first picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum StartStep {
+    /// Asking the PC whether it is there and what it runs.
+    Reaching,
+    /// The PC starts the app, or goes back to it, and makes its screen.
+    Launching,
+    /// The stream itself opens: its keys are agreed and its ways open.
+    Connecting,
+}
+
 /// Why a stream ended on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamEnd {
@@ -678,7 +696,7 @@ mod tests {
     #[test]
     fn news_survives_being_written_down_failures_included() {
         let offer = CameraOffer { max_width: 1920, max_height: 1080, max_fps: 30 };
-        let events: [Event; 9] = [
+        let events: [Event; 10] = [
             Event::Added(Err("The PC did not answer.".into())),
             Event::Playing {
                 attempt: 2,
@@ -694,6 +712,7 @@ mod tests {
                 result: Err(AppsProblem { message: "Pair again.".into(), needs_pairing: true }),
             },
             Event::Reconnecting { attempt: 2 },
+            Event::Starting { attempt: 2, step: StartStep::Connecting },
             Event::StreamEnded { attempt: 2, why: StreamEnd::HostError(0x8003_0023) },
             Event::QuitEnded { host: HostId("salon".into()), result: Ok(()) },
         ];

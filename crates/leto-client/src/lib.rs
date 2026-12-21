@@ -44,7 +44,8 @@ use std::{
 pub use camera::{CameraLink, CameraRefusal, CameraSettings, ReturnOffer, VoiceLink};
 use leto_core::model::{DEFAULT_HOST_PORT, LETO_HOST_PORT};
 pub use leto_core::{
-    engine, input,
+    engine::{self, StartStep},
+    input,
     model::{
         AppSummary, Encrypted, HostId, HostKind, HostSummary, Pin, Reachability, TunnelSummary,
         VoiceCoding, join_address, parse_address,
@@ -791,12 +792,31 @@ impl Client {
         audio: impl AudioSink,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Result<Session, Error> {
+        self.play_told(id, app, settings, video, audio, ended, &mut |_| {})
+    }
+
+    /// [`Client::play`], telling `step` what the stream waits for as it
+    /// gets there, for the person who waits with it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_told(
+        &self,
+        id: &HostId,
+        app: u32,
+        settings: StreamSettings,
+        video: impl VideoSink,
+        audio: impl AudioSink,
+        ended: impl FnOnce(Ended) + Send + 'static,
+        step: &mut dyn FnMut(StartStep),
+    ) -> Result<Session, Error> {
+        let asked = Instant::now();
+        step(StartStep::Reaching);
         let handle = self.handle(id)?;
         if !handle.is_paired()? {
             return Err(Error::NotPaired);
         }
         // A host runs one app at a time. Resuming would show the other one.
         handle.update()?;
+        let answered = asked.elapsed();
         let running = handle.current_game()?;
         if running != 0 && running != app {
             return Err(Error::OtherAppRunning);
@@ -840,13 +860,18 @@ impl Client {
                 settings.bitrate_kbps
             );
         }
-        let mut config = handle.start_stream(
+        step(StartStep::Launching);
+        let launching = Instant::now();
+        // What it runs was asked just above: asking again is one more wait.
+        let mut config = handle.start_stream_as_known(
             AppId(app),
             &protocol,
             key,
             key_id,
             &settings.launch_parameters(),
         )?;
+        let launched = launching.elapsed();
+        step(StartStep::Connecting);
         // The protocol library asks for the microphone stream of the one
         // kind of host it knows to take one. Leto asks the host instead.
         config.foundation_enable_mic =
@@ -874,7 +899,18 @@ impl Client {
             }
         };
         let ended = move |reason| ended(witness.confirm(reason));
-        Ok(Session::connect(config, protocol, video, audio, ended)?)
+        let connecting = Instant::now();
+        let session = Session::connect(config, protocol, video, audio, ended)?;
+        log::info!(
+            "the stream connected {} ms after it was asked for: the PC answered in {} ms, {} \
+             the app in {} ms, and the stream opened in {} ms",
+            asked.elapsed().as_millis(),
+            answered.as_millis(),
+            if running == app { "went back to" } else { "started" },
+            launched.as_millis(),
+            connecting.elapsed().as_millis()
+        );
+        Ok(session)
     }
 
     /// The camera a paired host takes from this device, when it takes one.
