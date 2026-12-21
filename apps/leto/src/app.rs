@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use egui::{Align, Id, Layout, Rect, RichText, Sense, UiBuilder, Vec2, pos2};
 use leto_core::{brand, platform::Platform};
-use leto_system::pane::Pane;
+use leto_system::pane::{Hole, Pane};
 
 use crate::{
     backend::{Backend, Door, Pace, Press, Unavailable},
@@ -177,9 +177,16 @@ impl LetoApp {
             .player
             .hole()
             .into_iter()
-            .flat_map(|hole| self.player.over().iter().map(move |over| over.intersect(hole)))
-            .filter(|over| over.is_positive())
-            .map(|over| pixels(over, scale))
+            .flat_map(|hole| {
+                self.player.over().iter().filter(move |over| over.rect.intersects(hole))
+            })
+            // Whole, for their rounded corners: what lies outside the pane
+            // cuts nothing out of it.
+            .map(|over| Hole {
+                place: pixels(over.rect, scale),
+                #[allow(clippy::cast_possible_truncation)]
+                radius: (f32::from(over.radius) * scale).round() as i32,
+            })
             .collect();
         pane.place(place, &holes);
     }
