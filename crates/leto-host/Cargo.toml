@@ -14,6 +14,9 @@ workspace = true
 
 [dependencies]
 leto-core = { workspace = true }
+# The clipboard of the PC, shared with the device that streams it. The
+# version eframe uses.
+arboard = { version = "3.6", default-features = false }
 # The screen of the PC and what it plays, captured and encoded.
 leto-media = { workspace = true }
 leto-return = { workspace = true }

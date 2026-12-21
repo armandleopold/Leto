@@ -145,6 +145,18 @@ impl Transport {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<Reply, Error> {
+        self.request_with(method, hostport, path, body.map(|body| (body, "application/json")))
+    }
+
+    /// The same as [`Transport::request`], with a body of any type: the
+    /// bytes, and what they are.
+    pub(crate) fn request_with(
+        &self,
+        method: &str,
+        hostport: &str,
+        path: &str,
+        body: Option<(&[u8], &str)>,
+    ) -> Result<Reply, Error> {
         // Not the query, as for the GameStream API.
         let shown = path.split('?').next().unwrap_or_default();
         log::debug!("{method} https://{hostport}{shown}");
@@ -158,20 +170,20 @@ impl Transport {
         method: &str,
         hostport: &str,
         path: &str,
-        body: Option<&[u8]>,
+        body: Option<(&[u8], &str)>,
     ) -> Result<Reply, Error> {
         let config = self.tls.clone().ok_or(Error::Unauthenticated)?;
         let tcp = connect(hostport, self.timeout)?;
         let peer = tcp.peer_addr()?;
         let mut request =
             format!("{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n");
-        if let Some(body) = body {
-            request.push_str("Content-Type: application/json\r\n");
+        if let Some((body, kind)) = body {
+            request.push_str(&format!("Content-Type: {kind}\r\n"));
             request.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         request.push_str("\r\n");
         let mut request = request.into_bytes();
-        request.extend_from_slice(body.unwrap_or_default());
+        request.extend_from_slice(body.map(|(body, _)| body).unwrap_or_default());
 
         let connection =
             ClientConnection::new(config, server_name(hostport, &tcp)).map_err(other)?;

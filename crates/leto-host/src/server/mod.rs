@@ -61,7 +61,7 @@ use rustls::{
 };
 
 pub use crate::camera::{CameraReport, Seen};
-pub use source::{Card, Controls, Screen, Sound, Starter, Tune};
+pub use source::{Card, Clipboard, Controls, KeptText, Screen, Sound, Starter, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
 use store::{Paired, Store};
@@ -86,6 +86,10 @@ pub mod permission {
     pub const LIST_APPS: u32 = 1 << 24;
     pub const VIEW_STREAMS: u32 = 1 << 25;
     pub const LAUNCH_APPS: u32 = 1 << 26;
+    /// The device may put text on the clipboard of the PC.
+    pub const CLIPBOARD_SET: u32 = 1 << 16;
+    /// The device may read the clipboard of the PC.
+    pub const CLIPBOARD_READ: u32 = 1 << 17;
     /// What the first device paired with Apollo gets.
     pub const ALL: u32 = 0x1F00 | 0x1F_0000 | LIST_APPS | VIEW_STREAMS | LAUNCH_APPS;
     /// What every device paired after the first gets, until the owner of the
@@ -203,6 +207,12 @@ pub struct Options {
     /// its pairing request: the person then only accepts the device. Off
     /// for the stand-in, which plays a Sunshine.
     pub takes_pin: bool,
+    /// The clipboard of the PC, shared with the device that streams on
+    /// Apollo's `/actions/clipboard`. With [`Options::permissions`], only
+    /// as far as they allow it, as Apollo does; without, with every device,
+    /// and the host says so in its `serverinfo`, as Leto's own host does.
+    /// Without a clipboard it has none, as Sunshine.
+    pub clipboard: Option<Arc<dyn Clipboard>>,
 }
 
 impl Options {
@@ -246,6 +256,7 @@ impl Default for Options {
             forgets_for_anyone: true,
             keeps_attempts: true,
             takes_pin: false,
+            clipboard: None,
         }
     }
 }
@@ -1084,13 +1095,25 @@ fn handle_secure(stream: TcpStream, shared: &Shared) {
     let Ok(connection) = ServerConnection::new(config) else { return };
     let mut stream = StreamOwned::new(connection, stream);
     // Reading the request runs the handshake first.
-    let Some(target) = read_request(&mut stream) else { return };
+    let Some(asked) = read_asked(&mut stream) else { return };
     if resumed(&stream.conn) {
         return;
     }
     let client =
         stream.conn.peer_certificates().and_then(|chain| chain.first()).map(|c| c.to_vec());
     thread::sleep(shared.options.answer_after);
+    let path = asked.target.split('?').next().unwrap_or_default();
+    if path == CLIPBOARD_PATH {
+        let (status, body) = clipboard(shared, &asked, client.as_deref());
+        write_status(&mut stream, status, "text/plain; charset=utf-8", &body);
+        stream.conn.send_close_notify();
+        let _ = stream.flush();
+        return;
+    }
+    if asked.method != "GET" {
+        return;
+    }
+    let target = asked.target;
     // Nothing waits for long over HTTPS: whether the device is still there
     // is not looked at.
     let device = Caller {
@@ -1101,6 +1124,52 @@ fn handle_secure(stream: TcpStream, shared: &Shared) {
     write_response(&mut stream, kind, &body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
+}
+
+/// Where Apollo shares the clipboard of the PC with the device that
+/// streams: `GET` reads it, `POST` writes it, `?type=text` both.
+const CLIPBOARD_PATH: &str = "/actions/clipboard";
+
+/// Answers a request on [`CLIPBOARD_PATH`] as Apollo does (`nvhttp.cpp`,
+/// `getClipboard` and `setClipboard`): only to a paired device allowed to,
+/// only for text, and only while that device streams. What is on the
+/// clipboard never goes to the log.
+fn clipboard(shared: &Shared, asked: &Asked, client: Option<&[u8]>) -> (&'static str, Vec<u8>) {
+    const UNAUTHORIZED: &str = "401 Unauthorized";
+    let Some(clipboard) = &shared.options.clipboard else { return ("404 Not Found", Vec::new()) };
+    let Some(certificate) = client.filter(|certificate| knows(shared, certificate)) else {
+        return (UNAUTHORIZED, Vec::new());
+    };
+    let reads = asked.method == "GET";
+    let needed = if reads { permission::CLIPBOARD_READ } else { permission::CLIPBOARD_SET };
+    let permissions = *lock(&shared.permissions);
+    if permissions.is_some_and(|granted| granted & needed == 0 || granted & VIEW_OR_LAUNCH == 0) {
+        return (UNAUTHORIZED, Vec::new());
+    }
+    let query = asked.target.split_once('?').map_or("", |(_, query)| query);
+    if !query.split('&').any(|pair| pair == "type=text") {
+        return ("400 Bad Request", Vec::new());
+    }
+    let streams = {
+        let playing = lock(&shared.playing);
+        playing.session.as_ref().is_some_and(stream::Session::alive)
+            && playing.device.as_deref() == Some(certificate)
+    };
+    if !streams {
+        return ("403 Forbidden", Vec::new());
+    }
+    if reads {
+        return ("200 OK", clipboard.text().unwrap_or_default().into_bytes());
+    }
+    let Ok(text) = std::str::from_utf8(&asked.body) else {
+        return ("400 Bad Request", Vec::new());
+    };
+    if clipboard.set_text(text) {
+        log::debug!("the device that streams put {} bytes of text on the clipboard", text.len());
+        ("200 OK", Vec::new())
+    } else {
+        ("500 Internal Server Error", Vec::new())
+    }
 }
 
 /// Whether the client picked up an earlier TLS session instead of showing
@@ -1155,25 +1224,76 @@ fn hung_up(stream: &TcpStream) -> bool {
     gone
 }
 
-/// Reads one request and returns its target (path and query).
+/// The largest body a request may bring: the text put on the clipboard.
+const MAX_BODY: usize = 4 * 1024 * 1024;
+
+/// One request a device sent.
+struct Asked {
+    /// `GET` or `POST`.
+    method: String,
+    /// Its path and query.
+    target: String,
+    body: Vec<u8>,
+}
+
+/// Reads one `GET` request and returns its target (path and query).
 fn read_request(stream: &mut impl Read) -> Option<String> {
+    read_asked(stream).filter(|asked| asked.method == "GET").map(|asked| asked.target)
+}
+
+/// Reads one request, `GET` or `POST`, with the body a `POST` brings.
+fn read_asked(stream: &mut impl Read) -> Option<Asked> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
-    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+    let head_end = loop {
+        if let Some(at) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at + 4;
+        }
+        if buffer.len() > 64 * 1024 {
+            return None;
+        }
         let read = stream.read(&mut chunk).ok()?;
         if read == 0 {
             return None;
         }
         buffer.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let mut lines = head.lines();
+    let mut words = lines.next()?.split(' ');
+    let method = words.next()?.to_owned();
+    let target = words.next()?.to_owned();
+    if method != "GET" && method != "POST" {
+        return None;
     }
-    let text = String::from_utf8_lossy(&buffer);
-    let mut words = text.lines().next()?.split(' ');
-    (words.next()? == "GET").then(|| words.next().map(str::to_owned))?
+    let length = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if length > MAX_BODY {
+        return None;
+    }
+    let mut body = buffer.split_off(head_end);
+    while body.len() < length {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(length);
+    Some(Asked { method, target, body })
 }
 
 fn write_response(stream: &mut impl Write, kind: &str, body: &[u8]) {
+    write_status(stream, "200 OK", kind, body);
+}
+
+fn write_status(stream: &mut impl Write, status: &str, kind: &str, body: &[u8]) {
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: \
+         close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -1259,7 +1379,12 @@ fn respond(
                 (false, Some(_)) => "<Permission>0</Permission>".to_owned(),
                 (_, None) => String::new(),
             };
-            let leto = if shared.options.takes_pin { "<LetoPairing>1</LetoPairing>" } else { "" };
+            let mut leto =
+                if shared.options.takes_pin { "<LetoPairing>1</LetoPairing>" } else { "" }
+                    .to_owned();
+            if shared.options.clipboard.is_some() && permissions.is_none() {
+                leto.push_str("<LetoClipboard>1</LetoClipboard>");
+            }
             let card = if authorized { shared.options.card.as_str() } else { "00:00:00:00:00:00" };
             xml(&format!(
                 "<appversion>{}</appversion><hostname>{}</hostname>\

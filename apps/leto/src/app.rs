@@ -95,6 +95,9 @@ pub struct LetoApp {
     /// since: the list then closes, and the choice goes back to it.
     opened_from: Option<Id>,
     chose_in_list: bool,
+    /// This device's clipboard and the PC's, kept as one during a stream.
+    #[cfg(not(target_arch = "wasm32"))]
+    clipboard: crate::shared_clipboard::SharedClipboard,
 }
 
 impl LetoApp {
@@ -155,6 +158,8 @@ impl LetoApp {
             bring_into_sight: None,
             opened_from: None,
             chose_in_list: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            clipboard: crate::shared_clipboard::SharedClipboard::default(),
         }
     }
 
@@ -437,6 +442,18 @@ impl eframe::App for LetoApp {
                 Event::Cover { host, app, image } => {
                     self.covers.insert(ui.ctx(), host, app, image);
                 }
+                // What was copied on the PC, for this device's clipboard,
+                // while the stream it came from is still on screen.
+                #[cfg(not(target_arch = "wasm32"))]
+                Event::Clipboard { attempt, text } => {
+                    let watched = matches!(&self.state.screen, Screen::Stream(view) if view.attempt == attempt);
+                    if watched
+                        && self.settings.share_clipboard
+                        && let Some(text) = self.clipboard.copied_on_pc(&text.0)
+                    {
+                        crate::clipboard::copy(ui.ctx(), text);
+                    }
+                }
                 other => self.state.apply(other, now),
             }
         }
@@ -578,6 +595,26 @@ impl eframe::App for LetoApp {
                         )
                     })
                     .inner;
+                // What was copied on either side, for the other.
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let plays =
+                        view.connected && !view.reconnecting && self.settings.share_clipboard;
+                    let focused = ui.input(|input| input.focused);
+                    let asked = self.clipboard.frame(
+                        now,
+                        plays,
+                        focused,
+                        &inputs,
+                        crate::clipboard::pasted,
+                    );
+                    for request in asked {
+                        self.backend.send(request);
+                    }
+                    if let Some(wait) = self.clipboard.wake_in(now) {
+                        ui.ctx().request_repaint_after_secs(wait as f32);
+                    }
+                }
                 // Before anything else is asked of the backend: what was
                 // held down is let go of before the stream is left.
                 self.backend.input(inputs);
@@ -586,6 +623,8 @@ impl eframe::App for LetoApp {
             }
             (door, screen) => {
                 self.told = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                self.clipboard.frame(now, false, false, &[], || None);
                 self.player.clear(ui.ctx());
                 self.backend.place_picture(None);
                 self.close_pane();

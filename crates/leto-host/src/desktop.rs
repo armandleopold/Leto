@@ -34,7 +34,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::apps;
 use crate::server::{
-    Card, Host, Options, Tune,
+    Card, Clipboard, Host, Options, Tune,
     source::{
         Asked, Controls, Packets, Picture, Pictures, SOUND_BITRATE, SOUND_PACKET,
         SOUND_PACKET_BYTES, Screen, Sound, Watching,
@@ -301,7 +301,39 @@ pub fn options(
         // Whoever asks to pair is the device the person holds now.
         keeps_attempts: false,
         takes_pin: true,
+        clipboard: Some(Arc::new(PcClipboard)),
     })
+}
+
+/// The clipboard of this PC, shared with the device that streams it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PcClipboard;
+
+impl Clipboard for PcClipboard {
+    fn text(&self) -> Option<String> {
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+            Ok(text) => Some(text),
+            Err(arboard::Error::ContentNotAvailable) => None,
+            Err(error) => {
+                log::debug!("the clipboard of this PC cannot be read: {error}");
+                None
+            }
+        }
+    }
+
+    fn set_text(&self, text: &str) -> bool {
+        // Some programs of Windows break lines only where they find both.
+        let text = if cfg!(windows) { with_returns(text) } else { text.to_owned() };
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(text))
+            .inspect_err(|error| log::warn!("the clipboard of this PC cannot be written: {error}"))
+            .is_ok()
+    }
+}
+
+/// `text` with every line break written as Windows writes it, `\r\n`.
+fn with_returns(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
 /// An id no other host has, written as hosts write theirs.

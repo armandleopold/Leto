@@ -7,7 +7,11 @@
 //! melody ([`Card`], [`Tune`]) are what a host without either streams, and
 //! what the tests of the clients watch.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use leto_core::{engine::Codec, input::Input};
 
@@ -119,6 +123,32 @@ pub trait Starter: fmt::Debug + Send + Sync {
     /// The app `app` closes, whoever closed it: what it started ends, and
     /// what was changed for it is put back.
     fn stop(&self, app: u32);
+}
+
+/// The clipboard of the PC, shared with the device that streams it: what
+/// it copies there, the device can paste, and the other way round. Text
+/// only, as Apollo shares it.
+pub trait Clipboard: fmt::Debug + Send + Sync {
+    /// The text on it, when there is some and it can be read.
+    fn text(&self) -> Option<String>;
+    /// Puts `text` on it. Returns whether it is there.
+    fn set_text(&self, text: &str) -> bool;
+}
+
+/// A clipboard that is only a place in memory: the stand-in host's, which
+/// the tests of the clients read and write.
+#[derive(Debug, Default)]
+pub struct KeptText(Mutex<Option<String>>);
+
+impl Clipboard for KeptText {
+    fn text(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn set_text(&self, text: &str) -> bool {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+        true
+    }
 }
 
 /// The test card: a sun that passes behind a moon, colour bars, and what

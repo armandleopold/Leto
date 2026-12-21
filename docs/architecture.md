@@ -509,6 +509,21 @@ passes them on.
 - eframe would turn Ctrl+C, Ctrl+X and Ctrl+V into clipboard events and keep
   those keys from the PC, so that is turned off, and `clipboard.rs` does it
   for Leto's own text fields when no stream has the keyboard.
+- The **clipboard** of this device and the one of the PC are kept as one
+  during a stream (`shared_clipboard.rs`), on Apollo's own
+  `/actions/clipboard` over the paired HTTPS connection: `POST` puts text
+  on the PC's, `GET` reads it, only while the device streams. What was
+  copied here goes to the PC when the stream starts and each time its
+  window comes back in front; what was copied there comes here when the
+  window loses the person's attention, and 0.3 and 1.2 seconds after
+  Ctrl+C, Ctrl+X, Ctrl+Insert or Shift+Delete went to the PC. Neither side
+  gets again what it gave, so a newer copy is never overwritten. Apollo
+  says with its permission bits what a device may do; Leto's own host
+  shares it with every paired device and says so with
+  `<LetoClipboard>1</LetoClipboard>` in its `serverinfo`. On Android, whose
+  system shows that an app read the clipboard each time it does, the
+  clipboard is read only when its stamp changed. What was copied never goes
+  to a log (`ClipboardText`).
 - **Gamepads** are followed by one thread of the backend (`backend/gamepad.rs`,
   on [gilrs](https://gitlab.com/gilrs-project/gilrs)). Each stream hears of
   every gamepad once, then of each change, sent reliably as Moonlight sends

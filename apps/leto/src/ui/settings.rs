@@ -237,6 +237,16 @@ fn picture_and_sound(ui: &mut Ui, settings: &mut Settings, native: Option<Screen
         row(ui, "Quit the app when leaving", about, SWITCH_WIDTH, |ui| {
             widgets::switch(ui, &mut settings.quit_on_leave, "Quit the app when leaving");
         });
+        // A browser page cannot read the clipboard when it likes.
+        if cfg!(not(target_arch = "wasm32")) {
+            let about = "What you copy here can be pasted on the PC, and what you copy on the \
+                         PC can be pasted here. Text only, with Apollo or Leto on the PC. Apollo \
+                         asks its owner to allow \"Clipboard Set\" and \"Clipboard Read\" for \
+                         each device.";
+            row(ui, "Share the clipboard", about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut settings.share_clipboard, "Share the clipboard");
+            });
+        }
     });
 }
 
