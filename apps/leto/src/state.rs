@@ -16,7 +16,7 @@ const SEARCH_EVERY: f64 = 15.0;
 const TUNNEL_EVERY: f64 = 2.0;
 
 /// Work for the backend, and its news. Covers arrive ready to draw.
-pub use leto_core::engine::{AppsProblem, Request, StreamEnd};
+pub use leto_core::engine::{AppsProblem, Request, StartStep, StreamEnd};
 pub type Event = leto_core::engine::Event<egui::ColorImage>;
 
 /// Something that is loading, loaded, or failed to load.
@@ -95,6 +95,9 @@ pub struct StreamView {
     pub attempt: u64,
     /// The stream is connected. Before that, the PC is starting the app.
     pub connected: bool,
+    /// What the stream waits for before it connects, the first time or
+    /// when it comes back.
+    pub step: StartStep,
     /// The stream lost its PC, and Leto is getting it back. It stays
     /// connected meanwhile: the last picture, the keys and the full screen
     /// stay as they were.
@@ -354,6 +357,7 @@ impl State {
             app: app.clone(),
             attempt: self.attempts,
             connected: false,
+            step: StartStep::Reaching,
             reconnecting: false,
             input: InputAllowed::ALL,
             encrypted: None,
@@ -690,6 +694,13 @@ impl State {
                         // As the person left it, in a stream that came back.
                         (true, _) => {}
                     }
+                }
+            }
+            Event::Starting { attempt, step } => {
+                if let Screen::Stream(view) = &mut self.screen
+                    && view.attempt == attempt
+                {
+                    view.step = step;
                 }
             }
             Event::Reconnecting { attempt } => {

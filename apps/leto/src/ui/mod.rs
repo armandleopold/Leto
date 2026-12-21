@@ -1,6 +1,7 @@
 //! The screens, and the pieces they share.
 
 pub mod apps;
+mod arrival;
 pub mod card;
 pub mod devices;
 pub mod frame;

@@ -16,7 +16,7 @@ use leto_core::{
     model::{Encrypted, Way},
 };
 
-use super::{card::OnCard, frame, icons, widgets};
+use super::{arrival, card::OnCard, frame, icons, widgets};
 use crate::{
     backend::{Filming, Picture},
     input::{Controls, HAS_POINTER, PC_POINTER_KEYS, Shortcut, hides_its_pointer},
@@ -183,6 +183,11 @@ pub struct Player {
     /// Where the card of the files sent was in the last frame: what
     /// happens on it is for it, as on the bar.
     files_card: Option<Rect>,
+    /// App time the stream screen first showed at: when the person asked
+    /// for the stream.
+    waiting_since: Option<f64>,
+    /// The first picture has been drawn, and the log told when.
+    first_drawn: bool,
 }
 
 /// What the statistics show, and what they were worked out from.
@@ -444,9 +449,15 @@ pub fn show(
     });
     let pixels_per_point = ui.ctx().pixels_per_point();
     player.drawn = picture.map(|(place, size)| (size, on_screen(place, pixels_per_point)));
+    let since = *player.waiting_since.get_or_insert(now);
     if picture.is_none() {
         ui.painter().rect_filled(window, 0, Color32::BLACK);
-        asked.leave |= waiting(ui, window, view, status.picture_problem);
+        asked.leave |= waiting(ui, window, view, status.picture_problem, now - since);
+    } else if !std::mem::replace(&mut player.first_drawn, true) {
+        log::info!(
+            "the first picture was on screen {} ms after the stream was asked for",
+            ((now - since) * 1000.0).round()
+        );
     }
 
     if view.connected {
@@ -1334,19 +1345,18 @@ pub(super) fn meter(level: f32) -> f32 {
     ((decibels - METER_FLOOR) / -METER_FLOOR).clamp(0.0, 1.0)
 }
 
-/// What is shown until the first picture, or why none comes. Returns true
-/// when the person gives up waiting.
-fn waiting(ui: &mut Ui, window: Rect, view: &StreamView, problem: Option<&str>) -> bool {
-    let text = if view.connected && view.reconnecting {
-        // The stream connected and brought nothing to see, or was lost
-        // before it did: Leto asks for it again by itself.
-        format!("No picture yet. Asking {} for the stream again…", view.host.name)
-    } else if view.connected {
-        "Waiting for the first picture…".to_owned()
-    } else {
-        format!("Starting {} on {}…", view.app.title, view.host.name)
-    };
-    let area = Rect::from_center_size(window.center(), vec2(window.width().min(420.0), 120.0));
+/// What is shown until the first picture, or why none comes. `waited` is
+/// how long the person has waited, in seconds. Returns true when the person
+/// gives up waiting.
+fn waiting(
+    ui: &mut Ui,
+    window: Rect,
+    view: &StreamView,
+    problem: Option<&str>,
+    waited: f64,
+) -> bool {
+    let height = if problem.is_some() { 120.0 } else { 330.0 };
+    let area = Rect::from_center_size(window.center(), vec2(window.width().min(420.0), height));
     let layout = Layout::top_down(Align::Center);
     ui.scope_builder(UiBuilder::new().max_rect(area).layout(layout), |ui| {
         if let Some(problem) = problem {
@@ -1355,11 +1365,7 @@ fn waiting(ui: &mut Ui, window: Rect, view: &StreamView, problem: Option<&str>) 
             ui.add_space(6.0);
             return widgets::quiet_button(ui, "Leave").clicked();
         }
-        ui.add(egui::Spinner::new().size(26.0).color(theme::sun()));
-        ui.add_space(6.0);
-        ui.add(egui::Label::new(widgets::dim(text)).wrap().halign(Align::Center));
-        ui.add_space(6.0);
-        widgets::quiet_button(ui, "Cancel").clicked()
+        arrival::show(ui, view, waited)
     })
     .inner
 }
@@ -1971,7 +1977,7 @@ fn around(place: Rect, window: Rect) -> [Rect; 4] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use egui::pos2;
     use leto_core::{
         input::{InputAllowed, Key as PcKey},
@@ -1980,7 +1986,7 @@ mod tests {
 
     use super::*;
     use crate::settings::Capture;
-    use crate::state::Screen;
+    use crate::state::{Screen, StartStep};
 
     #[test]
     fn the_padlock_says_what_travels_encrypted_and_what_does_not() {
@@ -2116,7 +2122,7 @@ mod tests {
         assert_eq!(on_screen(place, 1.25), [3626, 1020]);
     }
 
-    fn view(input: InputAllowed) -> StreamView {
+    pub(crate) fn view(input: InputAllowed) -> StreamView {
         StreamView {
             host: HostSummary {
                 id: HostId("salon".into()),
@@ -2136,6 +2142,7 @@ mod tests {
             app: AppSummary { id: 1, title: "Desktop".into(), hdr: false },
             attempt: 1,
             connected: true,
+            step: StartStep::Connecting,
             reconnecting: false,
             input,
             encrypted: Some(Encrypted::ALL),

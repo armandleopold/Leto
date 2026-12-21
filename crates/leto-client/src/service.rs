@@ -47,22 +47,32 @@ pub const WAKE_PATIENCE: Duration = Duration::from_secs(120);
 
 /// How long a lost stream waits before it is asked for again: longer each
 /// time, then the last for as long as it takes.
-const AGAIN_AFTER: [Duration; 4] = [
+///
+/// The first wait is short: most streams come back at once, a stream given
+/// up for want of a first picture above all, and the person is waiting.
+/// Asking a PC that does not answer takes seconds of its own anyway.
+const AGAIN_AFTER: [Duration; 5] = [
+    Duration::from_millis(200),
+    Duration::from_millis(500),
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(3),
-    Duration::from_secs(5),
 ];
 
 /// How long a stream that connected may take to bring its first picture
 /// before it is asked for again. A PC sends one as soon as a stream starts:
-/// the streams measured had theirs within a second and a half.
-const FIRST_PICTURE_PATIENCE: Duration = Duration::from_secs(4);
+/// the streams measured had theirs within a second and a half, and the
+/// engine asks for one again every second meanwhile.
+const FIRST_PICTURE_PATIENCE: Duration = Duration::from_secs(3);
 
 /// How many times in a row a stream without a first picture is asked for
 /// again by itself. After that it waits: a PC that has nothing to show has
 /// nothing more for being asked again.
 const FIRST_PICTURE_TRIES: u32 = 2;
+
+/// How often the wait for a first picture looks whether it came: often
+/// enough for the log to say when to the hundredth of a second.
+const PICTURE_LOOKS_EVERY: Duration = Duration::from_millis(10);
 
 /// How often a lost stream, waiting to be asked for again, checks that the
 /// person still wants it.
@@ -612,12 +622,14 @@ fn play<S: Shell>(stream: &Arc<Stream<S>>) {
 fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     let Stream { client, shell, watching, host, app, attempt, settings, .. } = &**stream;
     let attempt = *attempt;
+    let asked = Instant::now();
     let (video, audio) = shell.sinks().map_err(NotStarted::Shell)?;
     let ended = {
         let stream = Arc::clone(stream);
         move |reason| ended(&stream, reason)
     };
-    let started = client.play(host, *app, *settings, video, audio, ended);
+    let mut step = |step| shell.tell(Event::Starting { attempt, step });
+    let started = client.play_told(host, *app, *settings, video, audio, ended, &mut step);
     // The PC is running the app now, or still runs another one.
     shell.tell(Event::Hosts(client.hosts()));
     let session = started.map_err(NotStarted::Client)?;
@@ -642,6 +654,18 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     // waiting to say that it ended.
     drop(before);
     shell.tell(Event::Playing { attempt, input, microphone, encrypted });
+    // Before anything else: the wait for the first picture starts with the
+    // stream, not once the PC said what else it takes, which may take
+    // seconds.
+    let waiting = {
+        let stream = Arc::clone(stream);
+        thread::Builder::new()
+            .name("leto: first picture".to_owned())
+            .spawn(move || first_picture(&stream, number, asked))
+    };
+    if let Err(error) = waiting {
+        log::error!("could not start a worker thread: {error}");
+    }
     {
         // After the news that the stream plays: a PC without Leto's API can
         // take seconds not to answer.
@@ -663,15 +687,6 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
         if shell.sends_camera() {
             shell.tell(Event::Camera { attempt, offer: offer.camera });
         }
-    }
-    let waiting = {
-        let stream = Arc::clone(stream);
-        thread::Builder::new()
-            .name("leto: first picture".to_owned())
-            .spawn(move || first_picture(&stream, number))
-    };
-    if let Err(error) = waiting {
-        log::error!("could not start a worker thread: {error}");
     }
     Ok(())
 }
@@ -772,8 +787,9 @@ fn send_dropped(
 /// Waits for the first picture of the stream that connected as `number`,
 /// and says in the log what came from the PC when none does. A stream that
 /// stays without one is given up and asked for again, as the person would
-/// by leaving it and starting it once more.
-fn first_picture<S: Shell>(stream: &Stream<S>, number: u64) {
+/// by leaving it and starting it once more. `asked` is when the stream was
+/// asked for, for the log.
+fn first_picture<S: Shell>(stream: &Stream<S>, number: u64, asked: Instant) {
     let since = Instant::now();
     let mut waits = true;
     loop {
@@ -788,8 +804,10 @@ fn first_picture<S: Shell>(stream: &Stream<S>, number: u64) {
         let arrived = session.arrived();
         if arrived.pictures > 0 {
             log::info!(
-                "the first picture came {:.1} s after the stream connected, in {} packets",
-                waited.as_secs_f32(),
+                "the first picture came {} ms after the stream connected and {} ms after it \
+                 was asked for, in {} packets",
+                waited.as_millis(),
+                asked.elapsed().as_millis(),
                 arrived.packets
             );
             stream.without_picture.store(0, Ordering::SeqCst);
@@ -813,7 +831,7 @@ fn first_picture<S: Shell>(stream: &Stream<S>, number: u64) {
             }
         }
         drop(watching);
-        thread::sleep(STILL_WANTED_EVERY);
+        thread::sleep(PICTURE_LOOKS_EVERY);
     }
 }
 

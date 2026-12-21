@@ -522,6 +522,20 @@ where
         // Clearing cache so we refresh and can see if there's a game -> launch or resume?
         self.update()?;
 
+        self.start_stream_as_known(app_id, settings, aes_key, aes_iv, launch_query_parameters)
+    }
+
+    /// Leto: [`Self::start_stream`] without asking the host again what it
+    /// runs, for a caller that has just done so with [`Self::update`]: every
+    /// request is one more wait between the person's click and the stream.
+    pub fn start_stream_as_known(
+        &self,
+        app_id: AppId,
+        settings: &MoonlightStreamSettings,
+        aes_key: AesKey,
+        aes_iv: AesIv,
+        launch_query_parameters: &str,
+    ) -> Result<MoonlightStreamConfig, Error> {
         let address = self.address.clone();
         let https_address = self.https_address()?;
 
