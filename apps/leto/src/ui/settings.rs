@@ -1,27 +1,24 @@
-//! The settings, after those of Moonlight: what every stream is like, and
-//! how this device's keyboard, mouse and gamepads behave in one. A change
-//! counts from the next stream on, and is kept at once.
+//! The settings, in one place and in sections: what every stream is like,
+//! this device's sound, camera, microphone, keyboard, mouse and gamepads in
+//! one, Leto's tunnel, sharing this PC, and Leto's look. On a wide window
+//! the list of sections stands on the left of the one open; on a phone or
+//! a television it is a page of its own before each section's. A change
+//! is kept at once.
 
-use egui::{Align, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
+use egui::{Align, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, vec2};
 use leto_core::engine::{BITRATES_KBPS, Codec, Decodable, ScreenMode};
 
 use super::{tunnel, widgets};
 use crate::{
     input::{HAS_POINTER, MOUSE_SPEEDS, Shortcut},
-    settings::{CODECS, Capture, Decoder, FRAME_RATES, RESOLUTIONS, SCALES, Settings, codec_name},
+    settings::{
+        CODECS, Capture, Decoder, FRAME_RATES, Look, RESOLUTIONS, SCALES, Settings, codec_name,
+    },
     state::TunnelForm,
     theme,
 };
 
-/// What the person asked for in the settings, beyond what they changed.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Asked {
-    /// To go back to where they were.
-    pub back: bool,
-    pub tunnel: Option<tunnel::Asked>,
-}
-
-/// Widest the settings get, in points: a name stays near its control.
+/// Widest a section's page gets, in points: a name stays near its control.
 const WIDTH: f32 = 820.0;
 /// Under this width a control goes under its name instead of beside it.
 const SIDE_BY_SIDE: f32 = 420.0;
@@ -38,55 +35,279 @@ const SWITCH_WIDTH: f32 = 44.0;
 /// as its browser lets it.
 const DESKTOP: bool = cfg!(not(target_arch = "wasm32"));
 
-/// Draws the settings. `native` is the screen the window is on, when it
-/// knows, `decodable` what this device decodes, `tunnel` Leto's own
-/// WireGuard tunnel where this device can have one, and `back_to` names
-/// where the back button leads.
+/// A part of the settings, with a page of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Picture,
+    Sound,
+    Devices,
+    Keyboard,
+    Gamepads,
+    RemotePc,
+    Tunnel,
+    Sharing,
+    Received,
+    Appearance,
+    Advanced,
+}
+
+impl Section {
+    /// The page shown first where pages stand beside their list.
+    pub const FIRST: Self = Self::Picture;
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Picture => "Picture",
+            Self::Sound => "Sound",
+            Self::Devices => "Camera & microphone",
+            Self::Keyboard => "Keyboard & mouse",
+            Self::Gamepads => "Gamepads",
+            Self::RemotePc => "Remote PC",
+            Self::Tunnel => "WireGuard tunnel",
+            Self::Sharing => "Sharing",
+            Self::Received => "Camera & mic received",
+            Self::Appearance => "Appearance",
+            Self::Advanced => "Advanced",
+        }
+    }
+
+    /// What the page is about, and when what changes there counts.
+    pub const fn about(self) -> &'static str {
+        match self {
+            Self::Picture => {
+                "Size, smoothness and quality of the picture, from the next stream on."
+            }
+            Self::Sound => "Where the sound of your PCs plays, and when they are quiet.",
+            Self::Devices => {
+                "Choose and try the camera and microphone here: nothing leaves this device. During \
+                 a stream, its bar turns them on."
+            }
+            Self::Keyboard => "How this device's keyboard and mouse act on the PC.",
+            Self::Gamepads => "How this device's gamepads act on the PC.",
+            Self::RemotePc => "What Leto asks of the PC you stream, from the next stream on.",
+            Self::Tunnel => "Reach your PCs from away, through your own WireGuard server.",
+            Self::Sharing => "Your devices reach this PC through Leto.",
+            Self::Received => {
+                "What your devices send this PC: where its apps find their camera and microphone."
+            }
+            Self::Appearance => "Light or dark.",
+            Self::Advanced => "For the curious, and to start again from how Leto comes.",
+        }
+    }
+}
+
+/// The sections this device has: a browser has no tunnel of its own, and
+/// only a desktop shares its PC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Offered {
+    pub tunnel: bool,
+    pub this_pc: bool,
+}
+
+impl Offered {
+    /// The sections, under the name of their group.
+    pub fn groups(self) -> Vec<(&'static str, Vec<Section>)> {
+        use Section::*;
+        let mut groups =
+            vec![("Streaming", vec![Picture, Sound, Devices, Keyboard, Gamepads, RemotePc])];
+        if self.tunnel {
+            groups.push(("Connection", vec![Tunnel]));
+        }
+        if self.this_pc {
+            groups.push(("This PC", vec![Sharing, Received]));
+        }
+        groups.push(("General", vec![Appearance, Advanced]));
+        groups
+    }
+
+    pub fn has(self, section: Section) -> bool {
+        self.groups().iter().any(|(_, sections)| sections.contains(&section))
+    }
+}
+
+/// From this width on the list of sections stands on the left of the
+/// page, and is otherwise a page of its own before each section's.
+pub const SIDE_LIST: f32 = 720.0;
+const LIST_COLUMN: f32 = 230.0;
+
+/// What the person asked for in the settings, beyond what they changed.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// To go back to where they were.
+    pub back: bool,
+}
+
+/// The section on screen: `at`, or where the list stands beside the pages
+/// and none was chosen, the first. `None` for the list alone.
+pub fn shown(at: Option<Section>, offered: Offered, beside: bool) -> Option<Section> {
+    match at {
+        Some(section) if offered.has(section) => Some(section),
+        _ => beside.then_some(Section::FIRST),
+    }
+}
+
+/// Draws the settings: the list of sections and the one at `at`, which the
+/// person changes. `section` draws a section's settings under its title.
+/// `back_to` names where the back button leads.
 pub fn show(
+    ui: &mut Ui,
+    at: &mut Option<Section>,
+    offered: Offered,
+    back_to: &str,
+    section: impl FnOnce(&mut Ui, Section),
+) -> Asked {
+    let mut asked = Asked::default();
+    let beside = ui.available_width() >= SIDE_LIST;
+    let Some(open) = shown(*at, offered, beside) else {
+        // The list alone, as on a phone or a television.
+        if widgets::back_button(ui, back_to).clicked() {
+            asked.back = true;
+            return asked;
+        }
+        ui.add_space(4.0);
+        widgets::title(ui, "Settings");
+        ui.add_space(8.0);
+        let column = ui.available_width().min(WIDTH);
+        ui.allocate_ui_with_layout(vec2(column, 0.0), Layout::top_down(Align::Min), |ui| {
+            for (index, (group, sections)) in offered.groups().into_iter().enumerate() {
+                group_name(ui, group);
+                for (place, one) in sections.into_iter().enumerate() {
+                    let response = list_row(ui, one);
+                    // A gamepad starts from the first section.
+                    let first = index == 0 && place == 0 && widgets::first_choice(ui, &response);
+                    if response.clicked() || first {
+                        *at = Some(one);
+                    }
+                }
+                ui.add_space(10.0);
+            }
+        });
+        return asked;
+    };
+
+    if beside {
+        if widgets::back_button(ui, back_to).clicked() {
+            asked.back = true;
+            return asked;
+        }
+        ui.add_space(4.0);
+        let height = ui.available_height().max(0.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 28.0;
+            ui.allocate_ui_with_layout(
+                vec2(LIST_COLUMN, height),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(LIST_COLUMN);
+                    widgets::title(ui, "Settings");
+                    ui.add_space(6.0);
+                    for (group, sections) in offered.groups() {
+                        group_name(ui, group);
+                        for one in sections {
+                            let response = side_row(ui, one, one == open);
+                            if response.clicked() {
+                                *at = Some(one);
+                            }
+                        }
+                        ui.add_space(8.0);
+                    }
+                },
+            );
+            let width = (ui.available_width()).min(WIDTH);
+            ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width);
+                page(ui, open, section);
+            });
+        });
+    } else {
+        // Back goes to the list of sections.
+        if widgets::back_button(ui, "Settings").clicked() {
+            *at = None;
+            return asked;
+        }
+        ui.add_space(4.0);
+        page(ui, open, section);
+    }
+    asked
+}
+
+/// A section's title, what it is about, and its settings.
+fn page(ui: &mut Ui, open: Section, section: impl FnOnce(&mut Ui, Section)) {
+    widgets::title(ui, open.name());
+    ui.add(egui::Label::new(widgets::dim(open.about())).wrap());
+    ui.add_space(12.0);
+    section(ui, open);
+}
+
+fn group_name(ui: &mut Ui, name: &str) {
+    ui.label(widgets::dim(name.to_uppercase()).size(theme::SMALL - 1.0).strong());
+}
+
+/// A section in the list that stands beside the pages.
+fn side_row(ui: &mut Ui, section: Section, open: bool) -> egui::Response {
+    let size = vec2(ui.available_width(), 36.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, section.name()));
+    let lit = response.hovered() || response.has_focus();
+    if open || lit {
+        ui.painter().rect_filled(rect, theme::CONTROL_RADIUS, theme::surface_hover());
+    }
+    let color = if open { theme::sun_text() } else { theme::text() };
+    let font = FontId::proportional(theme::BODY);
+    let galley = ui.painter().layout_no_wrap(section.name().to_owned(), font, color);
+    let text = Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(text, galley, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A section in the list that is a page of its own: its name, what it is
+/// about, and an arrow to it.
+fn list_row(ui: &mut Ui, section: Section) -> egui::Response {
+    let width = ui.available_width();
+    let text_width = (width - 24.0 - 28.0).max(80.0);
+    let name = ui.painter().layout(
+        section.name().to_owned(),
+        FontId::proportional(theme::BODY),
+        theme::text(),
+        text_width,
+    );
+    let about = ui.painter().layout(
+        section.about().to_owned(),
+        FontId::proportional(theme::SMALL),
+        theme::dim(),
+        text_width,
+    );
+    let height = (name.size().y + 2.0 + about.size().y + 20.0).max(48.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, section.name()));
+    let lit = response.hovered() || response.has_focus();
+    let fill = if lit { theme::surface_hover() } else { theme::surface() };
+    ui.painter().rect(
+        rect,
+        theme::CONTROL_RADIUS,
+        fill,
+        Stroke::new(1.0, theme::line()),
+        egui::StrokeKind::Inside,
+    );
+    let top = rect.top() + (height - name.size().y - 2.0 - about.size().y) / 2.0;
+    let below = top + name.size().y + 2.0;
+    ui.painter().galley(Pos2::new(rect.left() + 14.0, top), name, theme::text());
+    ui.painter().galley(Pos2::new(rect.left() + 14.0, below), about, theme::dim());
+    let arrow =
+        Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(12.0));
+    super::icons::forward(ui.painter(), arrow, theme::dim());
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Size, smoothness and quality of the picture.
+pub fn picture(
     ui: &mut Ui,
     settings: &mut Settings,
     native: Option<ScreenMode>,
     decodable: Decodable,
-    tunnel: Option<&mut TunnelForm>,
-    back_to: &str,
-) -> Asked {
-    let mut asked = Asked::default();
-    if widgets::back_button(ui, back_to).clicked() {
-        asked.back = true;
-        return asked;
-    }
-    ui.add_space(4.0);
-    widgets::title(ui, "Settings");
-    ui.label(widgets::dim("They count from the next stream on, and Leto keeps them."));
-    ui.add_space(12.0);
-
-    let column = Rect::from_min_size(
-        ui.cursor().min,
-        vec2(WIDTH.min(ui.available_width()), ui.available_height().max(0.0)),
-    );
-    ui.scope_builder(
-        UiBuilder::new().max_rect(column).layout(Layout::top_down(Align::Min)),
-        |ui| {
-            picture_and_sound(ui, settings, native);
-            hands_and_more(ui, settings, decodable);
-            if let Some(form) = tunnel {
-                card(ui, "WireGuard tunnel", |ui| asked.tunnel = tunnel::show(ui, form));
-            }
-            ui.add_space(4.0);
-            let defaults = settings.defaults();
-            let changed = *settings != defaults;
-            let reset =
-                ui.add_enabled_ui(changed, |ui| widgets::quiet_button(ui, "Restore the defaults"));
-            if reset.inner.clicked() {
-                *settings = defaults;
-            }
-        },
-    );
-    asked
-}
-
-fn picture_and_sound(ui: &mut Ui, settings: &mut Settings, native: Option<ScreenMode>) {
-    card(ui, "Video", |ui| {
+) {
+    card(ui, "Size and smoothness", |ui| {
         let screen = native.map(|native| format!("{} × {}", native.width, native.height));
         let about = screen.as_ref().map_or_else(
             || "Native is this screen's.".to_owned(),
@@ -161,6 +382,21 @@ fn picture_and_sound(ui: &mut Ui, settings: &mut Settings, native: Option<Screen
                 });
         });
 
+        if DESKTOP {
+            let about = format!(
+                "{} switches between the full screen and a window.",
+                Shortcut::FullScreen.keys()
+            );
+            row(ui, "Full screen when a stream starts", &about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut settings.full_screen, "Full screen when a stream starts");
+            });
+            let about = "Shows whole pictures only. Off can win a few milliseconds. Counts from Leto's next start.";
+            row(ui, "V-Sync", about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut settings.vsync, "V-Sync");
+            });
+        }
+    });
+    card(ui, "Quality", |ui| {
         let automatic = settings.automatic_bitrate(native);
         let mut chosen_by_leto = settings.bitrate_kbps.is_none();
         let about =
@@ -193,54 +429,31 @@ fn picture_and_sound(ui: &mut Ui, settings: &mut Settings, native: Option<Screen
             });
         }
 
+        // A browser decodes as it sees fit, and gets H.264 from the bridge.
         if DESKTOP {
-            let about = format!(
-                "{} switches between the full screen and a window.",
-                Shortcut::FullScreen.keys()
-            );
-            row(ui, "Full screen when a stream starts", &about, SWITCH_WIDTH, |ui| {
-                widgets::switch(ui, &mut settings.full_screen, "Full screen when a stream starts");
-            });
-            let about = "Shows whole pictures only. Off can win a few milliseconds. Counts from Leto's next start.";
-            row(ui, "V-Sync", about, SWITCH_WIDTH, |ui| {
-                widgets::switch(ui, &mut settings.vsync, "V-Sync");
-            });
+            decoding(ui, settings, decodable);
         }
-        let about = "Apollo then makes a screen with the stream's resolution and frame rate. Other PCs ignore this.";
-        row(ui, "A screen of its own on the PC", about, SWITCH_WIDTH, |ui| {
-            widgets::switch(ui, &mut settings.virtual_display, "A screen of its own on the PC");
-        });
     });
+}
 
-    card(ui, "Audio", |ui| {
-        row(
-            ui,
-            "Mute the PC's speakers",
-            "The sound plays on this device only.",
-            SWITCH_WIDTH,
-            |ui| {
-                widgets::switch(ui, &mut settings.mute_pc, "Mute the PC's speakers");
-            },
-        );
+/// When the PC and Leto are quiet. Where the sound plays is chosen above
+/// these, on the card of `devices`.
+pub fn sound(ui: &mut Ui, settings: &mut Settings) {
+    card(ui, "Quiet", |ui| {
+        let about = "The sound plays on this device only.";
+        row(ui, "Mute the PC's speakers", about, SWITCH_WIDTH, |ui| {
+            widgets::switch(ui, &mut settings.mute_pc, "Mute the PC's speakers");
+        });
         let about = "Leto is silent while another window is in front.";
         row(ui, "Mute Leto in the background", about, SWITCH_WIDTH, |ui| {
             widgets::switch(ui, &mut settings.mute_in_background, "Mute Leto in the background");
         });
     });
-
-    card(ui, "PC", |ui| {
-        let about = "The PC may change a game's settings to suit the stream.";
-        row(ui, "Optimize game settings", about, SWITCH_WIDTH, |ui| {
-            widgets::switch(ui, &mut settings.optimize_games, "Optimize game settings");
-        });
-        let about = "Leaving a stream closes its app on the PC, instead of leaving it running.";
-        row(ui, "Quit the app when leaving", about, SWITCH_WIDTH, |ui| {
-            widgets::switch(ui, &mut settings.quit_on_leave, "Quit the app when leaving");
-        });
-    });
 }
 
-fn hands_and_more(ui: &mut Ui, settings: &mut Settings, decodable: Decodable) {
+/// How this device's keyboard and mouse act on the PC, and the shortcuts
+/// a stream knows.
+pub fn keyboard(ui: &mut Ui, settings: &mut Settings) {
     card(ui, "Keyboard and mouse", |ui| {
         if DESKTOP {
             let about = format!(
@@ -307,22 +520,105 @@ fn hands_and_more(ui: &mut Ui, settings: &mut Settings, decodable: Decodable) {
             });
         });
     });
+    card(ui, "Shortcuts during a stream", |ui| {
+        let shortcuts = [
+            ("Leave the stream", Shortcut::Leave),
+            ("Full screen, or a window", Shortcut::FullScreen),
+            ("Give the keyboard and mouse back, or take them again", Shortcut::Release),
+            ("The game mouse, or the pointer", Shortcut::GameMouse),
+            ("This device's pointer, or the PC's", Shortcut::Pointer),
+            ("Statistics", Shortcut::Statistics),
+            ("Microphone on or off", Shortcut::Microphone),
+            ("Camera on or off", Shortcut::Camera),
+        ];
+        for (name, shortcut) in shortcuts {
+            let size = vec2(ui.available_width(), 28.0);
+            ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                let keys = RichText::new(shortcut.keys()).monospace().color(theme::text());
+                let keys_width = 150.0;
+                let name_width = (ui.available_width() - keys_width - GAP).max(80.0);
+                ui.allocate_ui_with_layout(
+                    vec2(name_width, 28.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_width(name_width);
+                        ui.add(egui::Label::new(name).truncate());
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(keys));
+            });
+        }
+    });
+}
 
-    card(ui, "Gamepads", |ui| {
+pub fn gamepads(ui: &mut Ui, settings: &mut Settings) {
+    card(ui, "Buttons", |ui| {
         let about = "For gamepads that have A on the right and B at the bottom.";
         row(ui, "Swap A and B, X and Y", about, SWITCH_WIDTH, |ui| {
             widgets::switch(ui, &mut settings.swap_gamepad_buttons, "Swap A and B, X and Y");
         });
     });
+}
 
-    card(ui, "Advanced", |ui| {
-        // A browser decodes as it sees fit, and gets H.264 from the bridge.
-        if DESKTOP {
-            decoding(ui, settings, decodable);
-        }
+/// What Leto asks of the PC a stream comes from.
+pub fn remote_pc(ui: &mut Ui, settings: &mut Settings) {
+    card(ui, "On the PC", |ui| {
+        let about = "Apollo then makes a screen with the stream's resolution and frame rate. Other PCs ignore this.";
+        row(ui, "A screen of its own on the PC", about, SWITCH_WIDTH, |ui| {
+            widgets::switch(ui, &mut settings.virtual_display, "A screen of its own on the PC");
+        });
+        let about = "The PC may change a game's settings to suit the stream.";
+        row(ui, "Optimize game settings", about, SWITCH_WIDTH, |ui| {
+            widgets::switch(ui, &mut settings.optimize_games, "Optimize game settings");
+        });
+        let about = "Leaving a stream closes its app on the PC, instead of leaving it running.";
+        row(ui, "Quit the app when leaving", about, SWITCH_WIDTH, |ui| {
+            widgets::switch(ui, &mut settings.quit_on_leave, "Quit the app when leaving");
+        });
+    });
+}
+
+/// Leto's own WireGuard tunnel.
+pub fn tunnel(ui: &mut Ui, form: &mut TunnelForm) -> Option<tunnel::Asked> {
+    let mut asked = None;
+    card(ui, "Tunnel", |ui| asked = tunnel::show(ui, form));
+    asked
+}
+
+pub fn appearance(ui: &mut Ui, settings: &mut Settings) {
+    card(ui, "Look", |ui| {
+        let about = "System follows this device's light or dark setting. A stream is always dark.";
+        row(ui, "Theme", about, LIST_WIDTH, |ui| {
+            egui::ComboBox::from_id_salt("look")
+                .width(LIST_WIDTH)
+                .selected_text(settings.look.name())
+                .show_ui(ui, |ui| {
+                    for look in Look::ALL {
+                        ui.selectable_value(&mut settings.look, look, look.name());
+                    }
+                });
+        });
+    });
+}
+
+pub fn advanced(ui: &mut Ui, settings: &mut Settings) {
+    card(ui, "Statistics", |ui| {
         let about = format!("{} shows or hides them during a stream.", Shortcut::Statistics.keys());
         row(ui, "Statistics from the start", &about, SWITCH_WIDTH, |ui| {
             widgets::switch(ui, &mut settings.statistics, "Statistics from the start");
+        });
+    });
+    card(ui, "Defaults", |ui| {
+        let defaults = settings.defaults();
+        let changed = *settings != defaults;
+        let about = "Every setting as Leto comes, but the camera, microphone and sound output \
+                     chosen, and the sharing of this PC.";
+        row(ui, "Restore the defaults", about, LIST_WIDTH, |ui| {
+            let reset =
+                ui.add_enabled_ui(changed, |ui| widgets::quiet_button(ui, "Restore the defaults"));
+            if reset.inner.clicked() {
+                *settings = defaults;
+            }
         });
     });
 }
@@ -478,28 +774,68 @@ mod tests {
         assert_eq!(megabits(15_500), "15.5 Mbit/s");
     }
 
-    /// Every setting of the default list fits a window as narrow as Leto's
-    /// smallest, and as wide as a large one, without a panic.
+    /// Every section fits a window as narrow as Leto's smallest, and as
+    /// wide as a large one, without a panic, and drawing it changes no
+    /// setting. A narrow window shows the list of sections first.
     #[test]
-    fn the_settings_draw_in_a_narrow_window_and_a_wide_one() {
+    fn every_section_draws_in_a_narrow_window_and_a_wide_one() {
+        let offered = Offered { tunnel: true, this_pc: true };
+        let sections: Vec<Section> =
+            offered.groups().into_iter().flat_map(|(_, sections)| sections).collect();
+        assert_eq!(sections.len(), 11);
         for width in [480.0, 1400.0] {
-            let ctx = egui::Context::default();
-            let mut settings = Settings { bitrate_kbps: Some(30_000), ..Settings::default() };
-            let native = Some(ScreenMode { width: 2560, height: 1440, refresh_hz: 144 });
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 900.0))),
-                ..Default::default()
-            };
-            let mut tunnel = TunnelForm::default();
-            let mut asked = None;
-            let mut output = ctx.run_ui(input, |ui| {
-                let tunnel = Some(&mut tunnel);
-                asked = Some(show(ui, &mut settings, native, Decodable::SOFTWARE, tunnel, "PCs"));
-            });
-            // Nothing draws the frame: its textures go nowhere.
-            output.textures_delta.clear();
-            assert_eq!(asked, Some(Asked::default()));
-            assert_eq!(settings.bitrate_kbps, Some(30_000));
+            for at in std::iter::once(None).chain(sections.iter().copied().map(Some)) {
+                let ctx = egui::Context::default();
+                let mut settings = Settings { bitrate_kbps: Some(30_000), ..Settings::default() };
+                let before = settings.clone();
+                let native = Some(ScreenMode { width: 2560, height: 1440, refresh_hz: 144 });
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 900.0))),
+                    ..Default::default()
+                };
+                let mut form = TunnelForm::default();
+                let mut asked = None;
+                let mut drawn = None;
+                let mut chosen = at;
+                let mut output = ctx.run_ui(input, |ui| {
+                    asked = Some(show(ui, &mut chosen, offered, "PCs", |ui, section| {
+                        drawn = Some(section);
+                        match section {
+                            Section::Picture => {
+                                picture(ui, &mut settings, native, Decodable::SOFTWARE);
+                            }
+                            Section::Sound => sound(ui, &mut settings),
+                            Section::Keyboard => keyboard(ui, &mut settings),
+                            Section::Gamepads => gamepads(ui, &mut settings),
+                            Section::RemotePc => remote_pc(ui, &mut settings),
+                            Section::Tunnel => assert_eq!(tunnel(ui, &mut form), None),
+                            Section::Appearance => appearance(ui, &mut settings),
+                            Section::Advanced => advanced(ui, &mut settings),
+                            // Drawn by the app, with what it holds.
+                            Section::Devices | Section::Sharing | Section::Received => {}
+                        }
+                    }));
+                });
+                // Nothing draws the frame: its textures go nowhere.
+                output.textures_delta.clear();
+                assert_eq!(asked, Some(Asked::default()));
+                assert_eq!(chosen, at);
+                assert_eq!(settings, before);
+                let beside = width >= SIDE_LIST;
+                assert_eq!(drawn, at.or(beside.then_some(Section::FIRST)), "{width} {at:?}");
+            }
         }
+    }
+
+    #[test]
+    fn a_device_lists_only_the_sections_it_has() {
+        let phone = Offered { tunnel: true, this_pc: false };
+        assert!(!phone.has(Section::Sharing) && !phone.has(Section::Received));
+        let browser = Offered::default();
+        assert!(!browser.has(Section::Tunnel));
+        // A section that is gone, as the tunnel in a browser, opens the first.
+        assert_eq!(shown(Some(Section::Tunnel), browser, true), Some(Section::FIRST));
+        assert_eq!(shown(Some(Section::Tunnel), browser, false), None);
+        assert_eq!(shown(Some(Section::Sound), browser, false), Some(Section::Sound));
     }
 }
