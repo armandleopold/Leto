@@ -57,6 +57,7 @@
   "packages": {
     ".": {
       "package-name": "leto",
+      "release-as": "0.1.0",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
