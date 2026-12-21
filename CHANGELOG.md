@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/armandleopold/Leto/compare/v0.1.0...v0.1.1) (2026-12-21)
+
+
+### Bug fixes
+
+* **host:** list the apps set up on the PC since Leto started ([#131](https://github.com/armandleopold/Leto/issues/131)) ([5de2e81](https://github.com/armandleopold/Leto/commit/5de2e812eec61e978e823d7b69feb4445c5bb32d))
+
+
+### Performance
+
+* **client:** bring the first picture sooner, and show the way there ([#132](https://github.com/armandleopold/Leto/issues/132)) ([ea5db1a](https://github.com/armandleopold/Leto/commit/ea5db1ac166933cc91ef504061adb595e40dfdcd))
+
 ## [0.1.0](https://github.com/armandleopold/Leto/compare/v0.0.18...v0.1.0) (2026-12-21)
 
 
