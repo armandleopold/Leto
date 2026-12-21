@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.0](https://github.com/armandleopold/Leto/compare/v0.0.18...v0.1.0) (2026-12-21)
+
+
+### Features
+
+* gather every setting in one place, in sections ([#125](https://github.com/armandleopold/Leto/issues/125)) ([a3ea83d](https://github.com/armandleopold/Leto/commit/a3ea83d07a35001d5b00f9c34aecd54f850bd131))
+* **host:** put files dropped on a stream on the PC's desktop ([#126](https://github.com/armandleopold/Leto/issues/126)) ([de145f4](https://github.com/armandleopold/Leto/commit/de145f49d2b8212cfc35131e14efa0b7672d3761))
+* send pinching and three- and four-finger touchpad gestures to the PC ([#122](https://github.com/armandleopold/Leto/issues/122)) ([2f298d1](https://github.com/armandleopold/Leto/commit/2f298d1ce228ddc7af4aa3d20851e41159f418cb))
+* share the clipboard between the device and the PC during a stream ([#124](https://github.com/armandleopold/Leto/issues/124)) ([8b26dfd](https://github.com/armandleopold/Leto/commit/8b26dfd494917e0742a8be97306a2f8590e19280))
+
+
+### Bug fixes
+
+* **host:** read what is left of a refused file before closing ([#128](https://github.com/armandleopold/Leto/issues/128)) ([92b1ac8](https://github.com/armandleopold/Leto/commit/92b1ac81dd1e3e6888808f2da6ab32e5ec8d5d60))
+* **stream:** round the ground of the bar and signs over the picture ([#121](https://github.com/armandleopold/Leto/issues/121)) ([2d87d45](https://github.com/armandleopold/Leto/commit/2d87d454c5bdda05df3cf6c4092739dbed565ab6))
+
+
+### Performance
+
+* decipher the stream with the processor's AES on 64-bit Arm ([#120](https://github.com/armandleopold/Leto/issues/120)) ([cc17ada](https://github.com/armandleopold/Leto/commit/cc17ada9c7dc8a2b1538fffb8d2dee543221888d))
+
 ## [0.0.18](https://github.com/armandleopold/Leto/compare/v0.0.17...v0.0.18) (2026-12-18)
 
 
