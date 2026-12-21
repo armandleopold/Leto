@@ -18,6 +18,10 @@
 //! end of the stream when `cmd` ends by itself, commands run as an
 //! administrator (`elevated`), and the commands of every app
 //! (`global_prep_cmd`). See `docs/roadmap.md`.
+//!
+//! The apps of the PC are read again each time a device lists them
+//! ([`Starts::of_this_pc`]), so an app set up while Leto runs is seen
+//! without starting it again. An app that runs is closed as it started.
 
 use std::{
     collections::HashMap,
@@ -83,6 +87,14 @@ impl Runs {
 /// The apps this PC offers: those of the Apollo or the Sunshine installed
 /// on it, or else the desktop and Steam.
 pub fn of_this_pc() -> Vec<Offered> {
+    let (apps, said) = found_on_this_pc();
+    log::info!("{said}");
+    apps
+}
+
+/// The apps this PC offers, and where they come from, said for the log.
+fn found_on_this_pc() -> (Vec<Offered>, String) {
+    let mut said = Vec::new();
     for folder in crate::apollo::usual_folders() {
         let file = crate::apollo::apps_file(&folder);
         if !file.is_file() {
@@ -90,14 +102,21 @@ pub fn of_this_pc() -> Vec<Offered> {
         }
         match read(&file, &assets_beside(&folder)) {
             Ok(apps) if !apps.is_empty() => {
-                log::info!("{} apps offered, as {} sets them up", apps.len(), file.display());
-                return apps;
+                said.push(format!(
+                    "{} apps offered, as {} sets them up",
+                    apps.len(),
+                    file.display()
+                ));
+                return (apps, said.join("; "));
             }
-            Ok(_) => log::info!("{} offers no app", file.display()),
-            Err(error) => log::warn!("the apps of {} could not be read: {error}", file.display()),
+            Ok(_) => said.push(format!("{} offers no app", file.display())),
+            Err(error) => {
+                said.push(format!("the apps of {} could not be read: {error}", file.display()));
+            }
         }
     }
-    usual()
+    said.push("the desktop and Steam offered".to_owned());
+    (usual(), said.join("; "))
 }
 
 /// What a fresh Apollo offers: the desktop, and Steam in Big Picture.
@@ -301,26 +320,84 @@ pub fn listed(apps: &[Offered]) -> Vec<App> {
         .collect()
 }
 
+/// Reads the apps again, and says where they come from.
+type Source = dyn Fn() -> (Vec<Offered>, String) + Send + Sync;
+
 /// Starts the apps of [`Offered`] on this PC, and closes them.
 pub struct Starts {
-    apps: Vec<Offered>,
-    /// The `cmd` of the app that runs, ended when it closes.
-    running: Mutex<Vec<(u32, Running)>>,
+    /// Where the apps are read again from when a device asks, with what
+    /// is said of them in the log; nothing for apps that never change.
+    source: Option<Box<Source>>,
+    apps: Mutex<Vec<Offered>>,
+    /// The apps that run, as they were when they started, and the `cmd`
+    /// of each, ended when it closes.
+    running: Mutex<Vec<(Offered, Option<Running>)>>,
 }
 
 impl fmt::Debug for Starts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Starts").field("apps", &self.apps.len()).finish_non_exhaustive()
+        let apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner).len();
+        f.debug_struct("Starts")
+            .field("read_again", &self.source.is_some())
+            .field("apps", &apps)
+            .finish_non_exhaustive()
     }
 }
 
 impl Starts {
+    /// Offers `apps`, and only them.
     pub fn new(apps: Vec<Offered>) -> Self {
-        Self { apps, running: Mutex::new(Vec::new()) }
+        Self { source: None, apps: Mutex::new(apps), running: Mutex::new(Vec::new()) }
     }
 
-    fn runs(&self, app: u32) -> Option<&Offered> {
-        self.apps.iter().find(|offered| offered.id == app)
+    /// Offers the apps of this PC ([`of_this_pc`]), read again each time a
+    /// device asks for them: one its owner set up since is seen without
+    /// starting the host again.
+    pub fn of_this_pc() -> Self {
+        Self::reading(Box::new(found_on_this_pc))
+    }
+
+    /// Offers the apps `file` sets up, read again each time a device asks
+    /// for them, with their covers in `assets`. What it offers while
+    /// `file` cannot be read is what it offered before.
+    pub fn of_file(file: PathBuf, assets: PathBuf) -> Self {
+        Self::reading(Box::new(move || match read(&file, &assets) {
+            Ok(apps) => (apps, format!("as {} sets them up", file.display())),
+            Err(error) => (Vec::new(), format!("{} could not be read: {error}", file.display())),
+        }))
+    }
+
+    fn reading(source: Box<Source>) -> Self {
+        let (apps, said) = source();
+        log::info!("{said}");
+        Self { source: Some(source), ..Self::new(apps) }
+    }
+
+    /// The apps it offers, as the host lists them, without reading them
+    /// again.
+    pub fn listed(&self) -> Vec<App> {
+        listed(&self.apps.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn runs(&self, app: u32) -> Option<Offered> {
+        let apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner);
+        apps.iter().find(|offered| offered.id == app).cloned()
+    }
+
+    /// Reads the apps again, when they may change.
+    fn read_again(&self) {
+        let Some(source) = &self.source else { return };
+        let (fresh, said) = source();
+        let mut apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner);
+        if fresh.is_empty() {
+            // A file caught half written, or one being replaced.
+            if !apps.is_empty() {
+                log::debug!("the apps are kept as they were: {said}");
+            }
+        } else if *apps != fresh {
+            log::info!("the apps of this PC changed: {said}");
+            *apps = fresh;
+        }
     }
 }
 
@@ -359,34 +436,42 @@ impl Starter for Starts {
                 log::warn!("\"{line}\" of \"{}\" could not be started: {error}", offered.title);
             }
         }
-        if let Some(line) = &runs.command {
-            let running = run::start(line, folder).map_err(|error| format!("{line}: {error}"))?;
-            self.running.lock().unwrap_or_else(PoisonError::into_inner).push((app, running));
-        }
+        let command = match &runs.command {
+            Some(line) => {
+                Some(run::start(line, folder).map_err(|error| format!("{line}: {error}"))?)
+            }
+            None => None,
+        };
+        // Closed as it was started, whatever `apps.json` says by then.
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).push((offered, command));
         Ok(())
     }
 
     fn stop(&self, app: u32) {
-        let mut ended: Vec<Running> = {
+        let ended: Vec<(Offered, Option<Running>)> = {
             let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-            let (theirs, others) = running.drain(..).partition(|(id, _)| *id == app);
+            let (theirs, others) = running.drain(..).partition(|(offered, _)| offered.id == app);
             *running = others;
-            theirs.into_iter().map(|(_, running)| running).collect()
+            theirs
         };
-        for running in &mut ended {
-            running.end();
-        }
-        let Some(offered) = self.runs(app) else { return };
-        if !offered.runs.is_empty() {
+        for (offered, mut command) in ended {
+            if let Some(command) = &mut command {
+                command.end();
+            }
             log::info!("\"{}\" closed on this PC", offered.title);
-        }
-        for preparation in offered.runs.preparations.iter().rev() {
-            if let Some(undo) = &preparation.undo
-                && let Err(error) = run_and_wait(undo, offered.runs.folder.as_deref())
-            {
-                log::warn!("\"{}\" could not be put back: {error}", offered.title);
+            for preparation in offered.runs.preparations.iter().rev() {
+                if let Some(undo) = &preparation.undo
+                    && let Err(error) = run_and_wait(undo, offered.runs.folder.as_deref())
+                {
+                    log::warn!("\"{}\" could not be put back: {error}", offered.title);
+                }
             }
         }
+    }
+
+    fn apps(&self) -> Option<Vec<App>> {
+        self.read_again();
+        Some(self.listed())
     }
 }
 
@@ -534,5 +619,58 @@ mod tests {
         assert_eq!(read("said"), "prepared\nundone\n");
         assert_eq!(read("started"), "started\n");
         let _ = fs::remove_dir_all(&place);
+    }
+
+    #[test]
+    fn the_apps_of_a_file_are_read_again_when_asked() {
+        let apollo = folder("again");
+        let file = apollo.join("config/apps.json");
+        fs::write(&file, r#"{ "apps": [ { "name": "Desktop" } ] }"#).unwrap();
+        let starts = Starts::of_file(file.clone(), apollo.join("assets"));
+        let titles = |apps: Vec<App>| apps.into_iter().map(|app| app.title).collect::<Vec<_>>();
+        assert_eq!(titles(starts.listed()), ["Desktop"]);
+
+        fs::write(&file, r#"{ "apps": [ { "name": "Desktop" }, { "name": "Notepad" } ] }"#)
+            .unwrap();
+        // Listed without asking: as it was read.
+        assert_eq!(titles(starts.listed()), ["Desktop"]);
+        assert_eq!(titles(Starter::apps(&starts).unwrap()), ["Desktop", "Notepad"]);
+        // Unreadable for a moment: kept as it was.
+        fs::write(&file, "{ not json").unwrap();
+        assert_eq!(titles(Starter::apps(&starts).unwrap()), ["Desktop", "Notepad"]);
+        fs::remove_dir_all(&apollo).unwrap();
+    }
+
+    #[test]
+    fn apps_given_once_are_not_read_again() {
+        let starts = Starts::new(usual());
+        let ids = |apps: Vec<App>| apps.into_iter().map(|app| app.id).collect::<Vec<_>>();
+        assert_eq!(ids(Starter::apps(&starts).unwrap()), ids(listed(&usual())));
+    }
+
+    /// An app changed in `apps.json` while it runs is closed as it was
+    /// started: what its preparation changed is put back.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_changed_while_it_runs_closes_as_it_started() {
+        let apollo = folder("changed");
+        let file = apollo.join("config/apps.json");
+        let place = apollo.display();
+        fs::write(
+            &file,
+            format!(
+                r#"{{ "apps": [ {{ "name": "Game", "working-dir": "{place}",
+                    "prep-cmd": [ {{ "do": "echo prepared >> said", "undo": "echo undone >> said" }} ] }} ] }}"#
+            ),
+        )
+        .unwrap();
+        let starts = Starts::of_file(file.clone(), apollo.join("assets"));
+        let game = id_of("Game");
+        starts.start(game).unwrap();
+        fs::write(&file, r#"{ "apps": [ { "name": "Game" } ] }"#).unwrap();
+        assert_eq!(Starter::apps(&starts).unwrap().len(), 1);
+        starts.stop(game);
+        assert_eq!(fs::read_to_string(apollo.join("said")).unwrap(), "prepared\nundone\n");
+        fs::remove_dir_all(&apollo).unwrap();
     }
 }

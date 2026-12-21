@@ -123,6 +123,12 @@ pub trait Starter: fmt::Debug + Send + Sync {
     /// The app `app` closes, whoever closed it: what it started ends, and
     /// what was changed for it is put back.
     fn stop(&self, app: u32);
+    /// The apps to list now, read again when a device asks for them: the
+    /// owner of the PC may have set up another since the host started.
+    /// Nothing keeps those of [`Options::apps`](super::Options::apps).
+    fn apps(&self) -> Option<Vec<super::App>> {
+        None
+    }
 }
 
 /// The clipboard of the PC, shared with the device that streams it: what
