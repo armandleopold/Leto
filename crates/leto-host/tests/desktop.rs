@@ -868,3 +868,66 @@ fn an_app_runs_on_the_pc_while_it_is_open() {
     client.quit_app(&paired.id).unwrap();
     until(|| said() == "prepared\nplaying\nundone\n", "what the app changed was never put back");
 }
+
+/// Armand, 2026-12-21: an app set up on the PC after the device paired
+/// never showed on the device, however often it opened the PC again. The
+/// PC lists what its `apps.json` says when the device asks, not what it
+/// said when Leto started.
+#[test]
+fn an_app_set_up_while_the_pc_is_shared_is_listed() {
+    let (kept, settings, apollo) =
+        (Folder::new("set-up"), Folder::new("set-up-device"), Folder::new("set-up-apollo"));
+    fs::create_dir_all(apollo.0.join("config")).unwrap();
+    fs::create_dir_all(apollo.0.join("assets")).unwrap();
+    let file = apollo.0.join("config/apps.json");
+    fs::write(&file, r#"{ "apps": [ { "name": "Desktop" } ] }"#).unwrap();
+
+    let sharing = Sharing {
+        name: "Bureau".to_owned(),
+        port: free_port(),
+        interface: "127.0.0.1".to_owned(),
+        announce: false,
+        ..Sharing::default()
+    };
+    let mut options = desktop::options(
+        &kept.0,
+        &sharing,
+        Codecs::of(Codec::H264),
+        Arc::new(Card),
+        Arc::new(Tune),
+        None,
+    )
+    .unwrap();
+    let starts = leto_host::apps::Starts::of_file(file.clone(), apollo.0.join("assets"));
+    options.apps = starts.listed();
+    options.starter = Some(Arc::new(starts));
+    let host = Host::start(options).unwrap();
+    let client = Client::open(&settings.0).unwrap();
+    let paired = pair(&client, &host);
+    let titles = |client: &Client| -> Vec<String> {
+        client.apps(&paired.id).unwrap().into_iter().map(|app| app.title).collect()
+    };
+    assert_eq!(titles(&client), ["Desktop"]);
+
+    // The owner adds an app, with its own cover, while the PC is shared.
+    fs::write(apollo.0.join("assets/game.png"), b"\x89PNG new game").unwrap();
+    fs::write(
+        &file,
+        r#"{ "apps": [ { "name": "Desktop" },
+                       { "name": "New game", "image-path": "game.png" } ] }"#,
+    )
+    .unwrap();
+    assert_eq!(titles(&client), ["Desktop", "New game"]);
+    let game = client.apps(&paired.id).unwrap().into_iter().find(|app| app.title == "New game");
+    assert_eq!(client.app_image(&paired.id, game.unwrap().id).unwrap(), b"\x89PNG new game");
+
+    // A file caught while it is written leaves the list as it was.
+    fs::write(&file, "{ \"apps\": [").unwrap();
+    assert_eq!(titles(&client), ["Desktop", "New game"]);
+
+    // And an app taken away is gone, for a device that opens the PC again
+    // too: what it remembers of the PC does not keep it.
+    fs::write(&file, r#"{ "apps": [ { "name": "Desktop" } ] }"#).unwrap();
+    let again = Client::open(&settings.0).unwrap();
+    assert_eq!(titles(&again), ["Desktop"]);
+}

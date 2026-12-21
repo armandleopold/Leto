@@ -290,7 +290,9 @@ Progress:
   there (`apps.json`) with the same covers, and otherwise the desktop and
   Steam in Big Picture, as a fresh Apollo does. Starting one runs what it
   says as the person signed in to the PC, and closing it puts back what it
-  changed (`crates/leto-host/src/apps.rs`). Never run on Windows yet. Left
+  changed (`crates/leto-host/src/apps.rs`). The list is read again each
+  time a device asks for it, so an app set up while Leto runs shows on
+  the devices without starting Leto again. Never run on Windows yet. Left
   out: Apollo's "Virtual Display" app, commands run as an administrator,
   and the stream ending by itself when an app's program ends.
 - Next for it: a screen made for each device, until Apollo can be

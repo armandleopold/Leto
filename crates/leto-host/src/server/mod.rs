@@ -440,6 +440,9 @@ struct Shared {
     /// See [`Options::permissions`]. The owner can change them at any time.
     permissions: Mutex<Option<u32>>,
     options: Options,
+    /// The apps listed last: those of the options, or what the starter
+    /// listed the last time a device asked ([`Starter::apps`]).
+    apps: Mutex<Vec<App>>,
     /// The id the host reports: the one it was kept with, or the one of
     /// its options.
     id: String,
@@ -461,6 +464,16 @@ struct Shared {
 }
 
 impl Shared {
+    /// The apps to list, read again: the PC's owner may have set up
+    /// another since a device last asked.
+    fn apps_now(&self) -> Vec<App> {
+        let mut apps = lock(&self.apps);
+        if let Some(fresh) = self.options.starter.as_ref().and_then(|starter| starter.apps()) {
+            *apps = fresh;
+        }
+        apps.clone()
+    }
+
     /// The app `app` closed, if one ran: what it started ends, on a thread
     /// of its own, since putting things back can take a while.
     fn closed(&self, app: Option<u32>) {
@@ -565,6 +578,7 @@ impl Host {
             paired: Mutex::new(paired),
             playing: Mutex::new(Playing::default()),
             permissions: Mutex::new(options.permissions),
+            apps: Mutex::new(options.apps.clone()),
             options,
             id,
             store,
@@ -1475,8 +1489,7 @@ fn respond(
         }
         "/applist" if secure => {
             let apps: String = shared
-                .options
-                .apps
+                .apps_now()
                 .iter()
                 .map(|app| {
                     format!(
@@ -1516,8 +1529,8 @@ fn respond(
         }
         "/appasset" if secure => {
             let wanted = query.get("appid").and_then(|id| id.parse::<u32>().ok());
-            let app = shared.options.apps.iter().find(|app| Some(app.id) == wanted);
-            ("image/png", app.map_or_else(|| COVER_PNG.to_vec(), |app| app.cover.clone()))
+            let app = lock(&shared.apps).iter().find(|app| Some(app.id) == wanted).cloned();
+            ("image/png", app.map_or_else(|| COVER_PNG.to_vec(), |app| app.cover))
         }
         _ => unauthorized(path),
     }
@@ -1539,8 +1552,13 @@ fn launch(
         (false, Some(_)) => return failure(400, "An app is already running on this host"),
         (false, None) => {
             let wanted = query.get("appid").and_then(|id| id.parse::<u32>().ok());
-            match shared.options.apps.iter().find(|app| Some(app.id) == wanted) {
-                Some(app) => app.id,
+            // A device that launches without listing first gets what is
+            // set up now too.
+            let known = |apps: &[App]| apps.iter().any(|app| Some(app.id) == wanted);
+            let listed_before = known(&lock(&shared.apps));
+            let listed = listed_before || known(&shared.apps_now());
+            match wanted.filter(|_| listed) {
+                Some(app) => app,
                 None => return failure(404, "Cannot find requested application"),
             }
         }

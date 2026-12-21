@@ -277,7 +277,9 @@ pub fn options(
     sound: Arc<dyn Sound>,
     controls: Option<Arc<dyn Controls>>,
 ) -> io::Result<Options> {
-    let offered = sharing.apps.clone().unwrap_or_else(apps::of_this_pc);
+    // Those of this PC are read again each time a device asks for them.
+    let starts = sharing.apps.clone().map_or_else(apps::Starts::of_this_pc, apps::Starts::new);
+    let listed = starts.listed();
     Ok(Options {
         name: sharing.name.clone(),
         // Kept with the rest the first time: a host that was kept reports
@@ -287,7 +289,7 @@ pub fn options(
         port: sharing.port,
         real_ports: true,
         pin_patience: PIN_PATIENCE,
-        apps: apps::listed(&offered),
+        apps: listed,
         encrypt_rtsp: true,
         encrypt_video: true,
         permissions: None,
@@ -303,7 +305,7 @@ pub fn options(
         screen,
         sound,
         controls,
-        starter: Some(Arc::new(apps::Starts::new(offered))),
+        starter: Some(Arc::new(starts)),
         store: Some(folder.to_owned()),
         // No device wakes this PC through Leto's own host yet.
         card: "00:00:00:00:00:00".to_owned(),
