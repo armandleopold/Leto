@@ -534,6 +534,17 @@ impl Backend {
         self.service.as_ref().ok()?.round_trip()
     }
 
+    /// Puts the files and folders dropped on the stream on the desktop of
+    /// its PC, after what was dropped before, and stops those on their way
+    /// when `stop`. How they do comes as news.
+    pub fn send_files(&self, dropped: Vec<std::path::PathBuf>, stop: bool) {
+        let Ok(service) = &self.service else { return };
+        if stop {
+            service.stop_files();
+        }
+        service.send_files(dropped);
+    }
+
     /// Captures the microphone for the PC being watched while `on`, and
     /// stops capturing when it is not. Returns how loud it is while it
     /// captures, from 0 to 1, or why it cannot, in words for the person.

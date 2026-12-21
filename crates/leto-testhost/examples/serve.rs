@@ -46,7 +46,7 @@ use std::{
 use image::{ImageFormat, Rgb, RgbImage};
 use leto_core::model::Pin;
 use leto_testhost::{
-    ApolloPages, App, Clipboard, FakeHost, HOST_ID, KeptText, Options, permission,
+    ApolloPages, App, Clipboard, FakeHost, FilesTo, HOST_ID, KeptText, Options, permission,
 };
 
 /// How many inputs the "inputs" command prints, counted from the last.
@@ -67,6 +67,7 @@ const PAGES_PASSWORD: &str = "leto";
 const USAGE: &str = "\
 Usage: serve [--name NAME] [--id ID] [--port PORT] [--announce] [--apollo]
              [--no-microphone] [--no-camera] [--camera WxH] [--clear-pictures]
+             [--files FOLDER]
 
   --name NAME   The name the host gives itself (default: Salon)
   --id ID       The unique id it reports (default: a fixed one)
@@ -89,6 +90,9 @@ Usage: serve [--name NAME] [--id ID] [--port PORT] [--announce] [--apollo]
   --clear-pictures
                 Do not offer to encrypt the pictures, like a Sunshine or an
                 Apollo on a local network as they are installed
+  --files FOLDER
+                Take the files a client drops on its stream, as Leto's own
+                host does, and put them in this folder
 ";
 
 /// A width and a height, written like `640x360`.
@@ -153,6 +157,7 @@ fn main() -> ExitCode {
             "--camera" => value().and_then(|size| largest(&size).ok_or(())).map(|size| {
                 options.camera = Some(size);
             }),
+            "--files" => value().map(|folder| options.files = Some(FilesTo::folder(folder))),
             _ => Err(()),
         };
         if parsed.is_err() {

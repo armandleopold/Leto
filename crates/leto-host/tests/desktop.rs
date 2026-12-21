@@ -89,6 +89,7 @@ fn share_with<C: Controls + 'static>(folder: &Folder, port: u16, controls: &Arc<
         interface: "127.0.0.1".to_owned(),
         announce: false,
         apps: Some(leto_host::apps::usual()),
+        ..Sharing::default()
     };
     let start = Instant::now();
     loop {
@@ -295,6 +296,7 @@ fn a_pin_nobody_types_ends_the_wait() {
         interface: "127.0.0.1".to_owned(),
         announce: false,
         apps: Some(leto_host::apps::usual()),
+        ..Sharing::default()
     };
     let mut options = desktop::options(
         &kept.0,
@@ -828,6 +830,7 @@ fn an_app_runs_on_the_pc_while_it_is_open() {
         interface: "127.0.0.1".to_owned(),
         announce: false,
         apps: Some(vec![game]),
+        ..Sharing::default()
     };
     let shared = Shared::start_with(
         &kept.0,

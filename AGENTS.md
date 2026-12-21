@@ -114,7 +114,10 @@ try all of that: `leto-cli add 127.0.0.1:48089`, `leto-cli pair
 127.0.0.1:48089 --pin 1234`, type 1234 in the window, then `leto-cli play
 127.0.0.1:48089 Desktop`. Give `leto-cli` its own `--settings` folder: the
 app holds the usual one. What the host keeps is in the `host` folder next
-to the settings. On this host a device that asks to pair ends the request
+to the settings. That host takes the files a device drops on its
+stream (`leto_host::files`) and puts them on the desktop of the person
+signed in, or in the folder `LETO_HOST_FILES` names in the app's
+environment: `leto-cli send 127.0.0.1:48089 <files>` sends some. On this host a device that asks to pair ends the request
 before it, and a PIN is only for the request it was typed for
 (`Options::keeps_attempts` is off). The stand-in host of the tests keeps
 what Sunshine and Apollo keep, since a client has to get past that on a

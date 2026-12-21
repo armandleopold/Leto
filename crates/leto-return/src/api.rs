@@ -76,6 +76,9 @@ pub struct Offer {
     /// The camera, when the host takes one.
     #[serde(default)]
     pub camera: Option<CameraOffer>,
+    /// Files may be put on the PC (see `crate::files`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
 }
 
 /// The camera a host takes.
@@ -183,11 +186,18 @@ mod tests {
                     max_height: 1080,
                     max_fps: 30,
                 }),
+                files: false,
             },
         };
         let text = r#"{"api":1,"returnChannel":{"microphone":true,"camera":{"codecs":["h264"],"maxWidth":1920,"maxHeight":1080,"maxFps":30}}}"#;
         assert_eq!(written(&info), text);
         assert_eq!(serde_json::from_str::<Info>(text).ok(), Some(info));
+
+        let files =
+            Info { api: VERSION, return_channel: Offer { files: true, ..Offer::default() } };
+        let text = r#"{"api":1,"returnChannel":{"microphone":false,"camera":null,"files":true}}"#;
+        assert_eq!(written(&files), text);
+        assert_eq!(serde_json::from_str::<Info>(text).ok(), Some(files));
     }
 
     #[test]

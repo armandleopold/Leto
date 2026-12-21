@@ -61,6 +61,8 @@ use rustls::{
 };
 
 pub use crate::camera::{CameraReport, Seen};
+use crate::files::Files;
+pub use crate::files::{FilesReport, FilesTo};
 pub use source::{Card, Clipboard, Controls, KeptText, Screen, Sound, Starter, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
@@ -154,6 +156,10 @@ pub struct Options {
     /// than this width and height. Without it the host is like every
     /// Sunshine and Apollo, which know nothing of cameras.
     pub camera: Option<(u32, u32)>,
+    /// Take the files a device puts on the PC, on Leto's API too, and put
+    /// them there. Without it, like every Sunshine and Apollo, the host
+    /// takes none.
+    pub files: Option<FilesTo>,
     /// The codecs the host says it encodes, the way Sunshine and Apollo say
     /// it. Whichever the client asks for, the pictures are H.264: enough to
     /// see what a client chooses, as [`StreamReport::codec`] tells.
@@ -243,6 +249,7 @@ impl Default for Options {
             permissions: None,
             microphone: true,
             camera: Some((1920, 1080)),
+            files: None,
             encodes: Codecs::of(Codec::H264),
             answer_after: Duration::ZERO,
             real_ports: false,
@@ -441,6 +448,8 @@ struct Shared {
     https_port: u16,
     /// Where the camera of a client arrives, when the host takes one.
     cameras: Option<Arc<camera::Cameras>>,
+    /// Where the files of a client go, when the host takes them.
+    files: Option<Files>,
     /// Starts no stream for now: see [`Host::refuse_streams`].
     busy: AtomicBool,
     /// How many of the next streams bring no pictures: see
@@ -544,9 +553,9 @@ impl Host {
             }
         };
 
-        let (http, cameras) = listen(&options)?;
+        let (http, cameras, api) = listen(&options)?;
         let https = TcpListener::bind((options.interface.as_str(), options.port_at(-5)))?;
-        let (cameras, api) = cameras.unzip();
+        let files = options.files.clone().map(Files::new);
         let shared = Arc::new(Shared {
             identity: Mutex::new(identity),
             typed_pin: Mutex::new(None),
@@ -562,6 +571,7 @@ impl Host {
             http_port: http.local_addr()?.port(),
             https_port: https.local_addr()?.port(),
             cameras,
+            files,
             busy: AtomicBool::new(false),
             blank: AtomicU32::new(0),
             streams: AtomicU64::new(0),
@@ -572,8 +582,10 @@ impl Host {
             serve(http, Arc::clone(&shared), Service::Plain)?,
             serve(https, Arc::clone(&shared), Service::Secure)?,
         ];
-        if let (Some(cameras), Some(api)) = (&shared.cameras, api) {
+        if let Some(api) = api {
             threads.push(serve(api, Arc::clone(&shared), Service::LetoApi)?);
+        }
+        if let Some(cameras) = &shared.cameras {
             threads.push(thread::spawn({
                 let (cameras, shared) = (Arc::clone(cameras), Arc::clone(&shared));
                 move || cameras.receive(&shared.stop)
@@ -853,6 +865,11 @@ impl Host {
 
     /// What the camera of a client did: the one that is sending, or the last
     /// one that did.
+    /// What arrived of the files devices put on the PC.
+    pub fn files_report(&self) -> FilesReport {
+        self.shared.files.as_ref().map(Files::report).unwrap_or_default()
+    }
+
     pub fn camera_report(&self) -> CameraReport {
         self.shared.cameras.as_ref().map(|cameras| cameras.report()).unwrap_or_default()
     }
@@ -932,21 +949,31 @@ impl Drop for Host {
     }
 }
 
-/// Opens the host's own port and, for a host that takes a camera, the one of
-/// Leto's API, which clients look for thirteen ports above it.
-type Listening = (TcpListener, Option<(Arc<camera::Cameras>, TcpListener)>);
+/// Opens the host's own port and, for a host that takes a camera or files,
+/// the one of Leto's API, which clients look for thirteen ports above it,
+/// with the camera's own.
+type Listening = (TcpListener, Option<Arc<camera::Cameras>>, Option<TcpListener>);
 
 fn listen(options: &Options) -> io::Result<Listening> {
     let interface = options.interface.as_str();
     loop {
         let http = TcpListener::bind((interface, options.port))?;
-        let Some(largest) = options.camera else { return Ok((http, None)) };
         let port = http.local_addr()?.port();
-        match camera::Cameras::open(interface, port, largest) {
-            Ok(cameras) => return Ok((http, Some(cameras))),
+        let opened = match options.camera {
+            Some(largest) => camera::Cameras::open(interface, port, largest)
+                .map(|(cameras, api)| (Some(cameras), Some(api))),
+            None if options.files.is_some() => port
+                .checked_add(camera::OFFSET)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))
+                .and_then(|api| TcpListener::bind((interface, api)))
+                .map(|api| (None, Some(api))),
+            None => return Ok((http, None, None)),
+        };
+        match opened {
+            Ok((cameras, api)) => return Ok((http, cameras, api)),
             // A port that was asked for by number stays: when the one above
-            // it is taken, the host takes no camera.
-            Err(_) if options.port != 0 => return Ok((http, None)),
+            // it is taken, the host takes neither camera nor files.
+            Err(_) if options.port != 0 => return Ok((http, None, None)),
             // Any port would do: another one, then.
             Err(_) => {}
         }
@@ -1050,10 +1077,10 @@ fn serve(
                     thread::spawn(move || {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                        match (service, &shared.cameras) {
-                            (Service::Plain, _) => handle_plain(stream, &shared),
-                            (Service::Secure, _) => handle_secure(stream, &shared),
-                            (Service::LetoApi, Some(cameras)) => {
+                        match service {
+                            Service::Plain => handle_plain(stream, &shared),
+                            Service::Secure => handle_secure(stream, &shared),
+                            Service::LetoApi => {
                                 let tls = Arc::clone(&lock(&shared.identity).tls);
                                 // Like the rest of the host, only for a
                                 // device it is paired with.
@@ -1065,9 +1092,14 @@ fn serve(
                                         Access::Stranger
                                     }
                                 };
-                                camera::handle(stream, tls, access, cameras);
+                                camera::handle(
+                                    stream,
+                                    tls,
+                                    access,
+                                    shared.cameras.as_deref(),
+                                    shared.files.as_ref(),
+                                );
                             }
-                            (Service::LetoApi, None) => {}
                         }
                     });
                 }

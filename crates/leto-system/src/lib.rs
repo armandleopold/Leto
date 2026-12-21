@@ -28,6 +28,7 @@ pub mod display;
 #[cfg(target_os = "android")]
 pub mod egl;
 pub mod elevate;
+pub mod folders;
 #[cfg(target_os = "android")]
 pub mod gamepad;
 pub mod hands;

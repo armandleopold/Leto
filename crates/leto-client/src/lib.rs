@@ -22,6 +22,7 @@
 mod camera;
 mod describe;
 pub mod discovery;
+pub mod files;
 pub mod logs;
 pub mod service;
 pub mod session;
@@ -111,6 +112,9 @@ const TUNNEL_HEAD_START: Duration = Duration::from_millis(150);
 /// How often Leto looks inside its tunnel for a PC it cannot reach
 /// elsewhere: it knocks at every address there, which takes seconds.
 const TUNNEL_SEARCH_EVERY: Duration = Duration::from_secs(60);
+/// How long a PC taking a file may stay silent: it writes what arrives,
+/// and a disk can be slow for a moment.
+const FILES_PATIENCE: Duration = Duration::from_secs(30);
 /// The largest video packet through the tunnel, which must carry it whole
 /// with its own headers: what Moonlight uses for a PC far away.
 const TUNNEL_PACKET: u32 = 1024;
@@ -147,6 +151,8 @@ pub enum Error {
     Unsupported(String),
     #[error("the PC does not take the camera of this device: {0}")]
     Camera(CameraRefusal),
+    #[error("the PC did not take the files: {0}")]
+    Files(files::FilesRefusal),
     #[error("Leto could not read or write its settings: {0}")]
     Storage(#[from] io::Error),
     #[error("searching the network failed: {0}")]
@@ -903,8 +909,36 @@ impl Client {
         self.leto_api(id)?.send_camera(sending)
     }
 
+    /// Puts files of this device on a paired host, on its desktop: what
+    /// [`files::gather`] found in what the person dropped. `progress`
+    /// hears how far it got, and stops them by returning false. Returns
+    /// where each went on the PC. Blocks until all of them arrived.
+    ///
+    /// They travel inside the TLS of the pairing, as everything else on
+    /// Leto's API, so through Leto's own WireGuard tunnel too.
+    pub fn send_files(
+        &self,
+        id: &HostId,
+        outgoing: &[files::Outgoing],
+        progress: &mut dyn FnMut(&files::Progress) -> bool,
+    ) -> Result<Vec<String>, Error> {
+        if !self.leto_api(id)?.takes_files() {
+            return Err(Error::Files(files::FilesRefusal::NotTaken));
+        }
+        self.leto_api_with(id, Some(FILES_PATIENCE))?.send_files(outgoing, progress)
+    }
+
     /// Leto's own API on a paired host, which few have.
     fn leto_api(&self, id: &HostId) -> Result<camera::LetoApi, Error> {
+        self.leto_api_with(id, None)
+    }
+
+    /// The same, with requests given up on after `patience`.
+    fn leto_api_with(
+        &self,
+        id: &HostId,
+        patience: Option<Duration>,
+    ) -> Result<camera::LetoApi, Error> {
         let (address, port, certificate) = {
             let hosts = self.lock();
             let entry = hosts.get(id).ok_or(Error::UnknownHost)?;
@@ -916,6 +950,7 @@ impl Client {
             &self.identifier,
             &self.secret,
             &certificate.ok_or(Error::NotPaired)?,
+            patience,
         )
     }
 
