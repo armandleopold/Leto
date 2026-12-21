@@ -517,7 +517,15 @@ pub fn handle(
     let (status, body) = if head.method == "PUT" && head.path == files::FILES_PATH {
         // A file is too large to read first: it goes where it goes as it
         // arrives.
-        put_file(files, &device, allowed, &head, start, &mut stream)
+        let arrived = start.len() as u64;
+        let mut counted = Counted { inner: &mut stream, read: 0 };
+        let answer = put_file(files, &device, allowed, &head, start, &mut counted);
+        // A file refused before it was read is still on its way. Its bytes
+        // are read, up to a bound, so that closing with them unread does not
+        // reset the connection before the device has read the refusal.
+        let left = head.length.unwrap_or(0).saturating_sub(arrived + counted.read);
+        let _ = io::copy(&mut (&mut stream).take(left.min(REFUSED_FILE_DRAIN)), &mut io::sink());
+        answer
     } else {
         match read_body(&mut stream, head, start) {
             Some(request) => answer(cameras, files.is_some(), &device, allowed, &request),
@@ -527,6 +535,23 @@ pub fn handle(
     write_response(&mut stream, status, &body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
+}
+
+/// How much of a refused file is still read before the connection closes.
+const REFUSED_FILE_DRAIN: u64 = 64 << 20;
+
+/// A reader that counts what was read through it.
+struct Counted<R> {
+    inner: R,
+    read: u64,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.read(buffer)?;
+        self.read += read as u64;
+        Ok(read)
+    }
 }
 
 /// Takes a file a device puts on the PC.
