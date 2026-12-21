@@ -123,7 +123,7 @@ pub struct Player {
     /// What the window shows over the pictures in this frame: the bar, the
     /// statistics, a sign. Pictures the backend shows over the window
     /// leave these free.
-    over: Vec<Rect>,
+    over: Vec<Over>,
     /// The stream screen made the window fill the screen, so leaving the
     /// stream gives the window back.
     filled_screen: bool,
@@ -272,7 +272,7 @@ impl Player {
     /// puts its pictures over the window leaves these places to it.
     // A browser shows its pictures behind the page, and needs none.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub fn over(&self) -> &[Rect] {
+    pub fn over(&self) -> &[Over] {
         &self.over
     }
 
@@ -539,7 +539,7 @@ pub fn show(
         pc_hides: pc_hides_pointer(settings, view),
     };
     overlay(ui, window, view, player, status, pointers, &mut asked);
-    player.over.extend(player.bar);
+    player.over.extend(player.bar.map(Over::card));
     if view.connected {
         let arrived = status.counts.map_or(player.shown, |counts| counts.received);
         if seems_lost(view, picture.is_some(), arrived, now, &mut player.arrived) {
@@ -547,7 +547,7 @@ pub fn show(
             // the stream is asked for again.
             if picture.is_some() {
                 let sign = connection_lost(ui.ctx(), window, player.bar);
-                player.over.push(sign);
+                player.over.push(Over::card(sign));
             }
         } else if picture.is_some()
             && let Some((_, since)) = player.arrived
@@ -562,7 +562,7 @@ pub fn show(
     {
         statistics.update(status.counts, player.shown, now);
         let panel = statistics_panel(ui.ctx(), statistics, status, view.encrypted, player.drawn);
-        player.over.push(panel);
+        player.over.push(Over::card(panel));
         // The numbers change even while the picture stands still.
         ui.ctx().request_repaint_after_secs(STATISTICS_EVERY as f32 / 2.0);
     }
@@ -860,14 +860,14 @@ fn overlay(
         let sign = live(ui, window, signs, 1.0 - opacity, |painter, rect, color| {
             icons::microphone(painter, rect, color, level);
         });
-        player.over.push(sign);
+        player.over.push(Over::round(sign));
         signs += 1;
     }
     if let (Cam::On, Some(Filming::Sending(_))) = (&view.camera, status.film)
         && opacity < 1.0
     {
         let sign = live(ui, window, signs, 1.0 - opacity, icons::camera);
-        player.over.push(sign);
+        player.over.push(Over::round(sign));
     }
     if !view.connected || !has_picture {
         return;
@@ -880,7 +880,7 @@ fn overlay(
     }
     if pointing.is_some() && opacity == 0.0 && idle < GRIP_STAYS {
         let grip = grip(ui, window);
-        player.over.push(grip);
+        player.over.push(Over { rect: grip, radius: GRIP_RADIUS });
         ui.ctx().request_repaint_after_secs(0.25);
     }
 }
@@ -930,7 +930,7 @@ fn statistics_panel(
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(Color32::from_black_alpha(200))
+                .fill(Color32::from_black_alpha(SEE_THROUGH))
                 .stroke(Stroke::new(1.0, theme::line()))
                 .corner_radius(theme::CARD_RADIUS)
                 .inner_margin(Margin::symmetric(10, 8))
@@ -1049,7 +1049,7 @@ fn statistics_lines(
 fn grip(ui: &Ui, window: Rect) -> Rect {
     let rect = Rect::from_center_size(window.center_top() + vec2(0.0, 7.0), vec2(44.0, 5.0));
     let painter = ui.painter();
-    painter.rect_filled(rect.expand(1.0), 4, Color32::from_black_alpha(120));
+    painter.rect_filled(rect.expand(1.0), GRIP_RADIUS, Color32::from_black_alpha(120));
     painter.rect_filled(rect, 3, theme::text().gamma_multiply(0.55));
     rect.expand(1.0)
 }
@@ -1145,7 +1145,7 @@ fn connection_lost(ctx: &egui::Context, window: Rect, bar: Option<Rect>) -> Rect
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
-                .fill(Color32::from_black_alpha(225))
+                .fill(Color32::from_black_alpha(SEE_THROUGH))
                 .stroke(Stroke::new(1.0, theme::problem()))
                 .corner_radius(theme::CARD_RADIUS)
                 .inner_margin(Margin::symmetric(10, 6))
@@ -1160,6 +1160,36 @@ fn connection_lost(ctx: &egui::Context, window: Rect, bar: Option<Rect>) -> Rect
         })
         .response
         .rect
+}
+
+/// How opaque the ground of the bar, the statistics and the signs over the
+/// pictures is: lightly see-through, the pictures show under it.
+const SEE_THROUGH: u8 = 185;
+
+/// The corners of the small handle at the top of the picture.
+const GRIP_RADIUS: u8 = 4;
+
+/// Something the window shows over the pictures, and the corners of its
+/// ground: a backend that puts its pictures over the window leaves exactly
+/// that shape to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    pub rect: Rect,
+    /// In points.
+    pub radius: u8,
+}
+
+impl Over {
+    /// A card: the bar, the statistics, a sign under the bar.
+    const fn card(rect: Rect) -> Self {
+        Self { rect, radius: theme::CARD_RADIUS }
+    }
+
+    /// A round sign in a corner.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn round(rect: Rect) -> Self {
+        Self { rect, radius: (rect.width().min(rect.height()) / 2.0) as u8 }
+    }
 }
 
 /// What the sign says.
@@ -1212,7 +1242,7 @@ fn bar(ctx: &egui::Context, window: Rect, content: &Bar<'_>, asked: &mut Asked) 
                 frame::drag_by(ui, last, Id::unique("stream-bar-drag"));
             }
             egui::Frame::new()
-                .fill(Color32::from_black_alpha(225))
+                .fill(Color32::from_black_alpha(SEE_THROUGH))
                 .stroke(Stroke::new(1.0, theme::line()))
                 .corner_radius(theme::CARD_RADIUS)
                 .inner_margin(Margin::symmetric(10, 6))
@@ -2131,6 +2161,7 @@ mod tests {
             player
                 .over()
                 .iter()
+                .map(|over| over.rect)
                 .any(|over| over.left() < 12.0 && over.top() < 12.0 && over.width() > 50.0)
         };
 
@@ -2144,7 +2175,12 @@ mod tests {
         for _ in 0..2 {
             frame(&ctx, &view, &mut player, &mut settings, None);
             assert!(in_the_corner(&player), "{:?}", player.over());
-            assert!(player.over().iter().all(|over| over.is_positive()), "{:?}", player.over());
+            assert!(
+                player.over().iter().all(|over| over.rect.is_positive()),
+                "{:?}",
+                player.over()
+            );
+            assert!(player.over().iter().all(|over| over.radius > 0), "{:?}", player.over());
         }
         player.statistics = None;
         frame(&ctx, &view, &mut player, &mut settings, None);
