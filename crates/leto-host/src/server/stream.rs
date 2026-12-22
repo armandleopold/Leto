@@ -53,7 +53,10 @@ use moonlight_common::{
     },
 };
 
-use leto_system::priority::{self, Class};
+use leto_system::{
+    datagram,
+    priority::{self, Class},
+};
 use opus_decoder::OpusDecoder;
 
 use super::{
@@ -811,7 +814,6 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
         return;
     };
     let socket = &inner.control;
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(5)));
     let mut buffer = vec![0u8; 4096];
     let mut peer: Option<ControlPeerId> = None;
     let mut marked = None;
@@ -820,7 +822,9 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     let mut leaving: Option<Instant> = None;
 
     loop {
-        if let Ok((length, source)) = socket.recv_from(&mut buffer) {
+        if let Ok((length, source)) =
+            datagram::receive(socket, &mut buffer, Duration::from_millis(5))
+        {
             let _ = host.handle_receive(now(), Receive { source, data: &buffer[..length] });
             if marked.is_none() {
                 marked = Some(priority::mark(socket, source.ip(), Class::Input));
@@ -1021,10 +1025,10 @@ fn understood(packet: &ControlPacket) -> Option<Input> {
 /// A client cannot be sent anything until it has sent a ping: the ping opens
 /// the way back through routers and firewalls, and tells the host the port.
 fn wait_for_client(inner: &Inner, socket: &UdpSocket) -> Option<SocketAddr> {
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(20)));
     let mut buffer = [0u8; 64];
     while !inner.stop.load(Ordering::SeqCst) {
-        if let Ok((length, source)) = socket.recv_from(&mut buffer)
+        if let Ok((length, source)) =
+            datagram::receive(socket, &mut buffer, Duration::from_millis(20))
             && length >= inner.ping.len()
             && buffer[..inner.ping.len()] == inner.ping
         {

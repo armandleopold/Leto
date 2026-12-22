@@ -29,6 +29,7 @@ use boringtun::{
     noise::{Tunn, TunnResult, errors::WireGuardError},
     x25519,
 };
+use leto_system::datagram;
 use smoltcp::{iface::SocketHandle, socket::tcp};
 
 pub mod config;
@@ -233,7 +234,6 @@ impl Tunnel {
             _ => (Ipv4Addr::UNSPECIFIED, 0).into(),
         };
         let socket = open_socket(SocketAddr::new(any.ip(), config.listen_port.unwrap_or(0)))?;
-        socket.set_read_timeout(Some(PATIENCE))?;
 
         let tunnel = Tunn::new(
             x25519::StaticSecret::from(config.private_key),
@@ -436,7 +436,7 @@ impl Shared {
         let mut datagram = vec![0; DATAGRAM];
         let mut arrived = Vec::new();
         while !self.stopped.load(Ordering::SeqCst) {
-            let (length, from) = match self.socket.recv_from(&mut datagram) {
+            let (length, from) = match datagram::receive(&self.socket, &mut datagram, PATIENCE) {
                 Ok(received) => received,
                 // On Windows, a peer said nobody listens at its port.
                 Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {

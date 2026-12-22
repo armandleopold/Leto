@@ -30,6 +30,10 @@ Each is marked with a comment that starts with `Leto:`.
   that a packet it sent met a closed port (a reset connection on Windows, a
   refused one elsewhere), as moonlight-common-c does. The commit stopped the
   whole stream on it.
+- `src/stream/std/driver.rs` (`receive`): on Windows a UDP socket is asked
+  whether something came before it is read. The commit read it with a limit
+  (`set_read_timeout`), and Windows loses a packet that arrives just as such
+  a wait ends.
 - `src/stream/proto/audio/payloader.rs`: the recovery packets of encrypted
   sound are as long as its data packets, as Sunshine and Apollo send them.
   The commit made them longer and panicked. Only Leto's stand-in host sends

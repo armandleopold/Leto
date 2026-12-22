@@ -387,6 +387,8 @@ those notes, builds Windows, Linux, macOS, the web client and the Android APK
   message that says why it cannot fail, or return an error.
 - **Dependencies** must pass `cargo deny check` (licences in `deny.toml`).
   Leto is GPL-3.0-only.
+- **A UDP socket is not read with `set_read_timeout`.** Windows loses packets
+  of one that is. Use `leto_system::datagram::receive`.
 - **A paired PC is recognised by its certificate.** Never add a way to talk to
   a paired PC that skips that check.
 - **A browser has to be known to the bridge.** Never add a way to ask the

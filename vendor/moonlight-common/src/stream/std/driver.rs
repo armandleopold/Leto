@@ -1,4 +1,4 @@
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant as StdInstant};
@@ -13,6 +13,36 @@ use crate::stream::sockets::new_udp_socket;
 use crate::stream::std::{finalize_errors, join_run_thread};
 
 const UDP_BUFFER_CAPACITY: usize = 4096;
+/// How long the receiving thread waits before it looks whether to stop.
+const RECV_PATIENCE: Duration = Duration::from_secs(1);
+
+/// Leto: reads one packet, waiting for [`RECV_PATIENCE`] at most.
+///
+/// Windows loses packets of a socket that is read with a limit of its own:
+/// one that arrives just as the wait ends is given to nobody. There the
+/// socket is asked first whether something came. The same as
+/// `leto_system::datagram`, which this crate cannot use.
+fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
+
+        let mut asked = WSAPOLLFD {
+            fd: socket.as_raw_socket() as SOCKET,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        // SAFETY: one entry, as said, for a socket that is open for as long
+        // as it is borrowed.
+        match unsafe { WSAPoll(&mut asked, 1, RECV_PATIENCE.as_millis() as i32) } {
+            0 => return Err(io::ErrorKind::TimedOut.into()),
+            1.. => {}
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    socket.recv_from(buffer)
+}
 
 pub struct SyncUdpDriver<Stream> {
     socket: UdpSocket,
@@ -205,9 +235,11 @@ where
 
         let mut buffer = vec![0; UDP_BUFFER_CAPACITY];
 
-        self.socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        // Leto: on Windows the wait has its limit in `receive`.
+        #[cfg(not(windows))]
+        self.socket.set_read_timeout(Some(RECV_PATIENCE))?;
         loop {
-            let (len, addr) = match self.socket.recv_from(&mut buffer) {
+            let (len, addr) = match receive(&self.socket, &mut buffer) {
                 Ok(value) => value,
                 Err(err)
                     if matches!(

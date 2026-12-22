@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use leto_system::datagram;
+
 use crate::{Connection, Datagrams, Listener, PATIENCE, Tunnel, lock};
 
 /// How long a connection through the tunnel may take to open.
@@ -134,7 +136,6 @@ impl Door {
             return Ok(());
         }
         let socket = Arc::new(UdpSocket::bind((self.shared.local, port))?);
-        socket.set_read_timeout(Some(PATIENCE))?;
         let shared = Arc::clone(&self.shared);
         spawn("leto: door datagrams", move || {
             let to = SocketAddrV4::new(shared.target, port);
@@ -143,7 +144,7 @@ impl Door {
             let mut flows: HashMap<SocketAddr, (Arc<Datagrams>, Instant)> = HashMap::new();
             let mut datagram = vec![0; CHUNK];
             while !shared.stopped.load(Ordering::SeqCst) {
-                let (length, sender) = match socket.recv_from(&mut datagram) {
+                let (length, sender) = match datagram::receive(&socket, &mut datagram, PATIENCE) {
                     Ok(received) => received,
                     Err(_) => {
                         flows.retain(|_, (_, used)| used.elapsed() < IDLE);
@@ -304,16 +305,13 @@ fn relay_udp(datagrams: &Arc<Datagrams>, to: SocketAddrV4, stopped: &Arc<AtomicB
             Some(socket) => Arc::clone(socket),
             None => {
                 let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { continue };
-                if socket.set_read_timeout(Some(PATIENCE)).is_err() {
-                    continue;
-                }
                 let socket = Arc::new(socket);
                 let (back, datagrams, stopped) =
                     (Arc::clone(&socket), Arc::clone(datagrams), Arc::clone(stopped));
                 let answers = spawn("leto: relay answers", move || {
                     let mut buffer = vec![0; CHUNK];
                     while !stopped.load(Ordering::SeqCst) {
-                        match back.recv_from(&mut buffer) {
+                        match datagram::receive(&back, &mut buffer, PATIENCE) {
                             Ok((length, from)) if from == SocketAddr::V4(to) => {
                                 let _ = datagrams.send_to(&buffer[..length], sender);
                             }
