@@ -18,6 +18,11 @@
 ; apps/leto/src/modes.rs.
 
 Unicode true
+; This file is UTF-8. On Windows makensis reads it otherwise unless told
+; (-INPUTCHARSET UTF8), and every accent of the French texts comes out wrong.
+!if "É" S!= "${U+00C9}"
+  !error "leto.nsi is not read as UTF-8: give makensis -INPUTCHARSET UTF8"
+!endif
 ManifestDPIAware true
 ManifestSupportedOS all
 RequestExecutionLevel admin
