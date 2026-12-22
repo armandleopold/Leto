@@ -10,7 +10,10 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -25,7 +28,10 @@ use leto_core::{
 };
 use leto_host::{
     desktop::{self, Controlled, DESKTOP, Shared, Sharing},
-    server::{Card, Controls, Host, Outcome, Tune},
+    server::{
+        Card, Controls, Host, Outcome, Screen, Tune,
+        source::{Asked, Picture, Pictures, Watching},
+    },
 };
 
 /// What a device did, as the keyboard and the mouse of the PC would have
@@ -1051,6 +1057,109 @@ fn a_bad_proof_leaves_the_device_that_waits_for_its_pin_alone() {
     assert!(shared.host().invites());
     assert_eq!(shared.host().asking().map(|asking| asking.number), Some(number));
     drop(waiting);
+}
+
+/// The test card on a PC whose encoder of AV1 gives up after some pictures,
+/// or does not even start.
+#[derive(Debug)]
+struct Weary {
+    lasts: u32,
+    gave_up: Arc<AtomicBool>,
+}
+
+struct WearyPictures {
+    card: Box<dyn Pictures>,
+    left: Option<u32>,
+    gave_up: Arc<AtomicBool>,
+}
+
+impl Screen for Weary {
+    fn open(&self, asked: Asked) -> Option<Box<dyn Pictures>> {
+        let left = (asked.codec == Codec::Av1).then_some(self.lasts);
+        if left == Some(0) {
+            self.gave_up.store(true, Ordering::SeqCst);
+            return None;
+        }
+        let gave_up = Arc::clone(&self.gave_up);
+        Some(Box::new(WearyPictures { card: Card.open(asked)?, left, gave_up }))
+    }
+
+    fn encodes(&self) -> Option<Codecs> {
+        let left = Codecs::of(Codec::H265).with(Codec::H264);
+        Some(if self.gave_up.load(Ordering::SeqCst) { left } else { left.with(Codec::Av1) })
+    }
+}
+
+impl Pictures for WearyPictures {
+    fn next(&mut self, keyframe: bool, watching: Watching<'_>) -> Option<Picture<'_>> {
+        if self.left == Some(0) {
+            self.gave_up.store(true, Ordering::SeqCst);
+            return None;
+        }
+        let picture = self.card.next(keyframe, watching)?;
+        self.left = self.left.map(|left| left - 1);
+        Some(picture)
+    }
+}
+
+#[test]
+fn a_stream_whose_encoder_gives_up_is_lost_and_comes_back_in_the_next_best_codec() {
+    for lasts in [10, 0] {
+        let folder = Folder::new(&format!("weary-{lasts}"));
+        let sharing = Sharing {
+            name: "Bureau".to_owned(),
+            port: free_port(),
+            interface: "127.0.0.1".to_owned(),
+            announce: false,
+            apps: Some(leto_host::apps::usual()),
+            ..Sharing::default()
+        };
+        let shared = Shared::start_with(
+            &folder.0,
+            &sharing,
+            Codecs::of(Codec::H264),
+            Arc::new(Weary { lasts, gave_up: Arc::default() }),
+            Arc::new(Tune),
+            None,
+        )
+        .unwrap();
+        assert!(shared.encodes().contains(Codec::Av1));
+        let settings = Folder::new(&format!("weary-client-{lasts}"));
+        let client = Client::open(&settings.0).unwrap();
+        let paired = pair(&client, shared.host());
+        let asked = StreamSettings {
+            width: 320,
+            height: 180,
+            fps: 30,
+            bitrate_kbps: 2000,
+            codecs: Codecs::of(Codec::Av1).with(Codec::H265).with(Codec::H264),
+            ..StreamSettings::default()
+        };
+
+        let counter = Counter::default();
+        let (tell, told) = std::sync::mpsc::channel();
+        let ended = move |why| {
+            let _ = tell.send(why);
+        };
+        let session = client
+            .play(&paired.id, DESKTOP, asked, counter.video(), counter.audio(), ended)
+            .unwrap();
+        // A lost stream, which a Leto takes up again by itself, and lost at
+        // once: not when the client is tired of waiting for a picture.
+        let why = told.recv_timeout(Duration::from_secs(4)).expect("the stream went on");
+        assert_eq!(why, Ended::ConnectionLost, "after {lasts} pictures");
+        assert_eq!(counter.tally().setup.unwrap().codec, Codec::Av1);
+        drop(session);
+
+        assert!(!shared.encodes().contains(Codec::Av1));
+        let counter = Counter::default();
+        let session = client
+            .play(&paired.id, DESKTOP, asked, counter.video(), counter.audio(), |_| {})
+            .unwrap();
+        until(|| counter.tally().frames > 3, "no picture in the next best codec");
+        assert_eq!(counter.tally().setup.unwrap().codec, Codec::H265);
+        session.stop();
+    }
 }
 
 /// What the devices of these tests ask to send of their camera.

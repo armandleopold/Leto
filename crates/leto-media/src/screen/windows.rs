@@ -10,7 +10,8 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Mutex, PoisonError},
+    ffi::OsStr,
+    sync::{Mutex, PoisonError, atomic::Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -48,8 +49,14 @@ impl Encoder {
         if nvenc::tried() && nvenc::proven(device, wanted.codec) {
             match nvenc::Encoder::new(device, wanted) {
                 Ok(encoder) => return Ok(Self::Nvidia(encoder)),
-                Err(error) => log::warn!("{error}: Windows' own encoders are used instead"),
+                Err(error) => log::warn!("{error}: it is left alone for this stream"),
             }
+        }
+        if wanted.codec == Codec::Av1 && av1() != Av1::Anything {
+            return Err(Error::Screen(
+                "AV1 is encoded by NVIDIA's own encoder alone, which does not encode it here"
+                    .to_owned(),
+            ));
         }
         encode::Encoder::new(device, wanted).map(Self::Windows)
     }
@@ -101,6 +108,53 @@ impl Encoder {
     }
 }
 
+/// What may encode the screen as AV1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Av1 {
+    Nothing,
+    /// The encoder of NVIDIA, once it proved itself: it is set as Apollo
+    /// sets it, whose AV1 devices decode.
+    Nvidia,
+    /// Windows' own encoders too, which no card was seen to encode AV1
+    /// with.
+    Anything,
+}
+
+impl Av1 {
+    /// As `LETO_HOST_AV1` says in the environment: 0 for no AV1, anything
+    /// else to try Windows' own encoders as well.
+    fn said(variable: Option<&OsStr>) -> Self {
+        match variable {
+            None => Self::Nvidia,
+            Some(said) if said == "0" => Self::Nothing,
+            Some(_) => Self::Anything,
+        }
+    }
+}
+
+fn av1() -> Av1 {
+    Av1::said(std::env::var_os("LETO_HOST_AV1").as_deref())
+}
+
+/// An encoder of `codec` failed in a stream, or did not start for one. A
+/// device cannot change codecs on the way, and H.265 is nearly as good:
+/// AV1 is offered no more, and the device that asks again gets the next
+/// best.
+fn failing(codec: Codec, error: &Error) {
+    if codec == Codec::Av1 && !nvenc::learnt().av1_failed.swap(true, Ordering::SeqCst) {
+        log::warn!("{error}: AV1 is no longer offered until Leto is started again");
+    }
+}
+
+/// Those of `found` that devices are offered now.
+fn offered(found: Codecs) -> Codecs {
+    if nvenc::learnt().av1_failed.load(Ordering::SeqCst) {
+        found.without(Codec::Av1)
+    } else {
+        found
+    }
+}
+
 /// A screen that stays the same is sent again this often: a device that
 /// gets nothing cannot tell a still screen from a lost PC.
 const STILL: Duration = Duration::from_millis(100);
@@ -131,14 +185,14 @@ const TRIED: Wanted = Wanted {
 /// The codecs this PC encodes its screen in. Each encoder is started once
 /// to know, then that is remembered. A PC that shows no screen at this
 /// moment, or encodes nothing, is asked again the next time: it may by
-/// then.
+/// then. AV1 is no longer among them once it failed in a stream.
 pub fn encodable() -> Codecs {
     static FOUND: Mutex<Codecs> = Mutex::new(Codecs::NONE);
     // Held while the encoders are started: whoever asks meanwhile waits
     // for the answer and starts none.
     let mut known = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
     if *known != Codecs::NONE {
-        return *known;
+        return offered(*known);
     }
     let device = match capture::main_screen() {
         Ok((device, _)) => device,
@@ -149,8 +203,8 @@ pub fn encodable() -> Codecs {
     };
     let mut found = Codecs::NONE;
     for codec in Codec::BEST_FIRST {
-        // AV1 has not been tried from a real card yet: only when asked.
-        if codec == Codec::Av1 && std::env::var_os("LETO_HOST_AV1").is_none() {
+        if codec == Codec::Av1 && av1() == Av1::Nothing {
+            log::info!("LETO_HOST_AV1=0: AV1 is not offered");
             continue;
         }
         match Encoder::new(&device, &Wanted { codec, ..TRIED }) {
@@ -160,7 +214,7 @@ pub fn encodable() -> Codecs {
     }
     log::info!("this PC encodes its screen as {found:?}");
     *known = found;
-    found
+    offered(found)
 }
 
 /// What the pictures cost, between two notes in the log.
@@ -189,6 +243,7 @@ pub struct Shown {
     capture: Capture,
     converter: Converter,
     encoder: Encoder,
+    codec: Codec,
     /// Pictures of brightness and colours, drawn into in turn.
     targets: Vec<Target>,
     turn: usize,
@@ -277,12 +332,15 @@ impl Shown {
             .map_err(|error| failed("the card has no room for the pictures", &error))?;
         let encoder = match full {
             Some(encoder) => encoder,
-            None => Encoder::new(device, &wanted)?,
+            None => {
+                Encoder::new(device, &wanted).inspect_err(|error| failing(wanted.codec, error))?
+            }
         };
         Ok(Self {
             capture,
             converter,
             encoder,
+            codec: wanted.codec,
             targets,
             turn: 0,
             last: None,
@@ -376,8 +434,8 @@ impl Shown {
             },
         };
 
-        if self.encoder.on_card() {
-            self.encoder.encode(Input::OnCard(&self.targets[turn].texture), keyframe)?;
+        let input = if self.encoder.on_card() {
+            Input::OnCard(&self.targets[turn].texture)
         } else {
             if self.planes_of != Some(turn) || !again {
                 self.converter
@@ -385,8 +443,9 @@ impl Shown {
                     .map_err(|error| failed("a picture could not be read from the card", &error))?;
                 self.planes_of = Some(turn);
             }
-            self.encoder.encode(Input::Planes(&self.planes), keyframe)?;
-        }
+            Input::Planes(&self.planes)
+        };
+        self.encoder.encode(input, keyframe).inspect_err(|error| failing(self.codec, error))?;
         self.owed = false;
         self.given = captured;
         self.captured.push_back(captured);
@@ -925,12 +984,16 @@ mod tests {
     #[test]
     fn a_colour_for_every_pixel_goes_through_the_encoder_of_nvidia_twice_as_high() {
         let _stood_in = stand_in::in_place(Plan::WORKS);
-        let asked = Wanted { full_colour: true, ..wanted(640, 360) };
-        let Some((turn, shown)) = captured(asked) else { return };
-        assert!(shown.encoder().starts_with("NVIDIA's own encoder"), "{}", shown.encoder());
-        assert_eq!(shown.converter.made(), (640, 720));
-        drop(shown);
-        drop(turn);
+        for codec in [Codec::Av1, Codec::H265, Codec::H264] {
+            let asked = Wanted { codec, full_colour: true, ..wanted(640, 360) };
+            let Some((_turn, mut shown)) = captured(asked) else { return };
+            assert!(shown.encoder().starts_with("NVIDIA's own encoder"), "{}", shown.encoder());
+            assert_eq!(shown.converter.made(), (640, 720), "{}", codec.name());
+            let started = Instant::now();
+            while shown.next(false).expect("the screen is captured").is_none() {
+                assert!(started.elapsed() < Duration::from_secs(10), "no picture came");
+            }
+        }
         // Too high for H.264 that way: an ordinary picture is made.
         let asked = Wanted { full_colour: true, ..wanted(2560, 2160) };
         let Some((_turn, shown)) = captured(asked) else { return };
@@ -970,5 +1033,47 @@ mod tests {
         assert!(given.iter().map(|given| given.number).eq(0..6), "{given:?}");
         assert!(given.iter().all(|given| given.shown < TURNS), "{given:?}");
         assert_eq!((told.wrong, stand_in::held()), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn av1_is_encoded_by_nvidia_alone_unless_the_environment_says_otherwise() {
+        assert_eq!(Av1::said(None), Av1::Nvidia);
+        assert_eq!(Av1::said(Some(OsStr::new("0"))), Av1::Nothing);
+        assert_eq!(Av1::said(Some(OsStr::new("1"))), Av1::Anything);
+
+        // Asked of a card of NVIDIA, it is that card's own encoder.
+        let device = software_card();
+        let wanted = Wanted { codec: Codec::Av1, ..wanted(640, 360) };
+        let _stood_in = stand_in::in_place(Plan::WORKS);
+        let encoder = Encoder::new(&device, &wanted).expect("an encoder");
+        assert!(matches!(encoder, Encoder::Nvidia(_)), "{}", encoder.described());
+        drop(encoder);
+
+        // One that no longer starts leaves it to nobody.
+        stand_in::now(Plan { refuses: Some("nvEncInitializeEncoder"), ..Plan::WORKS });
+        let error = Encoder::new(&device, &wanted).err().expect("no encoder of AV1");
+        assert!(error.to_string().contains("AV1 is encoded by NVIDIA"), "{error}");
+    }
+
+    #[test]
+    fn av1_that_fails_in_a_stream_is_offered_no_more() {
+        let every = Codecs::of(Codec::Av1).with(Codec::H265).with(Codec::H264);
+        // A card that no longer says when the sixth picture is encoded.
+        let _stood_in = stand_in::in_place(Plan { late: Some(5), ..Plan::WORKS });
+        let av1 = Wanted { codec: Codec::Av1, ..wanted(640, 360) };
+        let Some((_turn, mut shown)) = captured(av1) else { return };
+        assert_eq!(offered(every), every, "nothing failed yet");
+        let started = Instant::now();
+        let mut pictures = 0;
+        let error = loop {
+            match shown.next(false) {
+                Ok(shot) => pictures += u32::from(shot.is_some()),
+                Err(error) => break error,
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "it never failed");
+        };
+        assert_eq!(pictures, 5);
+        println!("{error}");
+        assert_eq!(offered(every), every.without(Codec::Av1), "the next best is");
     }
 }

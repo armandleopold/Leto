@@ -1140,8 +1140,14 @@ pairs with as with a Sunshine. It is made of four parts.
   its driver, which reaches NVIDIA's, AMD's and Intel's alike, and
   otherwise Microsoft's own H.264 encoder on the processor, which reads the
   picture back to memory. H.264 and H.265 are offered where an encoder
-  starts; AV1 only with `LETO_HOST_AV1` set, until it was seen from a real
-  card. A picture is sent when the screen changes, no more often than the
+  starts. AV1 is offered where the encoder of an NVIDIA card proved itself
+  with it, since it is set there as Apollo sets it; the encoders of the
+  other cards were not seen to make AV1 a device decodes, and are only
+  tried with `LETO_HOST_AV1=1` in the host's environment (`0` offers no
+  AV1 at all). An encoder of AV1 that fails in a stream, or does not start
+  for one, has AV1 offered no more until Leto starts again: the stream
+  ends as a lost one (`Screen::encodes`), a Leto asks for it again by
+  itself, and gets the best codec that is left. A picture is sent when the screen changes, no more often than the
   device asked, and a still screen ten times a second. The first picture
   of a stream is asked whole, as Apollo asks its first; after it a whole
   picture is made when a device asks for one, and otherwise never: one

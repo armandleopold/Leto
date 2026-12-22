@@ -129,6 +129,10 @@ pub(crate) struct Launch {
 /// goes on asking a silent client: longer than any test.
 const FOR_EVER: Duration = Duration::from_secs(24 * 3600);
 
+/// How long a client that takes pictures has to open the control connection,
+/// before a stream that ends early ends without telling it.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(5);
+
 /// How long the host may take to say that a client left
 /// ([`StreamReport::client_left`]) when the client went away without a word,
 /// as one that crashed or lost its network does. A client that leaves says
@@ -213,6 +217,9 @@ struct Inner {
     stop: AtomicBool,
     /// The host itself ends the stream: tell the client before leaving.
     terminate: AtomicBool,
+    /// The host cannot go on as asked: the client is let go as if it had
+    /// lost the stream, and asks again.
+    starts_over: AtomicBool,
     wants_keyframe: AtomicBool,
     /// How late the next picture leaves, in milliseconds, when a test asked.
     picture_held: AtomicU64,
@@ -286,6 +293,7 @@ impl Session {
             rtsp_sequence: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             terminate: AtomicBool::new(false),
+            starts_over: AtomicBool::new(false),
             wants_keyframe: AtomicBool::new(false),
             picture_held: AtomicU64::new(0),
             steered_kbps: AtomicU32::new(0),
@@ -398,6 +406,34 @@ impl Drop for Session {
 // ---------------------------------------------------------------------------
 
 impl Inner {
+    /// Whether `codec` was offered when the stream was asked for, and is no
+    /// longer: its encoder failed.
+    fn offers_no_more(&self, codec: Codec) -> bool {
+        self.launch.encodes.contains(codec)
+            && self.launch.screen.encodes().is_some_and(|now| !now.contains(codec))
+    }
+
+    /// Ends a stream that has no pictures left in `codec`, so that the
+    /// client asks again and is offered the codecs that are left.
+    fn start_over(&self, codec: Codec) {
+        log::warn!(
+            "the stream in {} ends here, for the device to ask again in another codec",
+            codec.name()
+        );
+        // The pictures may have failed before the client opened the control
+        // connection, which is what tells it.
+        let since = Instant::now();
+        while !self.connected.load(Ordering::SeqCst)
+            && !self.stop.load(Ordering::SeqCst)
+            && since.elapsed() < CONNECTS_WITHIN
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.starts_over.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+        self.wake_microphone();
+    }
+
     /// Lets the thread that waits for the microphone see that `stop` was
     /// set, by sending its socket a packet of the host's own: for whoever
     /// set `stop`, after setting it.
@@ -851,6 +887,9 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                 let (channel, kind) = packet.channel(inner.version);
                 let _ = host.send(id, channel, kind, packet);
                 let _ = host.disconnect(id, 0);
+            } else if let (true, Some(id)) = (inner.starts_over.load(Ordering::SeqCst), peer) {
+                // Without a goodbye: that would say the app closed.
+                let _ = host.disconnect(id, 0);
             }
             leaving = Some(Instant::now());
         }
@@ -1034,6 +1073,9 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
     };
     let Some(mut pictures) = inner.launch.screen.open(asked) else {
         log::warn!("no pictures for this stream: nothing to show as {asked:?}");
+        if inner.offers_no_more(asked.codec) {
+            inner.start_over(asked.codec);
+        }
         return;
     };
 
@@ -1056,6 +1098,10 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
             if keyframe {
                 // Still owed: the source had no picture this time.
                 inner.wants_keyframe.store(true, Ordering::SeqCst);
+            }
+            if inner.offers_no_more(asked.codec) {
+                inner.start_over(asked.codec);
+                return;
             }
             continue;
         };

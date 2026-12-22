@@ -15,7 +15,8 @@
 //! device lost, for it to go on without a whole one.
 //!
 //! No runner of the pipeline has such a card: there a stand-in answers in
-//! the driver's place (`nvenc/stand_in.rs`), and no card ever did. What
+//! the driver's place (`nvenc/stand_in.rs`). A GeForce RTX 5060 Ti did for
+//! real, for H.264 and H.265, and AV1 was not seen from one yet. What
 //! the stand-in cannot run is small and is kept so: finding the driver's
 //! program and its two functions ([`library`]), and telling a card of
 //! NVIDIA's from another ([`of_nvidia`]).
@@ -27,7 +28,7 @@ use std::{
     mem,
     path::{Path, PathBuf},
     ptr,
-    sync::{Mutex, Once, PoisonError},
+    sync::{Mutex, Once, PoisonError, atomic::AtomicBool},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -273,6 +274,8 @@ pub struct Learnt {
     failed: Failures,
     /// The codecs it was tried with, and whether it took each.
     proven: Mutex<Vec<(Codec, bool)>>,
+    /// AV1 failed in a stream, and is offered no more.
+    pub av1_failed: AtomicBool,
     /// What the notes of its trials are named with, after the codec:
     /// nothing, and something of their own for the tests.
     notes: String,
@@ -280,7 +283,12 @@ pub struct Learnt {
 
 impl Learnt {
     const fn new(notes: String) -> Self {
-        Self { failed: Failures::none(), proven: Mutex::new(Vec::new()), notes }
+        Self {
+            failed: Failures::none(),
+            proven: Mutex::new(Vec::new()),
+            av1_failed: AtomicBool::new(false),
+            notes,
+        }
     }
 
     /// Where it is written, for as long as `this` Leto tries a codec, that
@@ -319,7 +327,7 @@ static LEARNT: Learnt = Learnt::new(String::new());
 
 /// What was learnt of the driver that is asked: the one of this PC, or the
 /// stand-in a test put in its place.
-fn learnt() -> &'static Learnt {
+pub fn learnt() -> &'static Learnt {
     #[cfg(test)]
     if let Some(learnt) = stand_in::learnt() {
         return learnt;
@@ -517,7 +525,7 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
         }
         Err(error) => {
             log::warn!(
-                "{error}: Windows' own encoders are used for {} until Leto is started again",
+                "{error}: it is left alone for {} until Leto is started again",
                 codec.name()
             );
             false
