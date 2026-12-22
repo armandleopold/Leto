@@ -19,9 +19,9 @@ use crate::{
             video::{
                 depayloader::create_video_reed_solomon,
                 packet::{
-                    EncryptedVideoHeader, MAX_VIDEO_SHARDS_PER_FEC_BLOCK, RtpVideoHeader,
-                    VIDEO_FLAG_EXTENSION, VideoFecInfo, VideoFrameHeader, VideoHeader,
-                    VideoHeaderExtraFlags, VideoHeaderFlags, VideoMultiFecBlocks,
+                    EncryptedVideoHeader, MAX_VIDEO_FEC_BLOCKS, MAX_VIDEO_SHARDS_PER_FEC_BLOCK,
+                    RtpVideoHeader, VIDEO_FLAG_EXTENSION, VideoFecInfo, VideoFrameHeader,
+                    VideoHeader, VideoHeaderExtraFlags, VideoHeaderFlags, VideoMultiFecBlocks,
                     fec_percentage_from, fec_percentage_to_parity_shards, video_header_size,
                 },
             },
@@ -168,14 +168,27 @@ impl VideoPayloader {
         };
 
         let data_shards_total = full_frame_len.div_ceil(self.payload_len);
-        let blocks = data_shards_total.div_ceil(self.max_data_shards_per_block);
+
+        // Leto: the packets count the blocks of a frame with two bits. A
+        // larger frame has larger blocks: with more of them the numbers
+        // started again from zero, and the client put the frame together in
+        // the wrong order without knowing.
+        if data_shards_total > MAX_VIDEO_FEC_BLOCKS * MAX_VIDEO_SHARDS_PER_FEC_BLOCK {
+            // The client learns from the numbers that this frame is lost.
+            self.frame_index = self.frame_index.wrapping_add(1);
+            return Err(Error::FrameTooLarge(frame.len()));
+        }
+        let data_shards_per_block = self
+            .max_data_shards_per_block
+            .max(data_shards_total.div_ceil(MAX_VIDEO_FEC_BLOCKS));
+        let blocks = data_shards_total.div_ceil(data_shards_per_block);
 
         let mut start = 0;
         for block in 0..blocks {
             let end = if block == 0 {
-                start + (self.payload_len * self.max_data_shards_per_block) - VideoFrameHeader::SIZE
+                start + (self.payload_len * data_shards_per_block) - VideoFrameHeader::SIZE
             } else {
-                start + (self.payload_len * self.max_data_shards_per_block)
+                start + (self.payload_len * data_shards_per_block)
             }
             .min(frame.len());
 
@@ -242,6 +255,15 @@ impl VideoPayloader {
             if parity_shards_count < min_required_fec_packets {
                 parity_shards_count = min_required_fec_packets;
                 fec_percentage = fec_percentage_from(data_shards_count, parity_shards_count);
+            }
+
+            // Leto: what is left of a large block is for recovery, and no
+            // more than that.
+            let room = MAX_VIDEO_SHARDS_PER_FEC_BLOCK - data_shards_count;
+            if parity_shards_count > room {
+                fec_percentage = fec_percentage_from(data_shards_count, room);
+                parity_shards_count =
+                    fec_percentage_to_parity_shards(data_shards_count, fec_percentage);
             }
 
             fec_percentage

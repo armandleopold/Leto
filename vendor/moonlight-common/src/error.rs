@@ -53,6 +53,10 @@ pub enum Error {
     // -- Moonlight Shared
     #[error("the server version is not supported: {0}")]
     ServerVersionNotSupported(ServerVersion),
+    /// Leto: a frame of this many bytes has more packets than their
+    /// headers can number.
+    #[error("a frame of {0} bytes is too large to be sent")]
+    FrameTooLarge(usize),
     #[error("failed to send packet: {0}")]
     PacketSend(#[from] PacketSendError),
     // -- Moonlight Common C
