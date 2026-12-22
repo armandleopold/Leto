@@ -132,6 +132,10 @@ enum Command {
         /// Leto itself sends.
         #[arg(long)]
         full_colour: bool,
+        /// Ask for HDR, from a PC that encodes it in a codec this device's
+        /// graphics card decodes with ten bits. Windows only.
+        #[arg(long, conflicts_with = "software")]
+        hdr: bool,
         /// Decode on the processor, never on the graphics card.
         #[arg(long)]
         software: bool,
@@ -270,6 +274,7 @@ fn run(cli: &Cli) -> Result<String, String> {
             camera,
             codec,
             full_colour,
+            hdr,
             software,
         } => {
             let codecs = codec.offered(leto_media::decodable(), !*software);
@@ -281,6 +286,11 @@ fn run(cli: &Cli) -> Result<String, String> {
                 virtual_display: *virtual_display,
                 codecs,
                 full_colour: *full_colour,
+                hdr: if *hdr {
+                    codecs.shared_with(leto_media::decodable_in_ten_bits())
+                } else {
+                    Codecs::NONE
+                },
                 ..StreamSettings::default()
             };
             let card = std::env::var_os("LETO_CAMERA").is_some_and(|camera| camera == "card");

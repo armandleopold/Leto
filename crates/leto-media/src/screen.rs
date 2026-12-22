@@ -32,8 +32,33 @@ pub enum Standard {
     /// BT.709, of high definition.
     Rec709,
     /// BT.2020, of screens with more colours, whose pictures take ten bits
-    /// for each number: no device is given it yet.
+    /// for each number: what HDR is written in.
     Rec2020,
+}
+
+/// How many levels each number of a picture has, and what they stand for.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Depth {
+    /// Eight bits for each number, as nearly all video.
+    #[default]
+    Eight,
+    /// Ten bits, of an ordinary screen: what a device that asked for HDR
+    /// is given while the screen shows none.
+    Ten,
+    /// Ten bits in HDR: how bright each point is, in the steps of
+    /// SMPTE ST 2084 ("PQ"), and the colours of BT.2020.
+    Hdr,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Depth {
+    pub const fn bits(self) -> u32 {
+        match self {
+            Self::Eight => 8,
+            Self::Ten | Self::Hdr => 10,
+        }
+    }
 }
 
 /// How a device wants the colours of the pictures written.
@@ -50,9 +75,8 @@ impl Colours {
     /// then one bit for the whole range.
     ///
     /// A device that asks for BT.2020 is given BT.709, and told so in the
-    /// stream: BT.2020 goes with pictures of ten bits, which are not made
-    /// here yet. Sunshine and Apollo answer the same
-    /// (`video_colorspace.cpp`).
+    /// stream: BT.2020 goes with HDR, whose colours are those of
+    /// [`Self::hdr`] whatever was asked.
     pub const fn from_csc_mode(mode: u32) -> Self {
         let standard = match mode >> 1 {
             1 | 2 => Standard::Rec709,
@@ -61,10 +85,16 @@ impl Colours {
         Self { standard, full: mode & 1 == 1 }
     }
 
+    /// The colours of HDR, over the range this device asked for.
+    #[must_use]
+    pub const fn hdr(self) -> Self {
+        Self { standard: Standard::Rec2020, full: self.full }
+    }
+
     /// Three rows, for brightness and the two colours: how much of red, of
     /// green and of blue goes into each, and what is added, with everything
-    /// counted from 0 to 1.
-    pub fn rows(self) -> [[f32; 4]; 3] {
+    /// counted from 0 to 1, the highest of the levels `bits` bits have.
+    pub fn rows(self, bits: u32) -> [[f32; 4]; 3] {
         let (red, blue) = match self.standard {
             Standard::Rec601 => (0.299, 0.114),
             Standard::Rec709 => (0.2126, 0.0722),
@@ -73,13 +103,17 @@ impl Colours {
         let green = 1.0 - red - blue;
         // How wide brightness and colours spread, and where brightness
         // starts.
+        // With more bits there are as many levels between two of those
+        // that eight bits have.
+        let highest = ((1u32 << bits) - 1) as f32;
+        let level = (1u32 << (bits - 8)) as f32 / highest;
         let (bright, coloured, black) =
-            if self.full { (1.0, 1.0, 0.0) } else { (219.0 / 255.0, 224.0 / 255.0, 16.0 / 255.0) };
+            if self.full { (1.0, 1.0, 0.0) } else { (219.0 * level, 224.0 * level, 16.0 * level) };
         // A colour is how far blue, or red, is from brightness, brought
         // between minus a half and a half.
         let towards_blue = coloured / (2.0 * (1.0 - blue));
         let towards_red = coloured / (2.0 * (1.0 - red));
-        let middle = 128.0 / 255.0;
+        let middle = 128.0 * level;
         [
             [red * bright, green * bright, blue * bright, black],
             [-red * towards_blue, -green * towards_blue, (1.0 - blue) * towards_blue, middle],
@@ -90,7 +124,7 @@ impl Colours {
     /// Brightness and the two colours of a pixel, as bytes.
     pub fn of(self, rgb: [u8; 3]) -> [u8; 3] {
         let [red, green, blue] = rgb.map(|part| f32::from(part) / 255.0);
-        self.rows()
+        self.rows(8)
             .map(|[r, g, b, added]| ((red * r + green * g + blue * b + added) * 255.0).round())
             .map(|value| value.clamp(0.0, 255.0) as u8)
     }
@@ -131,6 +165,10 @@ pub struct Wanted {
     /// [`crate::full`]). Where the codec or the encoder takes none that
     /// high, ordinary pictures are made instead.
     pub full_colour: bool,
+    /// The device takes pictures of ten bits, and shows HDR: it is sent
+    /// both while the screen shows HDR. A PC whose encoder makes no such
+    /// pictures sends ordinary ones.
+    pub hdr: bool,
 }
 
 /// One picture of the screen, encoded.
@@ -142,6 +180,8 @@ pub struct Shot<'a> {
     /// From the moment the card handed the picture over to the moment it
     /// was encoded.
     pub took: Duration,
+    /// The picture is in HDR.
+    pub hdr: bool,
 }
 
 /// The screen of this PC, as a stream of encoded pictures.
@@ -160,6 +200,14 @@ impl ScreenStream {
     pub fn encodable() -> Codecs {
         #[cfg(windows)]
         return windows::encodable();
+        #[cfg(not(windows))]
+        Codecs::NONE
+    }
+
+    /// Those of [`Self::encodable`] this PC encodes in HDR.
+    pub fn encodable_in_hdr() -> Codecs {
+        #[cfg(windows)]
+        return windows::encodable_in_hdr();
         #[cfg(not(windows))]
         Codecs::NONE
     }
@@ -236,6 +284,19 @@ mod tests {
     }
 
     #[test]
+    fn with_ten_bits_the_same_colours_land_four_times_as_high() {
+        for colours in [Colours::default(), Colours::default().hdr()] {
+            let [bright, blue, red] = colours.rows(10);
+            let white = |row: [f32; 4]| ((row[0] + row[1] + row[2] + row[3]) * 1023.0).round();
+            assert_eq!((white(bright), white(blue), white(red)), (940.0, 512.0, 512.0));
+            assert_eq!((bright[3] * 1023.0).round(), 64.0);
+            assert_eq!(((red[0] + red[3]) * 1023.0).round(), 960.0);
+        }
+        assert_eq!(Colours::default().hdr().standard, Standard::Rec2020);
+        assert_eq!((Depth::Eight.bits(), Depth::Ten.bits(), Depth::Hdr.bits()), (8, 10, 10));
+    }
+
+    #[test]
     fn what_a_client_writes_says_the_standard_and_the_range() {
         assert_eq!(Colours::from_csc_mode(0), Colours::default());
         assert_eq!(Colours::from_csc_mode(1), Colours { standard: Standard::Rec601, full: true });
@@ -281,7 +342,9 @@ mod tests {
             codec: Codec::H264,
             colours: Colours::default(),
             full_colour: false,
+            hdr: false,
         };
+        assert_eq!(ScreenStream::encodable_in_hdr(), Codecs::NONE);
         assert!(ScreenStream::open(wanted).is_err());
     }
 }

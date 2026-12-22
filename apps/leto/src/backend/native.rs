@@ -12,7 +12,7 @@ use std::{
 
 use leto_client::{
     CameraSettings, Client, Service, Shell, StreamSettings,
-    engine::{self, Decodable, ImageFile},
+    engine::{self, Codecs, Decodable, ImageFile},
     input::Input,
     service::{explain, sentence},
 };
@@ -840,14 +840,25 @@ impl Backend {
     pub fn send(&self, mut request: Request) {
         let Ok(service) = &self.service else { return };
         let desk = service.shell();
+        if let Request::Play { choices, .. } = &mut request
+            && choices.hdr != Codecs::NONE
+        {
+            choices.hdr = choices.hdr.shared_with(leto_media::decodable_in_ten_bits());
+            if choices.hdr == Codecs::NONE {
+                log::info!("HDR is not asked for: the graphics card here decodes no ten bits");
+            }
+        }
         if let Request::Play { screen, choices, .. } = &mut request
             && choices.full_colour
         {
             // Better ordinary pictures than none.
             let asked = StreamSettings::chosen(*screen, *choices);
             let hardware = desk.hardware.load(Ordering::Relaxed);
-            choices.full_colour =
-                leto_media::decodes_full_colour(asked.codecs, asked.width, asked.height, hardware);
+            let decodes = |codecs, ten| {
+                let (width, height) = (asked.width, asked.height);
+                leto_media::decodes_full_colour(codecs, width, height, hardware, ten)
+            };
+            choices.full_colour = decodes(asked.codecs, false);
             if !choices.full_colour {
                 log::info!(
                     "a colour for every pixel (4:4:4) is not asked for: the graphics card here \
@@ -855,6 +866,9 @@ impl Backend {
                     asked.width,
                     asked.height
                 );
+            } else if asked.hdr != Codecs::NONE && !decodes(asked.hdr, true) {
+                log::info!("HDR is not asked for: the graphics card here has no 4:4:4 with it");
+                choices.hdr = Codecs::NONE;
             }
         }
         if matches!(request, Request::Play { .. }) {

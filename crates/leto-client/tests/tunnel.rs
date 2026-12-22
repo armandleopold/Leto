@@ -51,6 +51,7 @@ const SMALL: StreamSettings = StreamSettings {
     sound_on_pc: false,
     codecs: Codecs::of(Codec::H264),
     full_colour: false,
+    hdr: Codecs::NONE,
 };
 
 /// A fresh settings folder per test.

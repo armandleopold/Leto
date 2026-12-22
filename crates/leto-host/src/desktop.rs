@@ -86,6 +86,7 @@ impl Screen for Desktop {
             codec: asked.codec,
             colours: Colours::from_csc_mode(asked.csc_mode),
             full_colour: asked.full_colour,
+            hdr: asked.hdr,
         };
         match ScreenStream::open(wanted) {
             Ok(stream) => {
@@ -107,6 +108,10 @@ impl Screen for Desktop {
 
     fn encodes(&self) -> Option<Codecs> {
         Some(encodes())
+    }
+
+    fn encodes_in_hdr(&self) -> Option<Codecs> {
+        Some(ScreenStream::encodable_in_hdr())
     }
 }
 
@@ -168,7 +173,12 @@ impl Pictures for Shots {
             Ok(Some(shot)) => {
                 self.data.clear();
                 self.data.extend_from_slice(shot.data);
-                Some(Picture { keyframe: shot.keyframe, data: &self.data, took: Some(shot.took) })
+                Some(Picture {
+                    keyframe: shot.keyframe,
+                    data: &self.data,
+                    took: Some(shot.took),
+                    hdr: shot.hdr,
+                })
             }
             Ok(None) => None,
             Err(error) => {
@@ -327,6 +337,8 @@ pub fn options(
         // On the desktop of the person signed in, from any paired device.
         files: Some(sharing.files.clone()),
         encodes,
+        // The screen says it itself, where it is this PC's.
+        encodes_in_hdr: Codecs::NONE,
         answer_after: Duration::ZERO,
         waits_for_goodbye: false,
         screen,

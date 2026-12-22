@@ -135,16 +135,31 @@ impl Drop for Shown {
 /// Makes a screen of this `size` when this PC has none, or shows the one
 /// that was made before. `None` when the PC has a screen of its own.
 ///
+/// The screen that was made shows HDR when `hdr` asks for it and Windows
+/// can: the driver has it on Windows 11 24H2 and later, and may on the
+/// Windows before. Windows remembers it from one stream to the next, so a
+/// stream without it switches it off.
+///
 /// # Errors
 ///
 /// Why none could be made, in words.
-pub fn show(size: Size) -> Result<Option<Shown>, String> {
+pub fn show(size: Size, hdr: bool) -> Result<Option<Shown>, String> {
     // Windows changes its screens for a thread on the desktop that takes
     // input only.
     crate::input_desktop::follow();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     let made = kept.show(size, system::Made::there, || always() || !any(), system::Made::new)?;
-    Ok(made.map(|made| Shown { name: made.name().to_owned() }))
+    Ok(made.map(|made| {
+        let name = made.name().to_owned();
+        match crate::hdr::switch(&name, hdr) {
+            Ok(()) if hdr => log::info!("the screen Leto made shows HDR"),
+            Ok(()) => {}
+            // One that shows no HDR has none to switch off either.
+            Err(why) if hdr => log::warn!("the screen Leto made shows no HDR: {why}"),
+            Err(why) => log::debug!("{why}"),
+        }
+        Shown { name }
+    }))
 }
 
 /// Whether a stream gets a screen of its own on any PC: with
@@ -173,7 +188,7 @@ pub fn clear() {
 }
 
 #[cfg(windows)]
-mod system {
+pub(crate) mod system {
     use std::{
         mem, ptr,
         sync::mpsc::{self, RecvTimeoutError},
@@ -434,7 +449,7 @@ mod system {
 
     /// The screens Windows shows at this moment. `None` when it does not
     /// say.
-    fn paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    pub fn paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
         // The screens may change between the two questions.
         for _ in 0..3 {
             let (mut paths, mut modes) = (0, 0);
@@ -506,7 +521,7 @@ mod system {
     }
 
     /// What Windows calls the screen of `path`.
-    fn source_of(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    pub fn source_of(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
         // SAFETY: a plain structure of numbers, for which zeros are fine.
         let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = unsafe { mem::zeroed() };
         source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;

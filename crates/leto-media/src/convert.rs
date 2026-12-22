@@ -1,7 +1,7 @@
 //! Pictures as decoders give them, kept as they are for a graphics card to
 //! turn into pixels, or turned into pixels here.
 
-use crate::{Kept, Picture, full};
+use crate::{Kept, Picture, full, hdr};
 
 /// A decoded picture as the decoders give it, before it is turned into
 /// pixels: a plane of brightness, one byte a pixel, then a plane of colour
@@ -26,6 +26,9 @@ pub struct Planes {
     /// Every pixel has its own colour: the planes are those of a picture
     /// twice as high, laid out as [`crate::full`] says.
     pub full: bool,
+    /// The picture is in HDR: brightness and colours are those of BT.2020,
+    /// in the steps of SMPTE ST 2084 (see `hdr.rs`).
+    pub hdr: bool,
     /// Where the picture is, when it never left the graphics card.
     pub kept: Option<Kept>,
     /// The decoder showed the picture itself, straight on the screen:
@@ -64,11 +67,16 @@ impl Planes {
 
     /// Turns the picture into `picture`, reusing its memory.
     pub fn to_rgba(&self, picture: &mut Picture) -> bool {
-        if self.full { self.full_to_rgba(picture) } else { nv12_to_rgba(&self.as_nv12(), picture) }
+        if self.full || self.hdr {
+            self.each_to_rgba(picture)
+        } else {
+            nv12_to_rgba(&self.as_nv12(), picture)
+        }
     }
 
-    /// [`Self::to_rgba`] for a picture with a colour for every pixel.
-    fn full_to_rgba(&self, picture: &mut Picture) -> bool {
+    /// [`Self::to_rgba`] for a picture with a colour for every pixel, or in
+    /// HDR: one pixel at a time.
+    fn each_to_rgba(&self, picture: &mut Picture) -> bool {
         let tall = Nv12 { height: self.luma_rows(), ..self.as_nv12() };
         if !tall.fits() {
             return false;
@@ -79,8 +87,19 @@ impl Planes {
         picture.rgba.resize(self.width * self.height * 4, 0);
         for (y, out) in picture.rgba.chunks_exact_mut(self.width * 4).enumerate() {
             for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
-                let [u, v] = full::colour_at(size, self.stride, &self.luma, &self.chroma, (x, y));
-                pixel.copy_from_slice(&Tint::new(u, v).rgba(self.luma[y * self.stride + x]));
+                let [u, v] = if self.full {
+                    full::colour_at(size, self.stride, &self.luma, &self.chroma, (x, y))
+                } else {
+                    let at = y / 2 * self.stride + x / 2 * 2;
+                    [self.chroma[at], self.chroma[at + 1]]
+                };
+                let bright = self.luma[y * self.stride + x];
+                if self.hdr {
+                    pixel[..3].copy_from_slice(&hdr::to_screen([bright, u, v]));
+                    pixel[3] = 255;
+                } else {
+                    pixel.copy_from_slice(&Tint::new(u, v).rgba(bright));
+                }
             }
         }
         true
@@ -104,6 +123,7 @@ impl Planes {
         self.luma.clear();
         self.chroma.clear();
         self.full = false;
+        self.hdr = false;
         self.kept = None;
         self.shown = false;
         self.luma.reserve(self.stride * height);
@@ -121,6 +141,7 @@ impl Planes {
         self.luma.clear();
         self.chroma.clear();
         self.full = false;
+        self.hdr = false;
         self.kept = Some(kept);
         self.shown = false;
     }
@@ -136,6 +157,7 @@ impl Planes {
         self.luma.clear();
         self.chroma.clear();
         self.full = false;
+        self.hdr = false;
         self.kept = None;
         self.shown = true;
     }
@@ -328,6 +350,22 @@ mod tests {
         assert_eq!(&picture.rgba[..8], &[128, 128, 128, 255, 128, 128, 128, 255]);
         assert_eq!(&picture.rgba[8..12], &[200, 29, 30, 255]);
         assert_eq!(&picture.rgba[12..16], &[128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn a_picture_in_hdr_is_brought_down_to_the_screen() {
+        // Paper, in HDR: far from white were it read as an ordinary picture.
+        let (luma, chroma) = plain(2, 4, [143, 128, 128]);
+        let source = Nv12 { width: 4, height: 2, stride: 4, luma: &luma, chroma: &chroma };
+        let (mut planes, mut picture) = (Planes::default(), Picture::default());
+        assert!(planes.copy_nv12(&source));
+        planes.hdr = true;
+        assert!(planes.to_rgba(&mut picture));
+        assert_eq!(picture.rgba.len(), 4 * 2 * 4);
+        assert!(picture.rgba.iter().all(|&part| part > 225), "{:?}", &picture.rgba[..4]);
+        // The next picture says anew what it is.
+        assert!(planes.copy_nv12(&source));
+        assert!(!planes.hdr);
     }
 
     #[test]

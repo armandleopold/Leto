@@ -9,6 +9,11 @@
 //! screens Windows keeps to itself, where it asks for a password or for an
 //! administrator. While one of those is up, the screen cannot be captured
 //! by an ordinary program, and the last picture stays.
+//!
+//! A screen in HDR is handed over in sixteen bits for each colour, to a
+//! program that asks for it: numbers that grow as light does, where 1 is
+//! 80 candelas a square metre and more is brighter than that. To others
+//! Windows gives eight bits, with what is brighter than white cut off.
 
 use std::{
     thread,
@@ -31,15 +36,17 @@ use windows::{
                 ID3D11DeviceContext, ID3D11Multithread, ID3D11ShaderResourceView, ID3D11Texture2D,
             },
             Dxgi::{
-                Common::DXGI_FORMAT, CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST,
-                DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-                DXGI_OUTPUT_DESC, IDXGIAdapter1, IDXGIDevice1, IDXGIFactory1, IDXGIOutput,
-                IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+                Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT},
+                CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_INVALID_CALL,
+                DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTPUT_DESC, IDXGIAdapter1,
+                IDXGIDevice1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5,
+                IDXGIOutputDuplication, IDXGIResource,
             },
             Gdi::{
                 RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
             },
         },
+        UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
     },
     core::Interface,
 };
@@ -185,11 +192,58 @@ pub fn ready(device: &ID3D11Device) {
     }
 }
 
+/// What Windows hands the pictures of `output` through, and whether they
+/// come in HDR: when it is taken, and the screen shows it.
+fn duplicated(
+    device: &ID3D11Device,
+    output: &IDXGIOutput1,
+    takes_hdr: bool,
+) -> windows::core::Result<(IDXGIOutputDuplication, bool)> {
+    if takes_hdr
+        && let Ok(newer) = output.cast::<IDXGIOutput5>()
+        // Asked of Windows each time: what `output` itself says is what was
+        // true when it was found.
+        // SAFETY: a plain question.
+        && unsafe { output.GetDesc() }.is_ok_and(|about| leto_system::hdr::of_screen(&called(&about)))
+    {
+        // Eight bits too, which Windows wants among them.
+        let taken = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
+        // SAFETY: a plain call into the screen. Windows answers a thread
+        // that knows of screens with large text only, and it is made one
+        // for the length of the call.
+        let found = unsafe {
+            let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let found = newer.DuplicateOutput1(device, 0, &taken);
+            if !before.is_invalid() {
+                SetThreadDpiAwarenessContext(before);
+            }
+            found
+        };
+        match found {
+            Ok(duplication) => {
+                // SAFETY: a plain question.
+                let given = unsafe { duplication.GetDesc() }.ModeDesc.Format;
+                log::info!("the screen shows HDR, and is captured in {given:?}");
+                return Ok((duplication, true));
+            }
+            Err(error) => {
+                log::warn!("the screen is not handed over in HDR: {}", error.message());
+            }
+        }
+    }
+    // SAFETY: a plain call into the screen.
+    unsafe { output.DuplicateOutput(device) }.map(|duplication| (duplication, false))
+}
+
 /// The screen being captured.
 pub struct Capture {
     device: ID3D11Device,
     commands: ID3D11DeviceContext,
     output: IDXGIOutput1,
+    /// HDR is taken where the screen shows it.
+    takes_hdr: bool,
+    /// The screen is handed over in HDR.
+    hdr: bool,
     /// What Windows hands the pictures through. `None` while Windows keeps
     /// the screen, with since when.
     duplication: Option<IDXGIOutputDuplication>,
@@ -220,22 +274,32 @@ struct Own {
 pub struct Seen {
     pub read: ID3D11ShaderResourceView,
     pub size: (u32, u32),
+    /// Its numbers grow as light does: see the top of this file. Those of
+    /// an ordinary picture grow as an eye sees light.
+    pub light: bool,
 }
 
 impl Capture {
     /// Starts capturing `output` with `device`, which is on the card that
-    /// shows it.
-    pub fn new(device: &ID3D11Device, output: &IDXGIOutput1) -> windows::core::Result<Self> {
+    /// shows it: in HDR while the screen shows it, for one that
+    /// `takes_hdr`.
+    pub fn new(
+        device: &ID3D11Device,
+        output: &IDXGIOutput1,
+        takes_hdr: bool,
+    ) -> windows::core::Result<Self> {
         // Windows may show the desktop where it asks for a password, or
         // for an administrator: a host that runs as the system captures it.
         leto_system::input_desktop::follow();
         // SAFETY: plain calls into the device and the screen.
         unsafe {
-            let duplication = output.DuplicateOutput(device)?;
+            let (duplication, hdr) = duplicated(device, output, takes_hdr)?;
             Ok(Self {
                 device: device.clone(),
                 commands: device.GetImmediateContext()?,
                 output: output.clone(),
+                takes_hdr,
+                hdr,
                 duplication: Some(duplication),
                 kept_since: None,
                 holding: false,
@@ -245,6 +309,11 @@ impl Capture {
                 nudged: false,
             })
         }
+    }
+
+    /// Whether the screen is handed over in HDR at this moment.
+    pub const fn hdr(&self) -> bool {
+        self.hdr
     }
 
     /// The next picture of the screen, waiting up to `patience` for the
@@ -353,10 +422,10 @@ impl Capture {
         // Windows took it to show another desktop, which a host that runs
         // as the system follows.
         leto_system::input_desktop::follow();
-        // SAFETY: a plain call into the screen.
-        match unsafe { self.output.DuplicateOutput(&self.device) } {
-            Ok(duplication) => {
+        match duplicated(&self.device, &self.output, self.takes_hdr) {
+            Ok((duplication, hdr)) => {
                 self.duplication = Some(duplication);
+                self.hdr = hdr;
                 self.kept_since = None;
                 Ok(())
             }
@@ -375,12 +444,13 @@ impl Capture {
         unsafe {
             picture.GetDesc(&mut like);
             let size = (like.Width, like.Height);
+            let light = like.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
             if like.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0 {
                 let mut read = None;
                 if self.device.CreateShaderResourceView(picture, None, Some(&mut read)).is_ok()
                     && let Some(read) = read
                 {
-                    return Ok(Seen { read, size });
+                    return Ok(Seen { read, size, light });
                 }
             }
             // Not as it is: the card copies it into one that is.
@@ -404,7 +474,7 @@ impl Capture {
             }
             let own = self.own.as_ref().ok_or_else(none)?;
             self.commands.CopyResource(&own.texture, picture);
-            Ok(Seen { read: own.read.clone(), size })
+            Ok(Seen { read: own.read.clone(), size, light })
         }
     }
 }

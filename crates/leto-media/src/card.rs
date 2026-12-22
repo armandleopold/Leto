@@ -20,7 +20,7 @@ use glow::{HasContext as _, PixelUnpackData};
 use crate::kept::android::Seen;
 #[cfg(windows)]
 use crate::kept::windows::Seen;
-use crate::{Error, Kept, Planes};
+use crate::{Error, Kept, Planes, hdr::TO_SCREEN};
 
 type Gl = glow::Context;
 type Program = <Gl as glow::HasContext>::Program;
@@ -39,7 +39,8 @@ void main() {
 ";
 
 /// BT.601 in limited range, as `convert.rs` has it in 256ths: brightness
-/// goes from 16 to 235, and each colour from 16 to 240 around 128.
+/// goes from 16 to 235, and each colour from 16 to 240 around 128. The
+/// numbers are in `on_screen`, with those of HDR (`hdr.rs`).
 ///
 /// A colour serves two pixels across and two down. An encoder puts it where
 /// the left one of the two is, and halfway between the two rows: that is
@@ -55,15 +56,8 @@ uniform sampler2D chroma;
 in vec2 place;
 out vec4 colour;
 void main() {
-    float y = 1.1641 * (texture(luma, place).r - 16.0 / 255.0);
     vec2 half_a_pixel = vec2(0.5 / float(textureSize(luma, 0).x), 0.0);
-    vec2 c = texture(chroma, place + half_a_pixel).rg - 128.0 / 255.0;
-    colour = vec4(
-        y + 1.5977 * c.y,
-        y - 0.3906 * c.x - 0.8125 * c.y,
-        y + 2.0156 * c.x,
-        1.0
-    );
+    colour = on_screen(texture(luma, place).r, texture(chroma, place + half_a_pixel).rg);
 }
 ";
 
@@ -96,20 +90,13 @@ void main() {
     vec2 spot = place * vec2(size);
     // Not past the last row of brightness: colours start below it.
     vec2 within = min(spot, vec2(size) - 0.5) / vec2(size.x, size.y * 2);
-    float y = 1.1641 * (texture(luma, within).r - 16.0 / 255.0);
     vec2 corner = floor(spot - 0.5);
     vec2 part = spot - 0.5 - corner;
     ivec2 first = ivec2(corner);
     vec2 above = mix(colour_at(first, size), colour_at(first + ivec2(1, 0), size), part.x);
     vec2 below =
         mix(colour_at(first + ivec2(0, 1), size), colour_at(first + ivec2(1, 1), size), part.x);
-    vec2 c = mix(above, below, part.y) - 128.0 / 255.0;
-    colour = vec4(
-        y + 1.5977 * c.y,
-        y - 0.3906 * c.x - 0.8125 * c.y,
-        y + 2.0156 * c.x,
-        1.0
-    );
+    colour = on_screen(texture(luma, within).r, mix(above, below, part.y));
 }
 ";
 
@@ -147,6 +134,8 @@ pub struct Card {
     of_full: Program,
     /// The picture in the textures is one.
     full: bool,
+    /// It is in HDR.
+    hdr: bool,
     corners: VertexArray,
     /// One byte of brightness a pixel.
     luma: Texture,
@@ -194,8 +183,8 @@ impl Card {
         } else {
             None
         };
-        let of_full = program(gl, FRAGMENT_OF_FULL)?;
-        let program = program(gl, FRAGMENT)?;
+        let of_full = program(gl, &format!("{TO_SCREEN}{FRAGMENT_OF_FULL}"))?;
+        let program = program(gl, &format!("{TO_SCREEN}{FRAGMENT}"))?;
         // SAFETY: plain calls into the context, which is current on this
         // thread, with names it gave.
         unsafe {
@@ -223,6 +212,7 @@ impl Card {
                 program,
                 of_full,
                 full: false,
+                hdr: false,
                 corners,
                 luma,
                 chroma,
@@ -329,6 +319,7 @@ impl Card {
         }
         self.size = Some((width, height));
         self.full = planes.full;
+        self.hdr = planes.hdr;
         #[cfg(any(windows, target_os = "android"))]
         {
             self.stays = false;
@@ -452,7 +443,10 @@ impl Card {
         // SAFETY: plain calls into the context, current on this thread, with
         // names it gave.
         unsafe {
-            gl.use_program(Some(if self.full { self.of_full } else { self.program }));
+            let program = if self.full { self.of_full } else { self.program };
+            gl.use_program(Some(program));
+            let hdr = gl.get_uniform_location(program, "hdr");
+            gl.uniform_1_i32(hdr.as_ref(), i32::from(self.hdr));
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.chroma));
             gl.active_texture(glow::TEXTURE0);

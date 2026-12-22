@@ -164,6 +164,9 @@ pub struct Options {
     /// it. Whichever the client asks for, the pictures are H.264: enough to
     /// see what a client chooses, as [`StreamReport::codec`] tells.
     pub encodes: Codecs,
+    /// Those of them the host says it encodes in HDR, with ten bits for each
+    /// number: H.265 and AV1 have such pictures, H.264 has none.
+    pub encodes_in_hdr: Codecs,
     /// How long the host waits before answering a question over HTTP or
     /// HTTPS, as a PC far away seems to.
     pub answer_after: Duration,
@@ -270,6 +273,7 @@ impl Default for Options {
             camera: Some((1920, 1080)),
             files: None,
             encodes: Codecs::of(Codec::H264),
+            encodes_in_hdr: Codecs::NONE,
             answer_after: Duration::ZERO,
             real_ports: false,
             waits_for_goodbye: false,
@@ -517,6 +521,16 @@ impl Shared {
     /// The codecs offered now.
     fn encodes(&self) -> Codecs {
         self.options.screen.encodes().unwrap_or(self.options.encodes)
+    }
+
+    /// Those of them offered in HDR now.
+    fn encodes_in_hdr(&self) -> Codecs {
+        let options = &self.options;
+        options
+            .screen
+            .encodes_in_hdr()
+            .unwrap_or(options.encodes_in_hdr)
+            .shared_with(self.encodes())
     }
 
     /// The apps to list, read again: the PC's owner may have set up
@@ -1570,7 +1584,7 @@ fn respond(
                 shared.id,
                 shared.https_port,
                 shared.http_port,
-                codec_mode_support(shared.encodes()),
+                codec_mode_support(shared.encodes(), shared.encodes_in_hdr()),
                 u8::from(authorized),
                 running.unwrap_or(0),
                 if running.is_some() { "SUNSHINE_SERVER_BUSY" } else { "SUNSHINE_SERVER_FREE" },
@@ -1613,6 +1627,10 @@ fn respond(
              <ID>114514</ID></App>")
         }
         "/applist" if secure => {
+            // As Sunshine says it: what the PC encodes, whatever the app.
+            // Moonlight asks for no HDR from an app that is not said to
+            // have it.
+            let in_hdr = shared.encodes_in_hdr() != Codecs::NONE;
             let apps: String = shared
                 .apps_now()
                 .iter()
@@ -1620,7 +1638,7 @@ fn respond(
                     format!(
                         "<App><IsHdrSupported>{}</IsHdrSupported><AppTitle>{}</AppTitle>\
                          <ID>{}</ID></App>",
-                        u8::from(app.hdr),
+                        u8::from(app.hdr || in_hdr),
                         escaped(&app.title),
                         app.id
                     )
@@ -1709,6 +1727,7 @@ fn launch(
         microphone: shared.options.microphone,
         camera: shared.cameras.clone(),
         encodes: shared.encodes(),
+        encodes_in_hdr: shared.encodes_in_hdr(),
         steered: shared.options.steered(),
         full_colour: shared.options.in_full_colour() && query.get("letoFullColour") == Some(&"1"),
         losing: Arc::clone(&shared.losing),
@@ -1765,15 +1784,22 @@ fn launch(
 }
 
 /// The codecs a host encodes, as `serverinfo` says them: bits of
-/// `ServerCodecModeSupport`, 8-bit ones only.
-fn codec_mode_support(encodes: Codecs) -> u32 {
+/// `ServerCodecModeSupport`, with one more for each of those it encodes
+/// `in_hdr`.
+fn codec_mode_support(encodes: Codecs, in_hdr: Codecs) -> u32 {
     // H.264 as the stand-in has always said it.
     let mut bits = 0b11;
     if encodes.contains(Codec::H265) {
         bits |= 1 << 8;
     }
+    if in_hdr.contains(Codec::H265) {
+        bits |= 1 << 9;
+    }
     if encodes.contains(Codec::Av1) {
         bits |= 1 << 16;
+    }
+    if in_hdr.contains(Codec::Av1) {
+        bits |= 1 << 17;
     }
     bits
 }

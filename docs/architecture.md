@@ -376,7 +376,7 @@ What this first version does, and what it leaves for later:
   the size the PC sends leaves the stream without pictures, and the screen
   says why instead of waiting.
 - Leto asks the PC for BT.601 colours in limited range, in standard dynamic
-  range. HDR comes with the decoders that can show it.
+  range, or in HDR where the screen here shows it: see [HDR](#hdr).
 - A stream waits a few milliseconds at a time in many places: the engine
   for packets, the decoder for the graphics card, the sound for its queue.
   Windows wakes such a wait on the ticks of its clock, 15.6 ms apart unless
@@ -473,6 +473,43 @@ as ever; the shader that draws it puts each colour back on its pixel.
 The statistics say "4:4:4" or "4:2:0", after what the pictures hold and not
 what was asked. The stand-in host's test card has stripes one pixel wide in
 its top left corner: red and blue in 4:4:4, purple in 4:2:0.
+
+### HDR
+
+A screen that shows HDR has brighter lights and more colours than an ordinary
+picture can say. Such a picture is written with ten bits for each number
+instead of eight, in the colours of BT.2020 along the PQ curve. "HDR", on by
+default, asks for it. So far it is for Windows on both sides.
+
+- The client asks only while the screen its window is on shows HDR
+  (`leto_system::hdr`), and only in a codec its graphics card decodes with ten
+  bits: H.265 or AV1. The host says in `ServerCodecModeSupport` which of them
+  it encodes that way. When there is one, the client offers nothing better
+  that has no HDR. All of this is the protocol of Moonlight, so it works with
+  Sunshine and Apollo too, and a Moonlight gets HDR from Leto's own host.
+- Leto's own host sends HDR while its screen shows it. It does not switch the
+  screens of the PC, which are their owner's. The screen it makes itself, on a
+  PC that has none, is switched as the device asks. It is made by a driver that
+  promises HDR on Windows 11 24H2 and later only.
+- The host captures the light of an HDR screen (`DuplicateOutput1`, sixteen
+  bits for each colour), writes it as BT.2020 and PQ, and has NVENC encode it
+  as Main 10. The encoders of the other cards are not asked: a PC without one
+  of NVIDIA offers no HDR.
+- A screen that starts or stops showing HDR does so in the stream as well. The
+  host makes its next picture a whole one, and tells the client with the
+  control message of Sunshine. When the screen shows none, a client that asked
+  for HDR gets ordinary pictures of ten bits.
+- The client shows it straight on the screen from the graphics card. A picture
+  that goes through the interface instead gets its lights brought down to what
+  an ordinary screen shows.
+- It goes together with a colour for every pixel, in the same pictures twice
+  as high. A card that decodes that size in eight bits and not in ten gets the
+  colours, without HDR.
+
+The statistics say "HDR" while the pictures are in it. The pipeline checks the
+numbers on Windows' card made of software, what NVENC is asked with the stand-in
+driver, and what both sides agree on with the stand-in host. No real screen has
+shown it yet.
 
 ### What goes first
 
@@ -1133,8 +1170,8 @@ pairs with as with a Sunshine. It is made of four parts.
   brightness and colours (NV12) at the size the device asked for, fitted in
   the middle when the shapes differ (`convert.rs`), in the colours the
   device asked for (`encoderCscMode`; BT.2020 goes with pictures of ten
-  bits, which are not made yet, and BT.709 is given in its place, as
-  Sunshine and Apollo do), and an encoder takes it from there, with the
+  bits, and BT.709 is given in its place in the others, as Sunshine and
+  Apollo do), and an encoder takes it from there, with the
   picture never leaving the card. On a card of NVIDIA that is the
   card's own encoder, spoken to itself (NVENC, `nvenc.rs`, described
   below). On the other cards, and when that one fails, it is an encoder of
@@ -1480,8 +1517,9 @@ What it does not do yet:
 - Capture the screens Windows keeps to itself, where it asks for a password
   or for an administrator, unless Leto's service streams the PC: the last
   picture stays, and the screen is asked for again every second.
-- Make a screen for a device, HDR, surround sound, or more than the main
+- Make a screen for a device, surround sound, or more than the main
   screen.
+- Encode HDR on a card that is not NVIDIA's.
 - Let a device do less than everything. Apollo grants what a device may
   see, hear and control one by one; here a paired device sees the screen,
   hears the PC, uses its keyboard, its mouse and its gamepads, and sends it

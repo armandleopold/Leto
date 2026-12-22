@@ -10,6 +10,10 @@
 //! and otherwise one of Media Foundation (`encode.rs`). With the encoder
 //! of the card the picture never leaves it. With Microsoft's encoder, on
 //! the processor, it is read back to memory first.
+//!
+//! A device that takes HDR is sent it while the screen shows it, by the
+//! encoder of NVIDIA alone. The screen may start or stop showing HDR on
+//! the way: the pictures follow, in ten bits all along.
 
 use std::{
     collections::VecDeque,
@@ -33,7 +37,7 @@ use self::{
 };
 use crate::{
     Error,
-    screen::{Colours, Shot, Wanted},
+    screen::{Colours, Depth, Shot, Wanted},
 };
 
 mod capture;
@@ -51,13 +55,21 @@ enum Encoder {
 }
 
 impl Encoder {
-    fn new(device: &ID3D11Device, wanted: &Wanted) -> Result<Self, Error> {
+    fn new(device: &ID3D11Device, wanted: &Wanted, depth: Depth) -> Result<Self, Error> {
+        let ten = depth != Depth::Eight;
         // Only once the card was seen to encode two pictures that way.
-        if nvenc::tried() && nvenc::proven(device, wanted.codec) {
-            match nvenc::Encoder::new(device, wanted) {
+        if nvenc::tried() && nvenc::proven(device, (wanted.codec, ten)) {
+            match nvenc::Encoder::new(device, wanted, depth) {
                 Ok(encoder) => return Ok(Self::Nvidia(encoder)),
                 Err(error) => log::warn!("{error}: it is left alone for this stream"),
             }
+        }
+        if ten {
+            return Err(Error::Screen(format!(
+                "{} in ten bits is encoded by NVIDIA's own encoder alone, which does not encode \
+                 it here",
+                wanted.codec.name()
+            )));
         }
         if wanted.codec == Codec::Av1 && av1() != Av1::Anything {
             return Err(Error::Screen(
@@ -204,6 +216,7 @@ const TRIED: Wanted = Wanted {
     codec: Codec::H264,
     colours: Colours { standard: crate::screen::Standard::Rec601, full: false },
     full_colour: false,
+    hdr: false,
 };
 
 /// The codecs this PC encodes its screen in. Each encoder is started once
@@ -211,12 +224,23 @@ const TRIED: Wanted = Wanted {
 /// moment, or encodes nothing, is asked again the next time: it may by
 /// then. AV1 is no longer among them once it failed in a stream.
 pub fn encodable() -> Codecs {
-    static FOUND: Mutex<Codecs> = Mutex::new(Codecs::NONE);
+    found().0
+}
+
+/// Those of them it encodes in HDR: with the encoder of NVIDIA alone, for
+/// as long as that one is not given up.
+pub fn encodable_in_hdr() -> Codecs {
+    if nvenc::tried() { found().1 } else { Codecs::NONE }
+}
+
+/// Both.
+fn found() -> (Codecs, Codecs) {
+    static FOUND: Mutex<(Codecs, Codecs)> = Mutex::new((Codecs::NONE, Codecs::NONE));
     // Held while the encoders are started: whoever asks meanwhile waits
     // for the answer and starts none.
     let mut known = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
-    if *known != Codecs::NONE {
-        return offered(*known);
+    if known.0 != Codecs::NONE {
+        return (offered(known.0), offered(known.1));
     }
     // A PC with none gets one for as long as the encoders are tried.
     let (found, _own) = screen(&TRIED);
@@ -224,23 +248,34 @@ pub fn encodable() -> Codecs {
         Ok((device, _)) => device,
         Err(error) => {
             log::info!("this PC has no screen to share: {}", error.message());
-            return Codecs::NONE;
+            return (Codecs::NONE, Codecs::NONE);
         }
     };
-    let mut found = Codecs::NONE;
+    let (mut found, mut in_hdr) = (Codecs::NONE, Codecs::NONE);
     for codec in Codec::BEST_FIRST {
         if codec == Codec::Av1 && av1() == Av1::Nothing {
             log::info!("LETO_HOST_AV1=0: AV1 is not offered");
             continue;
         }
-        match Encoder::new(&device, &Wanted { codec, ..TRIED }) {
+        match Encoder::new(&device, &Wanted { codec, ..TRIED }, Depth::Eight) {
             Ok(_) => found = found.with(codec),
             Err(error) => log::info!("{error}"),
         }
     }
-    log::info!("this PC encodes its screen as {found:?}");
-    *known = found;
-    offered(found)
+    // Once all of them are known the ordinary way: a card that fails at
+    // more than it can has shown by then what it can.
+    for codec in Codec::BEST_FIRST {
+        if codec != Codec::H264
+            && found.contains(codec)
+            && nvenc::tried()
+            && nvenc::proven(&device, (codec, true))
+        {
+            in_hdr = in_hdr.with(codec);
+        }
+    }
+    log::info!("this PC encodes its screen as {found:?}, and in HDR as {in_hdr:?}");
+    *known = (found, in_hdr);
+    (offered(found), offered(in_hdr))
 }
 
 /// The screen to stream as `wanted`: the main one of this PC, or one made
@@ -254,7 +289,7 @@ fn screen(
         height: wanted.height & !1,
         fps: wanted.fps.clamp(1, 240),
     };
-    let own = virtual_screen::show(size).unwrap_or_else(|why| {
+    let own = virtual_screen::show(size, wanted.hdr).unwrap_or_else(|why| {
         // The black picture of a screen that is not there still says that
         // the PC answers.
         log::warn!("this PC has no screen, and none could be made: {why}");
@@ -285,12 +320,69 @@ impl Noted {
     }
 }
 
+/// What makes the pictures of a stream out of those of the screen.
+struct Works {
+    converter: Converter,
+    encoder: Encoder,
+    /// Pictures of brightness and colours, drawn into in turn.
+    targets: Vec<Target>,
+}
+
+impl Works {
+    /// For pictures as `wanted`, whose sizes are even, of `depth`.
+    fn new(device: &ID3D11Device, wanted: &Wanted, depth: Depth) -> Result<Self, Error> {
+        // A colour for every pixel makes pictures twice as high. Where they
+        // are too high for the codec, or no encoder of the card takes them,
+        // the device gets ordinary ones, and sees it by their height.
+        let tall = Wanted { height: wanted.height * 2, ..*wanted };
+        let mut full = None;
+        if wanted.full_colour {
+            if full_colour_fits(wanted.codec, wanted.width, wanted.height) {
+                match Encoder::new(device, &tall, depth) {
+                    Ok(encoder) if encoder.on_card() => full = Some(encoder),
+                    // The processor is slow enough with half the samples.
+                    Ok(encoder) => log::info!("not by {}", encoder.described()),
+                    Err(error) => log::info!("{error}"),
+                }
+            }
+            log::info!(
+                "{} by {} in {}: {}",
+                wanted.width,
+                wanted.height,
+                wanted.codec.name(),
+                if full.is_some() {
+                    "every pixel is sent its own colour (4:4:4)"
+                } else {
+                    "the card does not encode a colour for every pixel, and the pictures are \
+                     ordinary ones (4:2:0)"
+                }
+            );
+        }
+        let size = (wanted.width, wanted.height);
+        let converter = Converter::new(device, size, wanted.colours, depth, full.is_some())
+            .map_err(|error| failed("the card does not prepare pictures for an encoder", &error))?;
+        let targets = (0..TURNS)
+            .map(|_| converter.target())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| failed("the card has no room for the pictures", &error))?;
+        let encoder = match full {
+            Some(encoder) => encoder,
+            None => Encoder::new(device, wanted, depth)
+                .inspect_err(|error| failing(wanted.codec, error))?,
+        };
+        Ok(Self { converter, encoder, targets })
+    }
+}
+
 /// The main screen, captured and encoded.
 pub struct Shown {
+    device: ID3D11Device,
+    wanted: Wanted,
+    /// What the pictures are made in now.
+    depth: Depth,
     capture: Capture,
     converter: Converter,
     encoder: Encoder,
-    codec: Codec,
     /// Pictures of brightness and colours, drawn into in turn.
     targets: Vec<Target>,
     turn: usize,
@@ -337,9 +429,24 @@ impl Shown {
         let (found, own) = screen(&wanted);
         let (device, output) =
             found.map_err(|error| failed("this PC has no screen to share", &error))?;
-        let capture = Capture::new(&device, &output)
-            .map_err(|error| failed("Windows does not hand over the screen", &error))?;
-        let mut shown = Self::with(&device, capture, wanted)?;
+        let captured = |hdr| {
+            Capture::new(&device, &output, hdr)
+                .map_err(|error| failed("Windows does not hand over the screen", &error))
+        };
+        // A card that does not make pictures of ten bits after all, at this
+        // size perhaps, makes ordinary ones of what Windows then hands over
+        // without HDR.
+        let in_hdr = if wanted.hdr {
+            Self::with(&device, captured(true)?, wanted)
+                .inspect_err(|error| log::warn!("{error}: the stream is without HDR"))
+                .ok()
+        } else {
+            None
+        };
+        let mut shown = match in_hdr {
+            Some(shown) => shown,
+            None => Self::with(&device, captured(false)?, Wanted { hdr: false, ..wanted })?,
+        };
         shown.looked = (own.is_none() && virtual_screen::any()).then(Instant::now);
         shown.own = own;
         Ok(shown)
@@ -353,51 +460,15 @@ impl Shown {
             fps: wanted.fps.clamp(1, 240),
             ..wanted
         };
-        // A colour for every pixel makes pictures twice as high. Where they
-        // are too high for the codec, or no encoder of the card takes them,
-        // the device gets ordinary ones, and sees it by their height.
-        let tall = Wanted { height: wanted.height * 2, ..wanted };
-        let mut full = None;
-        if wanted.full_colour {
-            if full_colour_fits(wanted.codec, wanted.width, wanted.height) {
-                match Encoder::new(device, &tall) {
-                    Ok(encoder) if encoder.on_card() => full = Some(encoder),
-                    // The processor is slow enough with half the samples.
-                    Ok(encoder) => log::info!("not by {}", encoder.described()),
-                    Err(error) => log::info!("{error}"),
-                }
-            }
-            log::info!(
-                "{} by {} in {}: {}",
-                wanted.width,
-                wanted.height,
-                wanted.codec.name(),
-                if full.is_some() {
-                    "every pixel is sent its own colour (4:4:4)"
-                } else {
-                    "the card does not encode a colour for every pixel, and the pictures are \
-                     ordinary ones (4:2:0)"
-                }
-            );
-        }
-        let size = (wanted.width, wanted.height);
-        let converter = Converter::new(device, size, wanted.colours, full.is_some())
-            .map_err(|error| failed("the card does not prepare pictures for an encoder", &error))?;
-        let targets = (0..TURNS)
-            .map(|_| converter.target())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| failed("the card has no room for the pictures", &error))?;
-        let encoder = match full {
-            Some(encoder) => encoder,
-            None => {
-                Encoder::new(device, &wanted).inspect_err(|error| failing(wanted.codec, error))?
-            }
-        };
+        let depth = made_in(wanted.hdr, capture.hdr());
+        let Works { converter, encoder, targets } = Works::new(device, &wanted, depth)?;
         Ok(Self {
+            device: device.clone(),
+            wanted,
+            depth,
             capture,
             converter,
             encoder,
-            codec: wanted.codec,
             targets,
             turn: 0,
             last: None,
@@ -424,6 +495,10 @@ impl Shown {
     /// As [`crate::ScreenStream::set_bitrate`].
     pub fn set_bitrate(&mut self, kbps: u32) -> bool {
         let taken = self.encoder.set_bitrate(kbps);
+        if taken.is_ok() {
+            // For the encoder made next, should the screen change.
+            self.wanted.bitrate_kbps = kbps;
+        }
         if let Err(error) = &taken {
             // Said once: the device asks again and again.
             if !std::mem::replace(&mut self.keeps_its_rate, true) {
@@ -460,6 +535,12 @@ impl Shown {
             .map_err(|error| failed("the screen is no longer handed over", &error))?;
         let captured = Instant::now();
         let again = seen.is_none();
+        let depth = made_in(self.wanted.hdr, self.capture.hdr());
+        if depth != self.depth {
+            self.change_to(depth)?;
+        }
+        // The first picture of an encoder that was changed is whole.
+        let keyframe = keyframe || self.owed;
         if again && self.looked.is_some_and(|looked| looked.elapsed() >= LOOKED_FOR_EVERY) {
             if !virtual_screen::any() {
                 return Err(Error::Screen("the screen of this PC went away".to_owned()));
@@ -469,7 +550,10 @@ impl Shown {
         let turn = match seen {
             Some(seen) => {
                 let turn = self.turn;
-                let drawn = self.converter.draw(&seen.read, seen.size, &self.targets[turn]);
+                let drawn = {
+                    let target = &self.targets[turn];
+                    self.converter.draw(&seen.read, seen.size, seen.light, target)
+                };
                 drop(seen);
                 // Windows has its picture back before the encoder starts.
                 self.capture.release();
@@ -512,7 +596,7 @@ impl Shown {
         };
         if let Err(error) = self.encoder.encode(input, keyframe) {
             if !self.encoder.overtaken() {
-                failing(self.codec, &error);
+                failing(self.wanted.codec, &error);
             }
             return Err(error);
         }
@@ -527,6 +611,27 @@ impl Shown {
         Ok(self.shot())
     }
 
+    /// Makes the pictures in `depth` from now on: the screen started to
+    /// show HDR, or stopped. What the encoder had is lost with it, and the
+    /// next picture is whole.
+    fn change_to(&mut self, depth: Depth) -> Result<(), Error> {
+        log::info!(
+            "the screen {} HDR: the pictures follow",
+            if depth == Depth::Hdr { "shows" } else { "no longer shows" }
+        );
+        let Works { converter, encoder, targets } = Works::new(&self.device, &self.wanted, depth)?;
+        self.converter = converter;
+        self.encoder = encoder;
+        self.targets = targets;
+        self.depth = depth;
+        self.turn = 0;
+        self.last = None;
+        self.planes_of = None;
+        self.captured.clear();
+        self.owed = true;
+        Ok(())
+    }
+
     /// The next encoded picture, if the encoder has one.
     fn shot(&mut self) -> Option<Shot<'_>> {
         if !self.encoder.has_one() {
@@ -535,7 +640,7 @@ impl Shown {
         let took = self.captured.pop_front().map(|captured| captured.elapsed()).unwrap_or_default();
         self.note(took);
         let (keyframe, data) = self.encoder.take()?;
-        Some(Shot { keyframe, data, took })
+        Some(Shot { keyframe, data, took, hdr: self.depth == Depth::Hdr })
     }
 
     /// Counts a picture, and says in the log now and then what they cost.
@@ -565,6 +670,16 @@ impl Shown {
     }
 }
 
+/// What pictures are made in, for a device that takes HDR or not, of a
+/// screen that shows it or not.
+const fn made_in(takes_hdr: bool, shows_hdr: bool) -> Depth {
+    match (takes_hdr, shows_hdr) {
+        (false, _) => Depth::Eight,
+        (true, false) => Depth::Ten,
+        (true, true) => Depth::Hdr,
+    }
+}
+
 fn failed(what: &str, error: &windows::core::Error) -> Error {
     Error::Screen(format!("{what}: {}", error.message()))
 }
@@ -583,7 +698,10 @@ mod tests {
                 D3D11CreateDevice, ID3D11ShaderResourceView,
             },
             Dxgi::{
-                Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+                Common::{
+                    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    DXGI_SAMPLE_DESC,
+                },
                 IDXGIAdapter,
             },
         },
@@ -651,12 +769,23 @@ mod tests {
         size: (u32, u32),
         pixels: &[u8],
     ) -> ID3D11ShaderResourceView {
+        of_bytes(device, size, DXGI_FORMAT_B8G8R8A8_UNORM, size.0 * 4, pixels)
+    }
+
+    /// The same in `format`, with rows of `row` bytes.
+    fn of_bytes(
+        device: &ID3D11Device,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+        row: u32,
+        pixels: &[u8],
+    ) -> ID3D11ShaderResourceView {
         let wanted = D3D11_TEXTURE2D_DESC {
             Width: size.0,
             Height: size.1,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
@@ -665,7 +794,7 @@ mod tests {
         };
         let first = D3D11_SUBRESOURCE_DATA {
             pSysMem: pixels.as_ptr().cast(),
-            SysMemPitch: size.0 * 4,
+            SysMemPitch: row,
             SysMemSlicePitch: 0,
         };
         // SAFETY: a texture described in full, with pixels that live until
@@ -703,10 +832,10 @@ mod tests {
         let device = software_card();
         let shown = screen(&device, (128, 64), RED, BLUE);
         for colours in [Colours::default(), Colours { standard: Standard::Rec709, full: true }] {
-            let mut converter =
-                Converter::new(&device, (64, 32), colours, false).expect("a converter");
+            let mut converter = Converter::new(&device, (64, 32), colours, Depth::Eight, false)
+                .expect("a converter");
             let target = converter.target().expect("a picture to draw into");
-            converter.draw(&shown, (128, 64), &target).expect("the screen is drawn");
+            converter.draw(&shown, (128, 64), false, &target).expect("the screen is drawn");
             let mut planes = Vec::new();
             converter.read(&target, &mut planes).expect("the picture is read back");
             assert_eq!(planes.len(), 64 * 32 * 3 / 2);
@@ -723,15 +852,114 @@ mod tests {
         // Twice as wide as the picture is: black above and below.
         let shown = screen(&device, (128, 32), RED, RED);
         let colours = Colours::default();
-        let mut converter = Converter::new(&device, (64, 64), colours, false).expect("a converter");
+        let mut converter =
+            Converter::new(&device, (64, 64), colours, Depth::Eight, false).expect("a converter");
         let target = converter.target().expect("a picture to draw into");
-        converter.draw(&shown, (128, 32), &target).expect("the screen is drawn");
+        converter.draw(&shown, (128, 32), false, &target).expect("the screen is drawn");
         let mut planes = Vec::new();
         converter.read(&target, &mut planes).expect("the picture is read back");
         let (above, middle) =
             (pixel(&planes, (64, 64), (32, 4)), pixel(&planes, (64, 64), (32, 32)));
         assert!(near(above, colours.of([0, 0, 0])), "{above:?} above the screen");
         assert!(near(middle, colours.of(RED)), "{middle:?} in the screen");
+    }
+
+    /// What an encoder is given for a screen in HDR: white as bright as
+    /// Windows shows paper on the left, and an ordinary red on the right.
+    #[test]
+    fn a_screen_in_hdr_is_written_in_the_steps_of_the_standard() {
+        let device = software_card();
+        // One, two and a half, and none, in sixteen bits.
+        const ONE: u16 = 0x3C00;
+        const PAPER: u16 = 0x4100;
+        let (width, height) = (64u32, 32u32);
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|at| {
+                if at % width < width / 2 { [PAPER, PAPER, PAPER, ONE] } else { [ONE, 0, 0, ONE] }
+            })
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let shown =
+            of_bytes(&device, (width, height), DXGI_FORMAT_R16G16B16A16_FLOAT, width * 8, &pixels);
+        // What BT.2100 says of light in candelas, in the colours of BT.2020.
+        let expected = |light: [f32; 3]| {
+            let steps = light.map(crate::hdr::step_of);
+            Colours::default().hdr().rows(10).map(|[r, g, b, added]| {
+                ((steps[0] * r + steps[1] * g + steps[2] * b + added) * 1023.0).round() as i32
+            })
+        };
+        let paper = expected([200.0; 3]);
+        let red = expected([0.6274 * 80.0, 0.0691 * 80.0, 0.0164 * 80.0]);
+        for full in [false, true] {
+            let size = (width, height);
+            let made = Converter::new(&device, size, Colours::default(), Depth::Hdr, full);
+            let mut converter = match made {
+                Ok(converter) => converter,
+                Err(error) => {
+                    println!("this card of software draws no such pictures: {}", error.message());
+                    return;
+                }
+            };
+            let target = converter.target().expect("a picture to draw into");
+            converter.draw(&shown, size, true, &target).expect("the screen is drawn");
+            let mut planes = Vec::new();
+            converter.read(&target, &mut planes).expect("the picture is read back");
+            let numbers: Vec<i32> = planes
+                .chunks_exact(2)
+                .map(|number| {
+                    let number = u16::from_le_bytes([number[0], number[1]]);
+                    assert_eq!(number & 0x3F, 0, "the ten highest bits alone are used");
+                    i32::from(number >> 6)
+                })
+                .collect();
+            let rows = converter.made().1;
+            assert_eq!(numbers.len(), (width * rows * 3 / 2) as usize);
+            let colours = (width * (rows + 8)) as usize;
+            for (column, expected) in [(8, paper), (56, red)] {
+                let bright = numbers[(width * 8) as usize + column];
+                let found = [bright, numbers[colours + column], numbers[colours + column + 1]];
+                let near = found.iter().zip(expected).all(|(a, b)| (a - b).abs() <= 2);
+                assert!(near, "{found:?} for {expected:?} at {column}, full: {full}");
+            }
+            // And black where the stream starts without a screen.
+            converter.blacken(&target);
+            converter.read(&target, &mut planes).expect("the picture is read back");
+            assert_eq!(u16::from_le_bytes([planes[0], planes[1]]) >> 6, 64);
+        }
+    }
+
+    /// A device that takes HDR is sent ten bits, of a screen that shows
+    /// none too.
+    #[test]
+    fn a_device_that_takes_hdr_is_sent_ten_bits_by_the_encoder_of_nvidia() {
+        let _stood_in = stand_in::in_place(Plan::WORKS);
+        let asked = Wanted { codec: Codec::H265, hdr: true, ..wanted(640, 360) };
+        let Some((_turn, mut shown)) = captured(asked) else { return };
+        println!("made as {:?} by {}", shown.depth, shown.encoder());
+        let started = Instant::now();
+        loop {
+            if let Some(shot) = shown.next(false).expect("the screen is captured") {
+                assert!(shot.keyframe);
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no picture came");
+        }
+        // The screen starts to show HDR on the way, or stops: the pictures
+        // follow, from a whole one on.
+        if shown.depth != Depth::Eight {
+            let other = if shown.depth == Depth::Hdr { Depth::Ten } else { Depth::Hdr };
+            shown.change_to(other).expect("another encoder");
+            assert!(shown.owed && shown.last.is_none());
+            assert!(shown.encoder().contains(if other == Depth::Hdr { "HDR" } else { "ten bits" }));
+        }
+        drop(shown);
+        assert_eq!((stand_in::told().wrong, stand_in::held()), (Vec::new(), Vec::new()));
+
+        // Without that encoder, the pictures are ordinary ones.
+        let _again = stand_in::in_place(Plan { ten: false, ..Plan::WORKS });
+        // It is still the turn of this test to capture the screen.
+        let shown = Shown::open(asked).expect("ordinary pictures");
+        assert_eq!(shown.depth, Depth::Eight);
     }
 
     /// Whether a decoded pixel is the colour `expected`, as nearly as an
@@ -750,13 +978,15 @@ mod tests {
         let wanted = wanted(320, 240);
         let shown = screen(&device, (320, 240), RED, BLUE);
         let mut converter =
-            Converter::new(&device, (320, 240), wanted.colours, false).expect("a converter");
+            Converter::new(&device, (320, 240), wanted.colours, Depth::Eight, false)
+                .expect("a converter");
         let target = converter.target().expect("a picture to draw into");
-        converter.draw(&shown, (320, 240), &target).expect("the screen is drawn");
+        converter.draw(&shown, (320, 240), false, &target).expect("the screen is drawn");
         let mut planes = Vec::new();
         converter.read(&target, &mut planes).expect("the picture is read back");
 
-        let mut encoder = Encoder::new(&device, &wanted).expect("Windows encodes H.264");
+        let mut encoder =
+            Encoder::new(&device, &wanted, Depth::Eight).expect("Windows encodes H.264");
         println!("encoded by {}", encoder.described());
         let mut decoder = VideoDecoder::new().expect("a decoder");
         let mut picture = Picture::default();
@@ -822,11 +1052,11 @@ mod tests {
         let pixels: Vec<u8> = screen.iter().flat_map(|&[r, g, b]| [b, g, r, 255]).collect();
         let shown = of_pixels(&device, (width, height), &pixels);
         let colours = Colours::default();
-        let mut converter =
-            Converter::new(&device, (width, height), colours, true).expect("a converter");
+        let mut converter = Converter::new(&device, (width, height), colours, Depth::Eight, true)
+            .expect("a converter");
         assert_eq!(converter.made(), (width, height * 2));
         let target = converter.target().expect("a picture to draw into");
-        converter.draw(&shown, (width, height), &target).expect("the screen is drawn");
+        converter.draw(&shown, (width, height), false, &target).expect("the screen is drawn");
         let mut found = Vec::new();
         converter.read(&target, &mut found).expect("the picture is read back");
 
@@ -853,7 +1083,7 @@ mod tests {
         let (bright, below) = luma.split_at((width * height) as usize);
         assert!(bright.iter().all(|&value| value.abs_diff(16) <= 1));
         assert!(below.iter().chain(colour).all(|&value| value.abs_diff(128) <= 1));
-        converter.draw(&shown, (width * 2, height), &target).expect("the screen is drawn");
+        converter.draw(&shown, (width * 2, height), false, &target).expect("the screen is drawn");
         converter.read(&target, &mut found).expect("the picture is read back");
         assert!(found[0].abs_diff(16) <= 1, "{} above the screen", found[0]);
         let under = (width * (height + 1)) as usize;
@@ -867,14 +1097,15 @@ mod tests {
         let shown = stripes(&device, size);
         let ordinary = Wanted { bitrate_kbps: 20_000, ..wanted(size.0, size.1) };
         let decoded = |full: bool| {
-            let mut converter =
-                Converter::new(&device, size, ordinary.colours, full).expect("a converter");
+            let mut converter = Converter::new(&device, size, ordinary.colours, Depth::Eight, full)
+                .expect("a converter");
             let target = converter.target().expect("a picture to draw into");
-            converter.draw(&shown, size, &target).expect("the screen is drawn");
+            converter.draw(&shown, size, false, &target).expect("the screen is drawn");
             let mut planes = Vec::new();
             converter.read(&target, &mut planes).expect("the picture is read back");
             let made = Wanted { height: converter.made().1, ..ordinary };
-            let mut encoder = Encoder::new(&device, &made).expect("Windows encodes H.264");
+            let mut encoder =
+                Encoder::new(&device, &made, Depth::Eight).expect("Windows encodes H.264");
             let mut decoder = VideoDecoder::for_full_colour(Codec::H264, size.0, size.1, 30, false)
                 .expect("a decoder");
             let mut picture = Picture::default();
@@ -1044,15 +1275,15 @@ mod tests {
     fn the_encoder_of_nvidia_is_used_once_it_proved_itself_and_left_alone_once_it_keeps_failing() {
         let device = software_card();
         let wanted = wanted(640, 360);
-        let converter =
-            Converter::new(&device, (640, 360), wanted.colours, false).expect("a converter");
+        let converter = Converter::new(&device, (640, 360), wanted.colours, Depth::Eight, false)
+            .expect("a converter");
         let targets: Vec<_> =
             (0..TURNS).map(|_| converter.target().expect("a picture to draw into")).collect();
         let _stood_in = stand_in::in_place(Plan::WORKS);
 
         // It is tried with two pictures, then given those of the stream,
         // which are drawn into in turn.
-        let mut encoder = Encoder::new(&device, &wanted).expect("an encoder");
+        let mut encoder = Encoder::new(&device, &wanted, Depth::Eight).expect("an encoder");
         assert!(matches!(encoder, Encoder::Nvidia(_)), "{}", encoder.described());
         assert!(encoder.on_card());
         for number in 0..6 {
@@ -1069,14 +1300,14 @@ mod tests {
         assert_eq!(asked("nvEncRegisterResource"), 1 + TURNS);
 
         // The next stream does not try it again.
-        drop(Encoder::new(&device, &wanted).expect("an encoder"));
+        drop(Encoder::new(&device, &wanted, Depth::Eight).expect("an encoder"));
         assert_eq!(asked("nvEncInitializeEncoder"), 3);
 
         // A card that no longer says when the second picture of a stream
         // is encoded: the stream ends there, and is started again.
         stand_in::now(Plan { late: Some(1), ..Plan::WORKS });
         for failures in 0..3 {
-            let mut encoder = Encoder::new(&device, &wanted).expect("an encoder");
+            let mut encoder = Encoder::new(&device, &wanted, Depth::Eight).expect("an encoder");
             assert!(
                 matches!(encoder, Encoder::Nvidia(_)),
                 "after {failures} failures: {}",
@@ -1092,7 +1323,7 @@ mod tests {
         // own encoders are used from then on, whatever the driver would
         // answer now.
         stand_in::now(Plan::WORKS);
-        let encoder = Encoder::new(&device, &wanted).expect("Windows encodes H.264");
+        let encoder = Encoder::new(&device, &wanted, Depth::Eight).expect("Windows encodes H.264");
         assert!(matches!(encoder, Encoder::Windows(_)), "{}", encoder.described());
         assert_eq!(asked("nvEncInitializeEncoder"), 6);
         drop(encoder);
@@ -1103,15 +1334,15 @@ mod tests {
     fn a_card_kept_busy_by_a_game_loses_neither_its_encoder_nor_av1() {
         let device = software_card();
         let wanted = Wanted { codec: Codec::Av1, ..wanted(640, 360) };
-        let converter =
-            Converter::new(&device, (640, 360), wanted.colours, false).expect("a converter");
+        let converter = Converter::new(&device, (640, 360), wanted.colours, Depth::Eight, false)
+            .expect("a converter");
         let target = converter.target().expect("a picture to draw into");
         // Late once the stream has run for a while, more often than an
         // encoder may fail.
         let late = nvenc::SETTLED;
         let _stood_in = stand_in::in_place(Plan { late: Some(late), ..Plan::WORKS });
         for time in 0..4 {
-            let mut encoder = Encoder::new(&device, &wanted).expect("an encoder");
+            let mut encoder = Encoder::new(&device, &wanted, Depth::Eight).expect("an encoder");
             assert!(matches!(encoder, Encoder::Nvidia(_)), "{}", encoder.described());
             for number in 0..late {
                 encoder
@@ -1190,13 +1421,13 @@ mod tests {
         let device = software_card();
         let wanted = Wanted { codec: Codec::Av1, ..wanted(640, 360) };
         let _stood_in = stand_in::in_place(Plan::WORKS);
-        let encoder = Encoder::new(&device, &wanted).expect("an encoder");
+        let encoder = Encoder::new(&device, &wanted, Depth::Eight).expect("an encoder");
         assert!(matches!(encoder, Encoder::Nvidia(_)), "{}", encoder.described());
         drop(encoder);
 
         // One that no longer starts leaves it to nobody.
         stand_in::now(Plan { refuses: Some("nvEncInitializeEncoder"), ..Plan::WORKS });
-        let error = Encoder::new(&device, &wanted).err().expect("no encoder of AV1");
+        let error = Encoder::new(&device, &wanted, Depth::Eight).err().expect("no encoder of AV1");
         assert!(error.to_string().contains("AV1 is encoded by NVIDIA"), "{error}");
     }
 

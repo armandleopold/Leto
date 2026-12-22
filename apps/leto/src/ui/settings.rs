@@ -12,8 +12,8 @@ use super::{tunnel, widgets};
 use crate::{
     input::{HAS_POINTER, MOUSE_SPEEDS, Shortcut},
     settings::{
-        CODECS, Capture, Decoder, FRAME_RATES, FULL_COLOUR, Look, RESOLUTIONS, SCALES, Settings,
-        codec_name,
+        CODECS, Capture, Decoder, FRAME_RATES, FULL_COLOUR, HDR, Look, RESOLUTIONS, SCALES,
+        Settings, codec_name,
     },
     state::TunnelForm,
     theme,
@@ -463,6 +463,14 @@ pub fn picture(
                          cards. Counts from the next stream.";
             row(ui, "Full colour (4:4:4)", about, SWITCH_WIDTH, |ui| {
                 widgets::switch(ui, &mut settings.full_colour, "Full colour (4:4:4)");
+            });
+        }
+
+        if HDR {
+            let about = "While this screen shows HDR, the PC is asked for it too. From a PC shared \
+                         by Leto it takes an NVIDIA graphics card. Counts from the next stream.";
+            row(ui, "HDR", about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut settings.hdr, "HDR");
             });
         }
 

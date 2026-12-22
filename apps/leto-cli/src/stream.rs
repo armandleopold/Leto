@@ -89,6 +89,8 @@ struct Report {
     decoded_on_graphics_card: bool,
     /// Every pixel came with its own colour (4:4:4).
     full_colour: bool,
+    /// The last picture was in HDR.
+    hdr: bool,
     decoder_problem: Option<String>,
     video_kbps: u64,
     sound_packets: u64,
@@ -219,6 +221,7 @@ pub fn play(
         codec: decoding.codec.map(Codec::name),
         decoded_on_graphics_card: decoding.on_graphics_card,
         full_colour: decoding.full_colour,
+        hdr: tally.hdr,
         decoder_problem: decoding.problem.clone(),
         video_kbps: kbps(tally.video_bytes),
         sound_packets: tally.audio_packets,
@@ -272,12 +275,13 @@ pub fn play(
                 report.codec.unwrap_or("an unknown codec")
             ),
             None => format!(
-                "       in {}, decoded {} of them as {}x{}{} on the {}, could not decode {}",
+                "       in {}, decoded {} of them as {}x{}{}{} on the {}, could not decode {}",
                 report.codec.unwrap_or("an unknown codec"),
                 report.pictures_decoded,
                 report.decoded_width,
                 report.decoded_height,
                 if report.full_colour { " in 4:4:4" } else { "" },
+                if report.hdr { " in HDR" } else { "" },
                 if report.decoded_on_graphics_card { "graphics card" } else { "processor" },
                 report.pictures_undecodable
             ),
@@ -534,8 +538,10 @@ struct Decoder<V> {
 
 impl<V: VideoSink> VideoSink for Decoder<V> {
     fn setup(&mut self, setup: VideoSetup) {
-        let VideoSetup { codec, width, height, fps, full_colour } = setup;
-        let made = if full_colour {
+        let VideoSetup { codec, width, height, fps, full_colour, ten_bits } = setup;
+        let made = if ten_bits {
+            VideoDecoder::for_ten_bits(codec, width, height, fps, full_colour)
+        } else if full_colour {
             VideoDecoder::for_full_colour(codec, width, height, fps, self.hardware)
         } else {
             VideoDecoder::for_stream(codec, width, height, fps, self.hardware)
@@ -558,6 +564,7 @@ impl<V: VideoSink> VideoSink for Decoder<V> {
             self.counter.frame(frame);
             return Decoded::Ok;
         };
+        decoder.in_hdr(frame.hdr);
         let outcome = decoder.decode(frame.data, &mut self.picture);
         let on_graphics_card = decoder.on_graphics_card();
         let full_colour = decoder.gives_full_colour();
@@ -618,6 +625,7 @@ mod tests {
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
             full_colour: false,
+            hdr: Codecs::NONE,
         },
         hardware: true,
     };

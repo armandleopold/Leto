@@ -38,6 +38,7 @@ pub mod folders;
 #[cfg(target_os = "android")]
 pub mod gamepad;
 pub mod hands;
+pub mod hdr;
 pub mod input_desktop;
 pub mod instance;
 pub mod keyboard;

@@ -32,6 +32,7 @@ const SMALL: StreamSettings = StreamSettings {
     sound_on_pc: false,
     codecs: Codecs::of(Codec::H264),
     full_colour: false,
+    hdr: Codecs::NONE,
 };
 
 /// A fresh settings folder per test.
@@ -582,6 +583,46 @@ fn a_host_that_knows_nothing_of_microphones_streams_as_before() {
     assert!(!report.microphone);
     assert_eq!(report.microphone_packets, 0);
     assert!(host.heard().is_empty());
+}
+
+/// HDR is asked for in a codec the PC encodes it in, whichever is better
+/// without it, and the PC says when its pictures are in HDR.
+#[test]
+fn hdr_comes_from_a_pc_that_encodes_it() {
+    let every = Codecs::of(Codec::Av1).with(Codec::H265).with(Codec::H264);
+    let both = Codecs::of(Codec::Av1).with(Codec::H265);
+    let h265 = Codecs::of(Codec::H265);
+    // What the PC encodes in HDR, what this device takes in HDR, the codec
+    // they settle on, and whether it comes in HDR.
+    for (encodes_in_hdr, hdr, codec, sent) in [
+        (both, both, Codec::Av1, true),
+        (h265, both, Codec::H265, true),
+        (Codecs::NONE, both, Codec::Av1, false),
+        (both, Codecs::NONE, Codec::Av1, false),
+    ] {
+        let settings = Settings::new();
+        let options = Options { encodes: every, encodes_in_hdr, ..Options::default() };
+        let host = FakeHost::start_with(options);
+        let client = settings.open();
+        let paired = pair(&client, &host);
+        let counter = Counter::default();
+        let asked = StreamSettings { codecs: every, hdr, full_colour: true, ..SMALL };
+        let session =
+            client.play(&paired.id, 1, asked, counter.video(), counter.audio(), |_| {}).unwrap();
+        let setup = wait_for_stream(&counter).setup.unwrap();
+        let case = format!("{encodes_in_hdr:?} encoded, {hdr:?} taken");
+        assert_eq!((setup.codec, setup.ten_bits), (codec, sent), "{case}");
+        // With a colour for every pixel all the same.
+        assert!(setup.full_colour, "{case}");
+        assert_eq!(host.stream_report().unwrap().hdr, sent, "{case}");
+        if sent {
+            wait_for("the pictures to be in HDR", || counter.tally().hdr);
+        } else {
+            assert!(!counter.tally().hdr, "{case}");
+        }
+        session.stop();
+        wait_for("the stream to wind down", || counter.tally().stopped);
+    }
 }
 
 /// Only Leto's own host sends a colour for every pixel in pictures twice as

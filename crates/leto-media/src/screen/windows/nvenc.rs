@@ -41,7 +41,7 @@ use windows::{
                 D3D11_BIND_RENDER_TARGET, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
                 ID3D11Texture2D,
             },
-            Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC},
+            Dxgi::Common::DXGI_SAMPLE_DESC,
         },
         System::{
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
@@ -51,10 +51,13 @@ use windows::{
     core::{GUID, Interface, s, w},
 };
 
-use super::encode::{Input, vendor};
+use super::{
+    convert::kept_as,
+    encode::{Input, vendor},
+};
 use crate::{
     Error,
-    screen::{Colours, Standard, Wanted, nals},
+    screen::{Colours, Depth, Standard, Wanted, nals},
 };
 
 // What `bindgen` writes is not written as Leto is.
@@ -274,12 +277,31 @@ impl Failures {
     }
 }
 
+/// What the encoder of NVIDIA is tried with: a codec, and whether its
+/// pictures have ten bits for each number.
+pub type Asked = (Codec, bool);
+
+/// All of them, the best first. H.264 has ten bits on few cards, and in no
+/// decoder of a card.
+const EVERY: [Asked; 5] = [
+    (Codec::Av1, false),
+    (Codec::H265, false),
+    (Codec::H264, false),
+    (Codec::Av1, true),
+    (Codec::H265, true),
+];
+
+/// One of them in words.
+fn called((codec, ten): Asked) -> String {
+    format!("{}{}", codec.name(), if ten { " in ten bits" } else { "" })
+}
+
 /// What a run of Leto learns of the encoder of NVIDIA of its PC.
 pub struct Learnt {
     /// The failures in its streams that count.
     failed: Failures,
-    /// The codecs it was tried with, and whether it took each.
-    proven: Mutex<Vec<(Codec, bool)>>,
+    /// What it was tried with, and whether it took each.
+    proven: Mutex<Vec<(Asked, bool)>>,
     /// AV1 failed in a stream, and is offered no more.
     pub av1_failed: AtomicBool,
     /// What the notes of its trials are named with, after the codec:
@@ -305,21 +327,22 @@ impl Learnt {
     /// codec, so that the note left says which was being tried, and for
     /// each Leto, so that another one, run on the same PC, neither writes
     /// over the notes of this one nor takes them away.
-    fn note_of(&self, codec: Codec, this: &str) -> PathBuf {
+    fn note_of(&self, (codec, ten): Asked, this: &str) -> PathBuf {
+        let ten = if ten { "-10bit" } else { "" };
         let codec = match codec {
             Codec::H264 => "h264",
             Codec::H265 => "h265",
             Codec::Av1 => "av1",
         };
-        std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}-{this}{}.txt", self.notes))
+        std::env::temp_dir().join(format!("leto-nvenc-trial-{codec}{ten}-{this}{}.txt", self.notes))
     }
 
     /// The notes `this` Leto left of trials that never came back, and the
-    /// codecs they were for. The codecs in `tried` are not looked at: their
+    /// codecs they were for. Those in `tried` are not looked at: their
     /// trials came back in this run, and a note of one of them is one that
     /// could not be taken away.
-    fn left_by(&self, this: &str, tried: &[(Codec, bool)]) -> Vec<(Codec, PathBuf)> {
-        Codec::BEST_FIRST
+    fn left_by(&self, this: &str, tried: &[(Asked, bool)]) -> Vec<(Asked, PathBuf)> {
+        EVERY
             .into_iter()
             .filter(|codec| !tried.iter().any(|(tried, _)| tried == codec))
             .map(|codec| (codec, self.note_of(codec, this)))
@@ -471,9 +494,9 @@ fn noted<T>(note: &Path, trial: impl FnOnce() -> T) -> T {
     said
 }
 
-/// Whether the card of `device` was seen to encode `codec` with the
-/// encoder of NVIDIA: two pictures, a whole one and one made from it, are
-/// taken all the way through it, once for each codec. Whatever fails then
+/// Whether the card of `device` was seen to encode what is `asked` with
+/// the encoder of NVIDIA: two pictures, a whole one and one made from it, are
+/// taken all the way through it, once for each. Whatever fails then
 /// fails before a stream, and Windows' own encoders are used as before.
 ///
 /// Nothing here was ever answered by a card, so a trial that takes Leto
@@ -482,7 +505,7 @@ fn noted<T>(note: &Path, trial: impl FnOnce() -> T) -> T {
 /// well not depend on the codec, and would take it down once more for
 /// each. Without the note, a PC set to be streamed would lose its Leto at
 /// every start, before anyone could switch that off.
-pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
+pub fn proven(device: &ID3D11Device, asked: Asked) -> bool {
     if !of_nvidia(device) {
         return false;
     }
@@ -490,13 +513,13 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
     // Held for as long as the trial runs: whoever asks meanwhile waits for
     // what it says, and runs none.
     let mut proven = learnt.proven.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, known)) = proven.iter().find(|(tried, _)| *tried == codec) {
+    if let Some((_, known)) = proven.iter().find(|(tried, _)| *tried == asked) {
         return *known;
     }
     let this = this_leto();
     let left = learnt.left_by(&this, &proven);
     if !left.is_empty() {
-        let codecs: Vec<&str> = left.iter().map(|(codec, _)| codec.name()).collect();
+        let codecs: Vec<String> = left.iter().map(|(left, _)| called(*left)).collect();
         let notes: Vec<String> = left.iter().map(|(_, note)| note.display().to_string()).collect();
         log::warn!(
             "the note of a trial of the encoder of NVIDIA, for {}, was still there from an \
@@ -512,14 +535,14 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
         // codec that was only noted as it is asked would be passed over the
         // next time the notes are looked at, as one whose trial came back,
         // and its note with it: the codec asked next would be tried.
-        for other in Codec::BEST_FIRST {
+        for other in EVERY {
             if !proven.iter().any(|(tried, _)| *tried == other) {
                 proven.push((other, false));
             }
         }
         return false;
     }
-    let known = match noted(&learnt.note_of(codec, &this), || trial(device, codec)) {
+    let known = match noted(&learnt.note_of(asked, &this), || trial(device, asked)) {
         Ok((said, took)) => {
             log::info!(
                 "{said} encoded two trial pictures of {}x{}, the second in {:.1} ms",
@@ -532,18 +555,18 @@ pub fn proven(device: &ID3D11Device, codec: Codec) -> bool {
         Err(error) => {
             log::warn!(
                 "{error}: it is left alone for {} until Leto is started again",
-                codec.name()
+                called(asked)
             );
             false
         }
     };
-    proven.push((codec, known));
+    proven.push((asked, known));
     known
 }
 
 /// Takes two pictures of nothing through the encoder of the card, and says
 /// what it is and how long the second took.
-fn trial(device: &ID3D11Device, codec: Codec) -> Result<(String, Duration), Error> {
+fn trial(device: &ID3D11Device, (codec, ten): Asked) -> Result<(String, Duration), Error> {
     let wanted = Wanted {
         width: TRIAL.0,
         height: TRIAL.1,
@@ -552,19 +575,26 @@ fn trial(device: &ID3D11Device, codec: Codec) -> Result<(String, Duration), Erro
         codec,
         colours: Colours::default(),
         full_colour: false,
+        hdr: ten,
     };
-    let mut encoder = Encoder::new(device, &wanted)?;
+    let depth = if ten { Depth::Hdr } else { Depth::Eight };
+    let mut encoder = Encoder::new(device, &wanted, depth)?;
     through(&mut encoder, device, &wanted)
 }
 
 /// A picture of nothing, of the kind the encoder is given.
-fn blank(device: &ID3D11Device, width: u32, height: u32) -> Result<ID3D11Texture2D, Error> {
+fn blank(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    depth: Depth,
+) -> Result<ID3D11Texture2D, Error> {
     let described = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_NV12,
+        Format: kept_as(depth),
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
@@ -587,7 +617,7 @@ fn through(
     device: &ID3D11Device,
     wanted: &Wanted,
 ) -> Result<(String, Duration), Error> {
-    let picture = blank(device, wanted.width, wanted.height)?;
+    let picture = blank(device, wanted.width, wanted.height, encoder.depth)?;
     encoder.encode(Input::OnCard(&picture), true)?;
     // A device starts with such a picture, and with nothing else.
     let starts = encoder.take().is_some_and(|(whole, first)| {
@@ -611,7 +641,14 @@ fn through(
 /// How the colours are written, in the numbers every video stream uses:
 /// the colours themselves, how brightness grows, and how the three are
 /// mixed. As `nvenc_utils.cpp` of Apollo.
-const fn colours(colours: Colours) -> (u32, u32, u32) {
+const fn colours(colours: Colours, depth: Depth) -> (u32, u32, u32) {
+    if matches!(depth, Depth::Hdr) {
+        return (
+            api::NV_ENC_VUI_COLOR_PRIMARIES_BT2020,
+            api::NV_ENC_VUI_TRANSFER_CHARACTERISTIC_SMPTE2084,
+            api::NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL,
+        );
+    }
     match colours.standard {
         Standard::Rec601 => (
             api::NV_ENC_VUI_COLOR_PRIMARIES_SMPTE170M,
@@ -640,6 +677,8 @@ struct Able {
     cabac: bool,
     /// The bits of the pictures can change while it encodes.
     rates: bool,
+    /// Its pictures can have ten bits for each number.
+    ten: bool,
 }
 
 /// The bits the pictures get: `kbps` kilobits a second.
@@ -655,7 +694,7 @@ fn share(rate: &mut api::NV_ENC_RC_PARAMS, kbps: u32, fps: u32, able: Able) {
 
 /// The settings of one stream, written over those the driver proposes for
 /// the fastest preset.
-fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
+fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, depth: Depth, able: Able) {
     config.profileGUID = PROFILE_LEFT_TO_IT;
     // No whole picture unless one is asked for, and no picture that needs
     // a later one.
@@ -671,7 +710,9 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
     rate.set_enableAQ(0);
     share(rate, wanted.bitrate_kbps, wanted.fps, able);
 
-    let (primaries, transfer, matrix) = colours(wanted.colours);
+    let (primaries, transfer, matrix) = colours(wanted.colours, depth);
+    // Two more than eight.
+    let more = depth.bits() - 8;
     let full = u32::from(wanted.colours.full);
     let said = |vui: &mut api::NV_ENC_CONFIG_H264_VUI_PARAMETERS| {
         vui.videoSignalTypePresentFlag = 1;
@@ -717,6 +758,7 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
             }
             Codec::H265 => {
                 let hevc = &mut config.encodeCodecConfig.hevcConfig;
+                hevc.set_pixelBitDepthMinus8(more);
                 hevc.set_repeatSPSPPS(1);
                 hevc.idrPeriod = api::NVENC_INFINITE_GOPLENGTH;
                 hevc.sliceMode = 3;
@@ -728,6 +770,8 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
             }
             Codec::Av1 => {
                 let av1 = &mut config.encodeCodecConfig.av1Config;
+                av1.set_inputPixelBitDepthMinus8(more);
+                av1.set_pixelBitDepthMinus8(more);
                 av1.set_repeatSeqHdr(1);
                 av1.idrPeriod = api::NVENC_INFINITE_GOPLENGTH;
                 av1.set_enableBitstreamPadding(0);
@@ -778,6 +822,7 @@ pub struct Encoder {
     shown: Vec<(ID3D11Texture2D, *mut c_void)>,
     width: u32,
     height: u32,
+    depth: Depth,
     said: String,
     /// What it was started with, to say it again with another rate: a card
     /// that can take one is told all of it anew.
@@ -804,14 +849,15 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     /// An encoder of pictures as `wanted`, on the card of `device` when it
-    /// is one of NVIDIA and its driver takes the codec.
-    pub fn new(device: &ID3D11Device, wanted: &Wanted) -> Result<Self, Error> {
+    /// is one of NVIDIA and its driver takes the codec, with numbers of
+    /// `depth`.
+    pub fn new(device: &ID3D11Device, wanted: &Wanted, depth: Depth) -> Result<Self, Error> {
         if !of_nvidia(device) {
             return Err(Error::Screen("the card that shows the screen is not NVIDIA's".into()));
         }
         let words = spoken(wanted.codec);
         let (module, (calls, speaks)) = library(words)?;
-        Self::over(module, calls, words, speaks, device, wanted)
+        Self::over(module, calls, words, speaks, device, wanted, depth)
     }
 
     /// An encoder that asks `calls` of a driver, in `words`: those of the
@@ -823,6 +869,7 @@ impl Encoder {
         speaks: Option<u32>,
         device: &ID3D11Device,
         wanted: &Wanted,
+        depth: Depth,
     ) -> Result<Self, Error> {
         let mut encoder = Self {
             module,
@@ -835,6 +882,7 @@ impl Encoder {
             shown: Vec::new(),
             width: wanted.width,
             height: wanted.height,
+            depth,
             said: String::new(),
             settled: None,
             number: 0,
@@ -914,7 +962,16 @@ impl Encoder {
                 room: can(api::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) != 0,
                 cabac: can(api::NV_ENC_CAPS_SUPPORT_CABAC) != 0,
                 rates: can(api::NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0,
+                ten: self.depth != Depth::Eight
+                    && wanted.codec != Codec::H264
+                    && can(api::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE) != 0,
             };
+            if self.depth != Depth::Eight && !able.ten {
+                return Err(Error::Screen(format!(
+                    "the card of NVIDIA does not encode {} in ten bits",
+                    wanted.codec.name()
+                )));
+            }
 
             // The card says when a picture is encoded, where it can: a
             // card that does not answer is then not waited for for ever.
@@ -955,7 +1012,7 @@ impl Encoder {
                     &mut *proposed
                 )
             )?;
-            settle(&mut proposed.presetCfg, wanted, able);
+            settle(&mut proposed.presetCfg, wanted, self.depth, able);
             start.encodeConfig = &mut proposed.presetCfg;
             call!(self.calls, nvEncInitializeEncoder(self.session, &mut start))?;
             if able.rates {
@@ -981,9 +1038,14 @@ impl Encoder {
                 format!(", a driver that speaks up to {}.{}", speaks >> 4, speaks & 0xF)
             });
             self.said = format!(
-                "NVIDIA's own encoder, NVENC ({}, fastest preset, least delay, two looks{room}, \
+                "NVIDIA's own encoder, NVENC ({}{}, fastest preset, least delay, two looks{room}, \
                  spoken to in {}.0{driver})",
                 wanted.codec.name(),
+                match self.depth {
+                    Depth::Eight => "",
+                    Depth::Ten => " in ten bits",
+                    Depth::Hdr => " in HDR",
+                },
                 words & 0xFF
             );
         }
@@ -1042,7 +1104,10 @@ impl Encoder {
             register.width = self.width;
             register.height = self.height;
             register.resourceToRegister = picture.as_raw();
-            register.bufferFormat = api::NV_ENC_BUFFER_FORMAT_NV12;
+            register.bufferFormat = match self.depth {
+                Depth::Eight => api::NV_ENC_BUFFER_FORMAT_NV12,
+                Depth::Ten | Depth::Hdr => api::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+            };
             register.bufferUsage = api::NV_ENC_INPUT_IMAGE;
             call!(self.calls, nvEncRegisterResource(self.session, &mut register))?;
             register.registeredResource
@@ -1299,14 +1364,16 @@ mod tests {
         codec: Codec::H264,
         colours: Colours { standard: Standard::Rec709, full: false },
         full_colour: false,
+        hdr: false,
     };
 
-    const ABLE: Able = Able { room: true, cabac: true, rates: true };
+    const ABLE: Able = Able { room: true, cabac: true, rates: true, ten: true };
 
     fn settled(wanted: &Wanted, able: Able) -> api::NV_ENC_CONFIG {
         // SAFETY: plain numbers, and zero is one of each.
         let mut config: api::NV_ENC_CONFIG = unsafe { mem::zeroed() };
-        settle(&mut config, wanted, able);
+        let depth = if wanted.hdr { Depth::Hdr } else { Depth::Eight };
+        settle(&mut config, wanted, depth, able);
         config
     }
 
@@ -1370,7 +1437,7 @@ mod tests {
 
     #[test]
     fn a_card_that_can_do_less_is_asked_less() {
-        let config = settled(&ASKED, Able { room: false, cabac: false, rates: false });
+        let config = settled(&ASKED, Able { room: false, cabac: false, rates: false, ten: false });
         assert_eq!(config.rcParams.vbvBufferSize, 0);
         // SAFETY: the settings of H.264 were the ones written.
         let h264 = unsafe { &config.encodeCodecConfig.h264Config };
@@ -1401,6 +1468,59 @@ mod tests {
         );
         assert_eq!((av1.colorRange, av1.chromaSamplePosition), (0, 1));
         assert_eq!(av1.maxNumRefFramesInDPB, 1);
+    }
+
+    #[test]
+    fn hdr_is_asked_for_in_ten_bits_and_said_in_the_stream() {
+        let config = settled(&Wanted { codec: Codec::H265, hdr: true, ..ASKED }, ABLE);
+        // SAFETY: the settings of H.265 were the ones written.
+        let hevc = unsafe { &config.encodeCodecConfig.hevcConfig };
+        assert_eq!(hevc.pixelBitDepthMinus8(), 2);
+        let vui = &hevc.hevcVUIParameters;
+        assert_eq!(
+            (vui.colourPrimaries, vui.transferCharacteristics, vui.colourMatrix),
+            (9, 16, 9)
+        );
+        assert_eq!(vui.videoFullRangeFlag, 0);
+        let config = settled(&Wanted { codec: Codec::Av1, hdr: true, ..ASKED }, ABLE);
+        // SAFETY: the settings of AV1 were the ones written.
+        let av1 = unsafe { &config.encodeCodecConfig.av1Config };
+        assert_eq!((av1.pixelBitDepthMinus8(), av1.inputPixelBitDepthMinus8()), (2, 2));
+        assert_eq!(
+            (av1.colorPrimaries, av1.transferCharacteristics, av1.matrixCoefficients),
+            (9, 16, 9)
+        );
+        // And nothing of it without.
+        let config = settled(&Wanted { codec: Codec::H265, ..ASKED }, ABLE);
+        // SAFETY: as above.
+        assert_eq!(unsafe { config.encodeCodecConfig.hevcConfig.pixelBitDepthMinus8() }, 0);
+    }
+
+    #[test]
+    fn pictures_of_ten_bits_go_through_where_the_card_takes_them() {
+        for codec in [Codec::H265, Codec::Av1] {
+            let wanted = Wanted { codec, hdr: true, ..ASKED };
+            let (encoder, device) = stood_in(Plan::WORKS, &wanted);
+            let mut encoder = encoder.expect("an encoder");
+            through(&mut encoder, &device, &wanted).expect("two pictures go through");
+            assert!(encoder.described().contains(" in HDR,"), "{}", encoder.described());
+            drop(encoder);
+            assert_eq!(left(), NOTHING, "{}", codec.name());
+            let (encoder, _device) = stood_in(Plan { ten: false, ..Plan::WORKS }, &wanted);
+            let error = encoder.err().expect("a card without them").to_string();
+            assert!(error.contains("in ten bits"), "{error}");
+            assert_eq!(left(), NOTHING, "{}", codec.name());
+        }
+        // Each is tried apart, with a note of its own.
+        let device = software_card();
+        let _stood_in = stand_in::in_place(Plan { ten: false, ..Plan::WORKS });
+        assert!(!proven(&device, (Codec::H265, true)));
+        assert!(proven(&device, (Codec::H265, false)));
+        let learnt = stand_in::learnt().expect("the stand-in is in place");
+        assert_ne!(
+            learnt.note_of((Codec::H265, true), "a"),
+            learnt.note_of((Codec::H265, false), "a")
+        );
     }
 
     /// The bytes of a structure that are no longer zero once `set` wrote
@@ -1506,7 +1626,7 @@ mod tests {
     #[test]
     fn a_trial_that_never_came_back_leaves_its_note_to_the_same_leto() {
         let learnt = Learnt::new(format!("-of-the-tests-{}", std::process::id()));
-        let note = learnt.note_of(Codec::H265, "this-Leto");
+        let note = learnt.note_of((Codec::H265, false), "this-Leto");
         let _ = fs::remove_file(&note);
         assert!(!left_behind(&note));
 
@@ -1526,7 +1646,7 @@ mod tests {
 
         // Another Leto has notes of its own: its trial neither writes over
         // the note of this one nor takes it away.
-        let other = learnt.note_of(Codec::H265, "another-Leto");
+        let other = learnt.note_of((Codec::H265, false), "another-Leto");
         assert_ne!(note, other);
         assert!(!left_behind(&other));
         assert_eq!(noted(&other, || 1), 1);
@@ -1566,9 +1686,18 @@ mod tests {
 
         // Each codec has a note of its own, and so has each Leto. This one
         // says the same of itself each time.
-        assert_ne!(learnt.note_of(Codec::H264, "a"), learnt.note_of(Codec::H265, "a"));
-        assert_ne!(learnt.note_of(Codec::H265, "a"), learnt.note_of(Codec::Av1, "a"));
-        assert_ne!(learnt.note_of(Codec::H265, "a"), learnt.note_of(Codec::H265, "b"));
+        assert_ne!(
+            learnt.note_of((Codec::H264, false), "a"),
+            learnt.note_of((Codec::H265, false), "a")
+        );
+        assert_ne!(
+            learnt.note_of((Codec::H265, false), "a"),
+            learnt.note_of((Codec::Av1, false), "a")
+        );
+        assert_ne!(
+            learnt.note_of((Codec::H265, false), "a"),
+            learnt.note_of((Codec::H265, false), "b")
+        );
         assert_eq!(this_leto(), this_leto());
         assert_ne!(this_leto(), "0-0", "the program of the tests has a size");
     }
@@ -1577,7 +1706,7 @@ mod tests {
     fn the_notes_this_leto_left_are_all_found_but_those_of_trials_that_came_back() {
         let learnt = Learnt::new(format!("-of-the-tests-left-{}", std::process::id()));
         let this = this_leto();
-        let note = |codec| learnt.note_of(codec, &this);
+        let note = |codec| learnt.note_of((codec, false), &this);
         for codec in Codec::BEST_FIRST {
             let _ = fs::remove_file(note(codec));
         }
@@ -1586,18 +1715,22 @@ mod tests {
         // Two trials of this Leto never came back, and one of another Leto.
         fs::write(note(Codec::H264), TRIED_NOW).expect("a note");
         fs::write(note(Codec::H265), TRIED_NOW).expect("a note");
-        let other = learnt.note_of(Codec::Av1, "another-Leto");
+        let other = learnt.note_of((Codec::Av1, false), "another-Leto");
         fs::write(&other, TRIED_NOW).expect("a note");
         // Both of this Leto are found, so that the log names both at once.
-        let h265 = (Codec::H265, note(Codec::H265));
-        let h264 = (Codec::H264, note(Codec::H264));
+        let h265 = ((Codec::H265, false), note(Codec::H265));
+        let h264 = ((Codec::H264, false), note(Codec::H264));
         assert_eq!(learnt.left_by(&this, &[]), [h265.clone(), h264.clone()]);
 
         // A codec whose trial came back in this run is not looked at: its
         // note is one that could not be taken away, and it stops no other
         // codec of that run.
-        assert_eq!(learnt.left_by(&this, &[(Codec::H265, true)]), [h264]);
-        assert!(learnt.left_by(&this, &[(Codec::H265, true), (Codec::H264, false)]).is_empty());
+        assert_eq!(learnt.left_by(&this, &[((Codec::H265, false), true)]), [h264]);
+        assert!(
+            learnt
+                .left_by(&this, &[((Codec::H265, false), true), ((Codec::H264, false), false)])
+                .is_empty()
+        );
 
         // A note that was made to say that its trial came back is not one
         // that was left behind.
@@ -1674,7 +1807,8 @@ mod tests {
     fn stood_in(plan: Plan, wanted: &Wanted) -> (Result<Encoder, Error>, ID3D11Device) {
         let device = software_card();
         let calls = stand_in::calls(plan);
-        (Encoder::over(None, calls, spoken(wanted.codec), None, &device, wanted), device)
+        let depth = if wanted.hdr { Depth::Hdr } else { Depth::Eight };
+        (Encoder::over(None, calls, spoken(wanted.codec), None, &device, wanted, depth), device)
     }
 
     /// What the stand-in found wrong in what it was asked, and what is
@@ -1696,8 +1830,9 @@ mod tests {
         );
         // Four pictures used in turn, as a stream has them. The first is
         // whole, and one more is asked for on the way.
-        let pictures: Vec<_> =
-            (0..4).map(|_| blank(&device, ASKED.width, ASKED.height).expect("a picture")).collect();
+        let pictures: Vec<_> = (0..4)
+            .map(|_| blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture"))
+            .collect();
         for number in 0..9 {
             let asked = number == 0 || number == 6;
             encoder
@@ -1875,7 +2010,8 @@ mod tests {
             let (encoder, device) =
                 stood_in(Plan { refuses: Some(refused), ..Plan::WORKS }, &ASKED);
             let mut encoder = encoder.expect("an encoder");
-            let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+            let picture =
+                blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
             let error = encoder
                 .encode(Input::OnCard(&picture), true)
                 .expect_err("a picture that should not have been encoded");
@@ -1900,7 +2036,7 @@ mod tests {
     fn a_picture_the_card_never_signals_is_given_up_after_a_second() {
         let (encoder, device) = stood_in(Plan { late: Some(2), ..Plan::WORKS }, &ASKED);
         let mut encoder = encoder.expect("an encoder");
-        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        let picture = blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
         for number in 0..2 {
             encoder.encode(Input::OnCard(&picture), number == 0).expect("a picture is encoded");
             assert!(encoder.take().is_some());
@@ -1948,7 +2084,7 @@ mod tests {
     fn a_picture_encoded_as_nothing_is_a_failure_and_is_given_back() {
         let (encoder, device) = stood_in(Plan { empty: Some(1), ..Plan::WORKS }, &ASKED);
         let mut encoder = encoder.expect("an encoder");
-        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        let picture = blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
         encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
         assert!(encoder.take().is_some());
         let error = encoder
@@ -1970,7 +2106,8 @@ mod tests {
             let wanted = Wanted { codec, ..ASKED };
             let (encoder, device) = stood_in(Plan::WORKS, &wanted);
             let mut encoder = encoder.expect("an encoder");
-            let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+            let picture =
+                blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
             encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
             assert!(encoder.take().is_some_and(|(whole, _)| whole));
 
@@ -1989,7 +2126,7 @@ mod tests {
         // It says it cannot, and is not asked.
         let (encoder, device) = stood_in(Plan { rates: false, ..Plan::WORKS }, &ASKED);
         let mut encoder = encoder.expect("an encoder");
-        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        let picture = blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
         assert!(encoder.set_bitrate(6_000).is_err());
         assert!(!stand_in::told().calls.contains(&"nvEncReconfigureEncoder"));
         encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
@@ -2000,7 +2137,7 @@ mod tests {
         let plan = Plan { refuses: Some("nvEncReconfigureEncoder"), ..Plan::WORKS };
         let (encoder, device) = stood_in(plan, &ASKED);
         let mut encoder = encoder.expect("an encoder");
-        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        let picture = blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
         let error = encoder.set_bitrate(6_000).expect_err("a refusal");
         assert!(error.to_string().contains("nvEncReconfigureEncoder"), "{error}");
         encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
@@ -2042,7 +2179,7 @@ mod tests {
     fn a_picture_is_whole_when_the_driver_says_so() {
         let (encoder, device) = stood_in(Plan::WORKS, &ASKED);
         let mut encoder = encoder.expect("an encoder");
-        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        let picture = blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
         for number in 0..3 {
             encoder.encode(Input::OnCard(&picture), false).expect("a picture is encoded");
             let (whole, data) = encoder.take().expect("the picture is taken");
@@ -2077,7 +2214,8 @@ mod tests {
             let (encoder, device) =
                 stood_in(Plan { refuses: Some(refused), ..Plan::WORKS }, &ASKED);
             let mut encoder = encoder.expect("an encoder");
-            let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+            let picture =
+                blank(&device, ASKED.width, ASKED.height, Depth::Eight).expect("a picture");
             // The picture was encoded and read by then: it is taken.
             encoder
                 .encode(Input::OnCard(&picture), true)
@@ -2098,7 +2236,8 @@ mod tests {
         let device = software_card();
         let _stood_in = stand_in::in_place(Plan::WORKS);
         for (codec, words) in [(Codec::H264, "11.0"), (Codec::Av1, "12.0")] {
-            let encoder = Encoder::new(&device, &Wanted { codec, ..ASKED }).expect("an encoder");
+            let encoder = Encoder::new(&device, &Wanted { codec, ..ASKED }, Depth::Eight)
+                .expect("an encoder");
             // The newest words the driver speaks are said, for the log.
             let said = format!("spoken to in {words}, a driver that speaks up to 13.0)");
             assert!(encoder.described().contains(&said), "{}", encoder.described());
@@ -2111,7 +2250,8 @@ mod tests {
         // A driver that gives no list is said, and nothing is asked of it.
         stand_in::now(Plan { refuses: Some("NvEncodeAPICreateInstance"), ..Plan::WORKS });
         let before = stand_in::told().calls.len();
-        let error = Encoder::new(&device, &ASKED).err().expect("an encoder without a list");
+        let error =
+            Encoder::new(&device, &ASKED, Depth::Eight).err().expect("an encoder without a list");
         assert!(error.to_string().contains("NvEncodeAPICreateInstance answered"), "{error}");
         assert_eq!(stand_in::told().calls[before..], ["NvEncodeAPICreateInstance"]);
     }
@@ -2123,7 +2263,7 @@ mod tests {
         let learnt = stand_in::learnt().expect("the stand-in is in place");
         assert!(tried(), "nothing failed yet");
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
-            assert!(proven(&device, codec), "{}", codec.name());
+            assert!(proven(&device, (codec, false)), "{}", codec.name());
             // Two pictures of the size of the trial, the first asked whole.
             let told = stand_in::told();
             let started = told.started.expect("the encoder was started");
@@ -2137,9 +2277,9 @@ mod tests {
                 ]
             );
             // Asked again, it is not tried again.
-            assert!(proven(&device, codec), "{}", codec.name());
+            assert!(proven(&device, (codec, false)), "{}", codec.name());
             assert_eq!(stand_in::told().calls.len(), told.calls.len(), "{}", codec.name());
-            let note = learnt.note_of(codec, &this_leto());
+            let note = learnt.note_of((codec, false), &this_leto());
             assert!(!note.exists(), "a note was left of a trial that ended");
         }
         assert_eq!(left(), NOTHING);
@@ -2153,14 +2293,14 @@ mod tests {
         let _stood_in = stand_in::in_place(plan);
         let learnt = stand_in::learnt().expect("the stand-in is in place");
         for codec in [Codec::H264, Codec::H265] {
-            assert!(!proven(&device, codec), "{}", codec.name());
+            assert!(!proven(&device, (codec, false)), "{}", codec.name());
             let calls = stand_in::told().calls.len();
             // It is not tried again, however the driver would answer now.
             stand_in::now(Plan::WORKS);
-            assert!(!proven(&device, codec), "{}", codec.name());
+            assert!(!proven(&device, (codec, false)), "{}", codec.name());
             assert_eq!(stand_in::told().calls.len(), calls, "{}", codec.name());
             stand_in::now(plan);
-            let note = learnt.note_of(codec, &this_leto());
+            let note = learnt.note_of((codec, false), &this_leto());
             assert!(!note.exists(), "a note was left of a trial that ended");
         }
         assert_eq!(left(), NOTHING);
@@ -2183,12 +2323,12 @@ mod tests {
                 // A start of Leto: nothing is known yet of the driver.
                 let _stood_in = stand_in::in_place(Plan::WORKS);
                 let learnt = stand_in::learnt().expect("the stand-in is in place");
-                let note = learnt.note_of(tried, &this_leto());
+                let note = learnt.note_of((tried, false), &this_leto());
                 fs::write(&note, TRIED_NOW).expect("a note");
                 for codec in order {
                     let story = format!("{} after a note for {}", codec.name(), tried.name());
-                    assert!(!proven(&device, codec), "{story}");
-                    assert!(!proven(&device, codec), "{story}, asked again");
+                    assert!(!proven(&device, (codec, false)), "{story}");
+                    assert!(!proven(&device, (codec, false)), "{story}, asked again");
                 }
                 assert!(stand_in::told().calls.is_empty(), "{:?}", stand_in::told().calls);
                 // The note stays for the next start.
@@ -2205,10 +2345,10 @@ mod tests {
         let _stood_in = stand_in::in_place(Plan::WORKS);
         let learnt = stand_in::learnt().expect("the stand-in is in place");
         // What another Leto left of the trial that took it down.
-        let note = learnt.note_of(Codec::H264, "another-Leto");
+        let note = learnt.note_of((Codec::H264, false), "another-Leto");
         fs::write(&note, TRIED_NOW).expect("a note");
-        assert!(proven(&device, Codec::H265));
-        assert!(proven(&device, Codec::H264));
+        assert!(proven(&device, (Codec::H265, false)));
+        assert!(proven(&device, (Codec::H264, false)));
         // Not this Leto's to write over or to take away: the other one
         // still finds it at its next start.
         assert_eq!(fs::read_to_string(&note).ok().as_deref(), Some(TRIED_NOW));

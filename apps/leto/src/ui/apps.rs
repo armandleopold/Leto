@@ -146,7 +146,8 @@ pub fn show(
             } else if let Some(app) = chosen {
                 // The stream is made for the screen the window is on, and
                 // in a codec this device decodes, as the person chose.
-                let (screen, choices) = settings.stream(window::screen(ui.ctx()), decodable());
+                let (screen, choices) =
+                    settings.stream(window::screen(ui.ctx()), decodable(), window::shows_hdr());
                 state.play(app, screen, choices);
             }
         }

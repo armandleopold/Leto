@@ -25,25 +25,28 @@ use windows::{
             Direct3D11::{
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
                 D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
-                D3D11_SDK_VERSION, D3D11_VIDEO_DECODER_DESC, D3D11CreateDevice, ID3D11Device,
-                ID3D11Multithread, ID3D11VideoDevice,
+                D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10, D3D11_SDK_VERSION, D3D11_VIDEO_DECODER_DESC,
+                D3D11CreateDevice, ID3D11Device, ID3D11Multithread, ID3D11VideoDevice,
             },
-            Dxgi::{Common::DXGI_FORMAT_NV12, IDXGIAdapter},
+            Dxgi::{
+                Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010},
+                IDXGIAdapter,
+            },
         },
         Media::MediaFoundation::{
             IMF2DBuffer2, IMFActivate, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFTransform,
             MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
             MF_LOW_LATENCY, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-            MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE,
-            MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateDXGIDeviceManager, MFCreateMediaType,
-            MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_LITE, MFStartup,
-            MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER,
-            MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+            MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_MT_VIDEO_PROFILE,
+            MF_SA_D3D11_AWARE, MF_VERSION, MF2DBuffer_LockFlags_Read, MFCreateDXGIDeviceManager,
+            MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+            MFSTARTUP_LITE, MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_LOCALMFT,
+            MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
             MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
             MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
             MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoArea,
             MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-            MFVideoInterlace_Progressive,
+            MFVideoFormat_P010, MFVideoInterlace_Progressive, eAVEncH265VProfile_Main_420_10,
         },
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree},
     },
@@ -80,8 +83,8 @@ pub fn decodable() -> Decodable {
         let mut found = none;
         for codec in Codec::BEST_FIRST {
             let (width, height, fps) = TRIED;
-            let card = profiles.contains(&profile(codec));
-            match Decoder::new(codec, width, height, fps, card) {
+            let card = profiles.contains(&profile(codec, false));
+            match Decoder::new(codec, width, height, fps, card, false) {
                 Ok(decoder) => {
                     found.any = found.any.with(codec);
                     if decoder.on_graphics_card() {
@@ -92,6 +95,30 @@ pub fn decodable() -> Decodable {
             }
         }
         log::info!("Windows decodes {:?}, on the graphics card {:?}", found.any, found.hardware);
+        found
+    })
+}
+
+/// Those of them the graphics card also decodes with ten bits for each
+/// number, which HDR takes. Remembered as well.
+pub fn decodable_in_ten_bits() -> Codecs {
+    static FOUND: OnceLock<Codecs> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let hardware = decodable().hardware;
+        let Ok(video) = device().and_then(|device| device.cast::<ID3D11VideoDevice>()) else {
+            return Codecs::NONE;
+        };
+        let mut found = Codecs::NONE;
+        for codec in [Codec::Av1, Codec::H265] {
+            // SAFETY: a plain question about one of the card's profiles; a
+            // card without it answers with an error.
+            let takes =
+                unsafe { video.CheckVideoDecoderFormat(&profile(codec, true), DXGI_FORMAT_P010) };
+            if hardware.contains(codec) && takes.is_ok_and(|takes| takes.as_bool()) {
+                found = found.with(codec);
+            }
+        }
+        log::info!("the graphics card decodes in ten bits {found:?}");
         found
     })
 }
@@ -137,6 +164,12 @@ pub struct Decoder {
     /// The size of the pictures, when those that are twice as high hold a
     /// colour for every pixel.
     full: Option<(usize, usize)>,
+    /// The stream is one of pictures with ten bits for each number, and
+    /// the decoder gives them that way.
+    ten: bool,
+    gives_ten: bool,
+    /// Those are in HDR.
+    hdr: bool,
 }
 
 // SAFETY: every object in it was made in the multithreaded apartment, where
@@ -146,13 +179,15 @@ unsafe impl Send for Decoder {}
 
 impl Decoder {
     /// A decoder for `codec`, on the graphics card when `on_card` and it
-    /// can. The stream is `width` by `height` at `fps`.
+    /// can. The stream is `width` by `height` at `fps`, and with `ten` has
+    /// ten bits for each number.
     pub fn new(
         codec: Codec,
         width: u32,
         height: u32,
         fps: u32,
         on_card: bool,
+        ten: bool,
     ) -> Result<Self, Error> {
         start().map_err(|error| failed("Media Foundation did not start", &error))?;
         let activate = decoder(codec)
@@ -184,7 +219,7 @@ impl Decoder {
             None
         };
 
-        input_type(codec, width, height, fps)
+        input_type(codec, width, height, fps, ten)
             // SAFETY: the type is handed to the decoder, which keeps its own
             // reference.
             .and_then(|input| unsafe { transform.SetInputType(0, &input, 0) })
@@ -207,6 +242,9 @@ impl Decoder {
             straight: None,
             shows_none: false,
             full: None,
+            ten,
+            gives_ten: false,
+            hdr: false,
         };
         decoder.choose_output()?;
         // SAFETY: plain messages to the decoder, which is ready for them.
@@ -221,6 +259,12 @@ impl Decoder {
     /// Pictures twice as high as this size hold a colour for every pixel.
     pub const fn unfold(&mut self, full: (usize, usize)) {
         self.full = Some(full);
+    }
+
+    /// Whether pictures of ten bits are in HDR from now on: the PC says so
+    /// when it changes.
+    pub const fn in_hdr(&mut self, hdr: bool) {
+        self.hdr = hdr;
     }
 
     /// The size a picture is to be seen at, when it holds a colour for
@@ -248,9 +292,13 @@ impl Decoder {
     /// Whether the next picture stays on the graphics card.
     pub fn keeps(&self) -> bool {
         // The card's video processor, which makes a picture that stays into
-        // pixels, knows nothing of a colour for every pixel: those are read
-        // back.
-        self.keep && !self.keeps_none && self.card.is_some() && self.unfolded().is_none()
+        // pixels, knows nothing of a colour for every pixel, and is not
+        // told of HDR: those are read back.
+        self.keep
+            && !self.keeps_none
+            && self.card.is_some()
+            && !self.gives_ten
+            && self.unfolded().is_none()
     }
 
     /// Has the graphics card show the pictures it decodes itself, on
@@ -369,7 +417,8 @@ impl Decoder {
         }
     }
 
-    /// Asks for NV12, and learns how large the pictures are.
+    /// Asks for NV12, or for P010 in a stream of ten bits when there is
+    /// some, and learns how large the pictures are.
     fn choose_output(&mut self) -> Result<(), Error> {
         let mut chosen = None;
         for index in 0.. {
@@ -378,17 +427,24 @@ impl Decoder {
                 break;
             };
             // SAFETY: reading the subtype of a media type.
-            if unsafe { offered.GetGUID(&MF_MT_SUBTYPE) }
-                .is_ok_and(|subtype| subtype == MFVideoFormat_NV12)
-            {
-                chosen = Some(offered);
+            let Ok(kind) = (unsafe { offered.GetGUID(&MF_MT_SUBTYPE) }) else { continue };
+            if self.ten && kind == MFVideoFormat_P010 {
+                chosen = Some((offered, true));
                 break;
             }
+            if kind == MFVideoFormat_NV12 && chosen.is_none() {
+                chosen = Some((offered, false));
+                if !self.ten {
+                    break;
+                }
+            }
         }
-        let chosen = chosen.ok_or_else(|| Error::Video("the decoder gives no NV12".into()))?;
+        let (chosen, ten) =
+            chosen.ok_or_else(|| Error::Video("the decoder gives no NV12".into()))?;
         // SAFETY: the type the decoder offered, given back.
         unsafe { self.transform.SetOutputType(0, &chosen, 0) }
             .map_err(|error| failed("the decoder refused NV12", &error))?;
+        self.gives_ten = ten;
         self.learn_size(&chosen);
         // SAFETY: asking what the decoder's output is like.
         let info = unsafe { self.transform.GetOutputStreamInfo(0) }
@@ -435,13 +491,13 @@ impl Decoder {
             None => (self.shown, false),
         };
         let shown = match &mut self.straight {
-            Some(straight) => straight.show(device, sample, size, full),
+            Some(straight) => straight.show(device, sample, size, full, self.hdr),
             None => Straight::new(device, pane.window, pane.torn).and_then(|mut straight| {
                 log::info!(
                     "the graphics card shows the pictures it decodes itself, with Direct3D 11{}",
                     if straight.tears() { ", without waiting for the screen" } else { "" }
                 );
-                let shown = straight.show(device, sample, size, full);
+                let shown = straight.show(device, sample, size, full, self.hdr);
                 self.straight = Some(straight);
                 shown
             }),
@@ -450,6 +506,7 @@ impl Decoder {
             Ok(()) => {
                 planes.show(size.0, size.1);
                 planes.full = full;
+                planes.hdr = self.hdr && self.gives_ten;
                 true
             }
             Err(error) => {
@@ -529,7 +586,8 @@ impl Decoder {
                 buffer
                     .Lock(&mut start, None, Some(&mut length))
                     .map_err(|error| failed("the picture could not be read", &error))?;
-                let pitch = i32::try_from(self.coded.0).unwrap_or(0);
+                let each = if self.gives_ten { 2 } else { 1 };
+                let pitch = i32::try_from(self.coded.0 * each).unwrap_or(0);
                 let read = self.copy(start, length, 0, pitch, planes);
                 let _ = buffer.Unlock();
                 read
@@ -538,7 +596,8 @@ impl Decoder {
     }
 
     /// Copies the NV12 at `offset` in the `length` bytes from `start`, rows
-    /// `pitch` bytes apart, into `planes`.
+    /// `pitch` bytes apart, into `planes`. Of P010, which has two bytes for
+    /// each number, the higher ones are: the eight highest of the ten bits.
     ///
     /// # Safety
     ///
@@ -560,9 +619,23 @@ impl Decoder {
             Some((luma, chroma, stride))
         });
         let (width, height) = self.shown;
+        if self.gives_ten
+            && let Some((luma, chroma, stride)) = split
+        {
+            let high = |plane: &[u8]| -> Vec<u8> {
+                plane.chunks_exact(2).map(|number| number[1]).collect()
+            };
+            let (luma, chroma) = (high(luma), high(chroma));
+            let stride = stride / 2;
+            if planes.copy_nv12(&Nv12 { width, height, stride, luma: &luma, chroma: &chroma }) {
+                planes.hdr = self.hdr;
+                return Ok(true);
+            }
+        }
         match split {
             Some((luma, chroma, stride))
-                if planes.copy_nv12(&Nv12 { width, height, stride, luma, chroma }) =>
+                if !self.gives_ten
+                    && planes.copy_nv12(&Nv12 { width, height, stride, luma, chroma }) =>
             {
                 Ok(true)
             }
@@ -613,6 +686,7 @@ fn input_type(
     width: u32,
     height: u32,
     fps: u32,
+    ten: bool,
 ) -> windows::core::Result<IMFMediaType> {
     // SAFETY: a media type made here, which only this function changes.
     unsafe {
@@ -622,6 +696,11 @@ fn input_type(
         input.SetUINT64(&MF_MT_FRAME_SIZE, pair(width, height))?;
         input.SetUINT64(&MF_MT_FRAME_RATE, pair(fps.max(1), 1))?;
         input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        // AV1 has ten bits in its ordinary profile.
+        if ten && codec == Codec::H265 {
+            let main_10 = eAVEncH265VProfile_Main_420_10.0 as u32;
+            input.SetUINT32(&MF_MT_VIDEO_PROFILE, main_10)?;
+        }
         Ok(input)
     }
 }
@@ -694,15 +773,16 @@ fn device() -> windows::core::Result<ID3D11Device> {
 }
 
 /// Whether the graphics card decodes pictures of `width` by `height` in
-/// each of `codecs` that it decodes at all.
-pub fn takes(codecs: Codecs, width: u32, height: u32) -> bool {
-    let hardware = decodable().hardware;
+/// each of `codecs` that it decodes at all, with ten bits for each number
+/// when `ten`.
+pub fn takes(codecs: Codecs, width: u32, height: u32, ten: bool) -> bool {
+    let hardware = if ten { decodable_in_ten_bits() } else { decodable().hardware };
     let asked = |video: &ID3D11VideoDevice, codec| {
         let wanted = D3D11_VIDEO_DECODER_DESC {
-            Guid: profile(codec),
+            Guid: profile(codec, ten),
             SampleWidth: width,
             SampleHeight: height,
-            OutputFormat: DXGI_FORMAT_NV12,
+            OutputFormat: if ten { DXGI_FORMAT_P010 } else { DXGI_FORMAT_NV12 },
         };
         // SAFETY: a plain question, with a description made here in full.
         unsafe { video.GetVideoDecoderConfigCount(&wanted) }.is_ok_and(|ways| ways > 0)
@@ -736,9 +816,12 @@ const fn subtype(codec: Codec) -> GUID {
     }
 }
 
-const fn profile(codec: Codec) -> GUID {
+/// What the graphics card calls decoding `codec`, with ten bits for each
+/// number when `ten`.
+const fn profile(codec: Codec, ten: bool) -> GUID {
     match codec {
         Codec::H264 => D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+        Codec::H265 if ten => D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10,
         Codec::H265 => D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
         Codec::Av1 => D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
     }
@@ -828,7 +911,7 @@ mod tests {
             // On the processor, then on the graphics card where it can.
             for on_card in [false, found.hardware.contains(Codec::H264)] {
                 let mut decoder =
-                    Decoder::new(Codec::H264, WIDTH as u32, HEIGHT as u32, 30, on_card)
+                    Decoder::new(Codec::H264, WIDTH as u32, HEIGHT as u32, 30, on_card, false)
                         .expect("the decoder Windows said it has starts");
                 assert_eq!(decoder.on_graphics_card(), on_card);
                 let picture = decoded(&mut decoder, &pictures).expect("pictures come out");
@@ -857,7 +940,7 @@ mod tests {
             eprintln!("no graphics card decodes H.264 here: no picture can stay on one");
             return;
         }
-        let mut decoder = Decoder::new(Codec::H264, WIDTH as u32, HEIGHT as u32, 30, true)
+        let mut decoder = Decoder::new(Codec::H264, WIDTH as u32, HEIGHT as u32, 30, true, false)
             .expect("the decoder Windows said it has starts");
         let pictures = pictures(16);
         let (first, then) = pictures.split_at(8);

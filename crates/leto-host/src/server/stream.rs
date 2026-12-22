@@ -49,7 +49,7 @@ use moonlight_common::{
             runtime::{Receive, UdpStream},
             video::payloader::{VideoPayloader, VideoPayloaderConfig, VideoPayloaderFecConfig},
         },
-        video::ServerFrameType,
+        video::{Primary, ServerFrameType, SunshineHdrMetadata},
     },
 };
 
@@ -115,6 +115,8 @@ pub(crate) struct Launch {
     pub camera: Option<Arc<Cameras>>,
     /// The codecs the host says it encodes.
     pub encodes: Codecs,
+    /// Those of them it says it encodes in HDR.
+    pub encodes_in_hdr: Codecs,
     /// The client may change the bit rate while the stream plays.
     pub steered: bool,
     /// The client asked for a colour for every pixel, and the host does it.
@@ -127,6 +129,25 @@ pub(crate) struct Launch {
     /// Bring no pictures: the rest of the stream is as ever.
     pub blank: bool,
 }
+
+/// The screen a client is told HDR pictures were made for: one with every
+/// colour of BT.2020 and a white of 1000 candelas a square metre. The PC's
+/// own is not asked, and how bright the brightest picture is stays unsaid,
+/// as zeros. The colours are in fifty-thousandths, the darkest light in
+/// ten-thousandths of a candela.
+const HDR_SCREEN: SunshineHdrMetadata = SunshineHdrMetadata {
+    display_primaries: [
+        Primary { x: 35_400, y: 14_600 },
+        Primary { x: 8_500, y: 39_850 },
+        Primary { x: 6_550, y: 2_300 },
+    ],
+    white_point: Primary { x: 15_635, y: 16_450 },
+    max_display_luminance: 1000,
+    min_display_luminance: 1,
+    max_content_light_level: 0,
+    max_frame_average_light_level: 0,
+    max_full_frame_luminance: 0,
+};
 
 /// How long a host that [waits for a goodbye](Launch::waits_for_goodbye)
 /// goes on asking a silent client: longer than any test.
@@ -178,6 +199,8 @@ pub struct StreamReport {
     /// The codec the client asked for. The pictures are H.264 whatever it
     /// is.
     pub codec: Codec,
+    /// The client asked for HDR, and the host does it in that codec.
+    pub hdr: bool,
     /// What the client asks the whole stream to keep to now, in kilobits
     /// per second: what it configured, until it steers the stream.
     pub bitrate_kbps: u32,
@@ -203,6 +226,8 @@ struct Negotiated {
     encryption: u32,
     codec: Codec,
     csc_mode: u32,
+    /// Ten bits for each number, for a client that shows HDR.
+    hdr: bool,
 }
 
 struct Inner {
@@ -232,6 +257,8 @@ struct Inner {
     bitrate_changes: AtomicU64,
     /// Send the packets of a picture a few at a time.
     spread: AtomicBool,
+    /// The pictures are in HDR now: what the client is told.
+    in_hdr: AtomicBool,
     negotiated: Mutex<Option<Negotiated>>,
     media: Mutex<Vec<thread::JoinHandle<()>>>,
     connected: AtomicBool,
@@ -302,6 +329,7 @@ impl Session {
             steered_kbps: AtomicU32::new(0),
             bitrate_changes: AtomicU64::new(0),
             spread: AtomicBool::new(false),
+            in_hdr: AtomicBool::new(false),
             negotiated: Mutex::new(None),
             media: Mutex::new(Vec::new()),
             connected: AtomicBool::new(false),
@@ -355,6 +383,7 @@ impl Session {
             microphone: inner.listens(encryption),
             microphone_packets: inner.microphone_packets.load(Ordering::SeqCst),
             codec: negotiated.map_or(Codec::H264, |negotiated| negotiated.codec),
+            hdr: negotiated.is_some_and(|negotiated| inner.sends_hdr(&negotiated)),
             bitrate_kbps: match inner.steered_kbps.load(Ordering::SeqCst) {
                 0 => negotiated.map_or(0, |negotiated| negotiated.configured_kbps),
                 steered => steered,
@@ -414,6 +443,11 @@ impl Inner {
     fn offers_no_more(&self, codec: Codec) -> bool {
         self.launch.encodes.contains(codec)
             && self.launch.screen.encodes().is_some_and(|now| !now.contains(codec))
+    }
+
+    /// Whether the client asked for HDR, in a codec the host does it in.
+    fn sends_hdr(&self, negotiated: &Negotiated) -> bool {
+        negotiated.hdr && self.launch.encodes_in_hdr.contains(negotiated.codec)
     }
 
     /// Ends a stream that has no pictures left in `codec`, so that the
@@ -725,6 +759,7 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
             _ => Codec::H264,
         },
         csc_mode: number("x-nv-video[0].encoderCscMode").unwrap_or(0),
+        hdr: number("x-nv-video[0].dynamicRangeMode") == Some(1),
     })
 }
 
@@ -820,6 +855,8 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     // Once the host has said goodbye, how long it still waits for the
     // goodbye to arrive.
     let mut leaving: Option<Instant> = None;
+    // A client takes the pictures for ordinary ones until it is told.
+    let mut told_hdr = false;
 
     loop {
         if let Ok((length, source)) =
@@ -882,6 +919,22 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                     }
                 }
             }
+        }
+
+        let in_hdr = inner.in_hdr.load(Ordering::SeqCst);
+        if let Some(id) = peer
+            && in_hdr != told_hdr
+        {
+            let packet = ControlPacket::HdrMode { enabled: in_hdr, sunshine: Some(HDR_SCREEN) };
+            let (channel, kind) = packet.channel(inner.version);
+            match host.send(id, channel, kind, packet) {
+                Ok(()) => log::info!(
+                    "the pictures are {}",
+                    if in_hdr { "in HDR" } else { "no longer in HDR" }
+                ),
+                Err(error) => log::warn!("the device was not told about HDR: {error}"),
+            }
+            told_hdr = in_hdr;
         }
 
         if inner.stop.load(Ordering::SeqCst) && leaving.is_none() {
@@ -1074,6 +1127,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
         codec: negotiated.codec,
         csc_mode: negotiated.csc_mode,
         full_colour: inner.launch.full_colour,
+        hdr: inner.sends_hdr(&negotiated),
     };
     let Some(mut pictures) = inner.launch.screen.open(asked) else {
         log::warn!("no pictures for this stream: nothing to show as {asked:?}");
@@ -1112,6 +1166,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
         if inner.launch.blank {
             continue;
         }
+        inner.in_hdr.store(picture.hdr, Ordering::SeqCst);
         let kind = if picture.keyframe { ServerFrameType::Idr } else { ServerFrameType::PFrame };
         // Video time counts in ninetieths of a millisecond.
         let timestamp = (started.elapsed().as_micros() * 9 / 100) as u32;

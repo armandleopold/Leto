@@ -112,8 +112,11 @@ Progress:
   once against a real WireGuard server, on a Raspberry Pi, from the Windows
   app. See
   [architecture.md](architecture.md#through-a-wireguard-tunnel).
-- Later in this step: HDR, surround sound, decoding on the graphics card on
-  macOS and Linux, and H.265 and AV1 in the browser.
+- Done: HDR ("HDR", on by default), between two Windows PCs, from Leto's own
+  host with an NVIDIA card, or from Sunshine and Apollo. Not seen on a real
+  screen yet. See [architecture.md](architecture.md#hdr).
+- Later in this step: HDR on the other systems, surround sound, decoding
+  on the graphics card on macOS and Linux, and H.265 and AV1 in the browser.
 
 What the web client does not do yet:
 
