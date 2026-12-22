@@ -84,12 +84,42 @@ fn wait_for_stream(counter: &Counter) -> Tally {
     counter.tally()
 }
 
-/// A picture that leaves the PC late is not waited for: the engine gives it
-/// up after a tenth of a second, asks for a keyframe and hands over nothing
-/// that builds on the picture it gave up. This is the way from one end to
-/// the other, whatever the clocks of the computer that runs it are like.
+/// A host whose screen stays still sends few pictures: Leto's own ten a
+/// second, Apollo as few as six. None is lost, so no keyframe is asked for:
+/// each one is encoded from nothing, and the text on it is blurred until the
+/// next pictures make up for it.
 #[test]
-fn after_a_picture_that_came_too_late_the_stream_goes_on_from_a_keyframe() {
+fn pictures_that_come_slowly_are_not_taken_for_lost_ones() {
+    let settings = Settings::new();
+    let host = FakeHost::start();
+    let client = settings.open();
+    let paired = pair(&client, &host);
+    let counter = Counter::default();
+    let slow = StreamSettings { fps: 6, ..SMALL };
+    let session =
+        client.play(&paired.id, 1, slow, counter.video(), counter.audio(), |_| {}).unwrap();
+    // Every stream asks for a keyframe as it connects, which can reach the
+    // host after it sent a first one: the next picture is one too then.
+    wait_for("the stream to settle", || counter.tally().frames >= 4);
+    let asked = |host: &FakeHost| host.stream_report().expect("streaming").keyframes_requested;
+    let (before, asked_before) = (counter.tally(), asked(&host));
+
+    // And one that comes later still, as over a network that holds its breath.
+    host.hold_a_picture(Duration::from_millis(500));
+    wait_for("a dozen pictures", || counter.tally().frames >= before.frames + 12);
+
+    let tally = counter.tally();
+    assert_eq!(tally.keyframes, before.keyframes, "{tally:?}");
+    assert_eq!(tally.frames_missing, before.frames_missing, "{tally:?}");
+    assert_eq!(asked(&host), asked_before);
+    drop(session);
+}
+
+/// A picture that is lost for good is given up a tenth of a second after
+/// the ones behind it came: the engine asks for a keyframe and hands over
+/// nothing that builds on the picture it gave up.
+#[test]
+fn after_a_lost_picture_the_stream_goes_on_from_a_keyframe() {
     let settings = Settings::new();
     let host = FakeHost::start();
     let client = settings.open();
@@ -99,14 +129,16 @@ fn after_a_picture_that_came_too_late_the_stream_goes_on_from_a_keyframe() {
         client.play(&paired.id, 1, SMALL, counter.video(), counter.audio(), |_| {}).unwrap();
     let before = wait_for_stream(&counter);
 
-    // Far longer than the engine waits, and than a busy computer stalls.
-    host.hold_a_picture(Duration::from_millis(500));
+    host.lose_packets(100);
+    thread::sleep(Duration::from_millis(300));
+    host.lose_packets(0);
     wait_for("the stream to go on", || {
         let tally = counter.tally();
         tally.frames >= before.frames + 15 && tally.keyframes > before.keyframes
     });
 
     let tally = counter.tally();
+    assert!(tally.frames_missing > before.frames_missing, "{tally:?}");
     assert_eq!(tally.frames_orphaned, 0, "a picture that follows a missing one is a keyframe");
     let report = host.stream_report().expect("the host is streaming");
     assert!(report.keyframes_requested >= 1, "{report:?}");
@@ -128,8 +160,7 @@ fn a_stream_delivers_pictures_and_sound() {
     let video = tally.setup.expect("the video was set up");
     assert_eq!((video.width, video.height, video.fps), (320, 180, 30));
     assert!(tally.keyframes >= 1, "the stream starts with a keyframe");
-    // Not that none is missing: a computer busy enough sends one late, and
-    // the engine stops waiting for a picture after a tenth of a second.
+    // Not that none is missing: a computer busy enough drops packets.
     assert_eq!(tally.frames_orphaned, 0, "a picture that follows a missing one is a keyframe");
     let audio = tally.audio_setup.expect("the sound was set up");
     assert_eq!((audio.sample_rate, audio.channels, audio.samples_per_packet), (48_000, 2, 240));
