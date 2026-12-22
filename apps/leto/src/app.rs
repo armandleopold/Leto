@@ -107,6 +107,9 @@ pub struct LetoApp {
     /// This device's clipboard and the PC's, kept as one during a stream.
     #[cfg(not(target_arch = "wasm32"))]
     clipboard: crate::shared_clipboard::SharedClipboard,
+    /// Newer versions of Leto. A browser gets its own from its bridge.
+    #[cfg(not(target_arch = "wasm32"))]
+    updates: crate::updates::Updates,
 }
 
 impl LetoApp {
@@ -144,6 +147,8 @@ impl LetoApp {
             covers: Covers::default(),
             player: Player::default(),
             card: card(cc, settings.vsync),
+            #[cfg(not(target_arch = "wasm32"))]
+            updates: crate::updates::Updates::start(settings.auto_update, &cc.egui_ctx),
             pane: None,
             pane_refused: false,
             preview: Preview::default(),
@@ -267,7 +272,11 @@ const HOSTS: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android"))
 impl LetoApp {
     /// The sections of the settings this device has.
     fn offered(&self) -> ui::settings::Offered {
-        ui::settings::Offered { tunnel: self.backend.has_tunnel(), this_pc: HOSTS }
+        ui::settings::Offered {
+            tunnel: self.backend.has_tunnel(),
+            this_pc: HOSTS,
+            updates: cfg!(not(target_arch = "wasm32")),
+        }
     }
 
     /// Puts the settings on screen at `at`, or at their list.
@@ -347,6 +356,12 @@ impl LetoApp {
             #[cfg(any(target_arch = "wasm32", target_os = "android"))]
             Section::Sharing | Section::Received => {}
             Section::Appearance => ui::settings::appearance(ui, &mut self.settings),
+            #[cfg(not(target_arch = "wasm32"))]
+            Section::Updates => {
+                ui::updates::section(ui, &self.updates, &mut self.settings.auto_update);
+            }
+            #[cfg(target_arch = "wasm32")]
+            Section::Updates => {}
             Section::Advanced => ui::settings::advanced(ui, &mut self.settings),
         }
     }
@@ -683,6 +698,12 @@ impl eframe::App for LetoApp {
         }
 
         let streaming = matches!((&door, &self.state.screen), (Door::Open, Screen::Stream(_)));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.updates.follow(
+            self.settings.auto_update,
+            streaming,
+            ui.input(|input| !input.events.is_empty()),
+        );
         // Light or dark as the person or the system asks, and dark around a
         // stream.
         if self.look != Some(self.settings.look) {
@@ -908,6 +929,8 @@ impl eframe::App for LetoApp {
                                     streamed: streamed.as_ref(),
                                     clients: clients.as_deref(),
                                 };
+                                #[cfg(not(target_arch = "wasm32"))]
+                                ui::updates::notice(ui, &self.updates);
                                 match ui::pcs::show(ui, &mut self.state, this_pc, now) {
                                     Some(ui::pcs::Asked::Settings) => self.open_settings(None),
                                     Some(ui::pcs::Asked::Devices) => {

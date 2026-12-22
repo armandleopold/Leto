@@ -34,6 +34,8 @@ serde_json = { workspace = true }
 leto-client = { workspace = true }
 # Decoders and speakers. The web build will use the browser's own.
 leto-media = { workspace = true }
+# Finds the latest release, and puts it in place.
+leto-update = { workspace = true }
 # Reads the QR code of a WireGuard file, from the camera or a picture. The
 # tunnel is a device's own: a browser has the one of its bridge. A port of
 # ZXing: unlike rqrr, it still finds a code in the soft picture of a webcam.

@@ -39,6 +39,7 @@ crates/
   leto-system/    What Leto asks of the system itself: every key for a stream, what the screen is like, a clock that counts finely during a stream, a pane inside the window for pictures shown without it, the keyboard and the mouse of a shared PC moved for a device, and Leto's service of Windows with the pipe the app speaks to its host through. Windows only for now, `unsafe` allowed
   leto-tunnel/    A WireGuard tunnel inside Leto, for its own connections to a PC (boringtun and smoltcp). No administrator rights
   leto-return/    The part of the return channel that is Leto's own: the packets of the camera and the API it is asked on. No networking
+  leto-update/    Leto kept up to date from its releases on GitHub: finds the latest, checks its file and puts it in place
   leto-bridge/    Lets browsers use the client engine: serves the web client and relays streams to it
   leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), that host run apart from the app by Leto's service and the link the app reaches it through (`service`, `link`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
   leto-testhost/  A stand-in for a Sunshine or Apollo host, for tests and for trying a client: Leto's own host with a test card for a screen
@@ -1491,6 +1492,38 @@ resumed session for the same reason, so the tests catch a client that tries.
 The bridge adds nothing to this and takes nothing away: it is the paired
 device, and the check is the engine's. What it adds is the gate described
 above, between itself and browsers.
+
+## Updates
+
+Leto asks GitHub for its latest release when it starts and every six hours
+(`leto-update`), and what it does next depends on the copy that runs:
+
+| Copy | What happens |
+|---|---|
+| Unpacked from an archive (Windows, Linux, macOS) | Once no stream runs, the app downloads the archive and moves its files in the place of the old ones, beside a folder `.leto-update` it works in. The old Leto goes on until it is started again, which a button offers |
+| Installed on Windows, with Leto's service | The host of the service runs the installer of the new release in silence, once no device streamed for two minutes and the app was not touched for five. The app tells it so through the link |
+| Installed on Windows, without the service | The app offers it, and Windows asks for an administrator |
+| Android, and a copy in a folder it may not write in | The app says so and opens the page of the release |
+| The web client | Comes with its bridge, and is as new as it |
+
+Only a build of `release.yml` replaces itself: it is built with
+`LETO_RELEASE` set. A build from the sources, or one handed over to try a
+change, only says that a release is out. A release whose file for this system
+is not there yet, or never came, is not offered.
+
+An installed Leto is replaced by code that runs with every right, so what it
+runs is chosen with care. The person's app never says what to install: the
+host of the service, or the copy started as an administrator, asks GitHub
+itself, downloads the installer into Leto's folder of `Program Files`, where
+no ordinary program can swap it, and runs it only if its size and SHA-256 are
+those GitHub gives for that file. That proves the file is the release's, not
+who made the release: whoever could publish one on Leto's repository could
+reach every Leto that updates itself. An update that did not come is tried
+again by itself after a day at the earliest.
+
+"Updates" in the settings turns all of it off: Leto then asks GitHub nothing
+unless told to. GitHub sees the address of the device and the name "Leto",
+and no version.
 
 ## Logs
 

@@ -39,6 +39,7 @@ pub mod pages;
 pub mod received;
 pub mod server;
 pub mod service;
+pub mod updates;
 
 use std::{
     io,

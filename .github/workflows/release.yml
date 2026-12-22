@@ -32,6 +32,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # What is built here is a release: it keeps itself up to date from the
+  # next ones (crates/leto-update). No other build ever does.
+  LETO_RELEASE: "1"
   TAG: ${{ inputs.tag }}
 
 jobs:
