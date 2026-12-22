@@ -1184,6 +1184,12 @@ pairs with as with a Sunshine. It is made of four parts.
   Windows' encoders are used instead: the pictures encoded in between
   forgive nothing, or an encoder that fails at the same picture of every
   stream would be started again for ever.
+  A card that a game keeps busy is another matter. Leto asks Windows to
+  have the card serve it before the other programs (the "high" class, as
+  Sunshine asks for on these cards), waits up to a second for a picture,
+  and does not count as a failure one that is late once the encoder has
+  made sixty: the encoder is started again, and neither it nor AV1 is
+  given up.
   While a codec is tried, a note of it lies in Windows' folder for what
   does not last, named after the codec and after the Leto that tries it,
   by the size and the date of its program

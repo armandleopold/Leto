@@ -34,6 +34,7 @@ mod capture;
 mod convert;
 mod encode;
 mod nvenc;
+mod priority;
 
 /// What encodes the pictures of one stream: the card of NVIDIA spoken to
 /// itself where there is one, as Apollo does, and otherwise what Windows
@@ -86,10 +87,23 @@ impl Encoder {
         match self {
             Self::Nvidia(encoder) => {
                 let encoded = encoder.encode(input, whole);
-                nvenc::note(encoded.is_ok());
+                // A card that a game keeps busy is not an encoder that
+                // fails: it is started again as often as it takes.
+                if !encoder.overtaken() {
+                    nvenc::note(encoded.is_ok());
+                }
                 encoded
             }
             Self::Windows(encoder) => encoder.encode(input, whole),
+        }
+    }
+
+    /// Whether the picture it failed at only came too late, after many
+    /// that did not.
+    const fn overtaken(&self) -> bool {
+        match self {
+            Self::Nvidia(encoder) => encoder.overtaken(),
+            Self::Windows(_) => false,
         }
     }
 
@@ -281,6 +295,7 @@ unsafe impl Send for Shown {}
 
 impl Shown {
     pub fn open(wanted: Wanted) -> Result<Self, Error> {
+        priority::raise();
         let (device, output) = capture::main_screen()
             .map_err(|error| failed("this PC has no screen to share", &error))?;
         let capture = Capture::new(&device, &output)
@@ -445,7 +460,12 @@ impl Shown {
             }
             Input::Planes(&self.planes)
         };
-        self.encoder.encode(input, keyframe).inspect_err(|error| failing(self.codec, error))?;
+        if let Err(error) = self.encoder.encode(input, keyframe) {
+            if !self.encoder.overtaken() {
+                failing(self.codec, &error);
+            }
+            return Err(error);
+        }
         self.owed = false;
         self.given = captured;
         self.captured.push_back(captured);
@@ -979,6 +999,33 @@ mod tests {
         assert_eq!(asked("nvEncInitializeEncoder"), 6);
         drop(encoder);
         assert_eq!((stand_in::told().wrong, stand_in::held()), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_card_kept_busy_by_a_game_loses_neither_its_encoder_nor_av1() {
+        let device = software_card();
+        let wanted = Wanted { codec: Codec::Av1, ..wanted(640, 360) };
+        let converter =
+            Converter::new(&device, (640, 360), wanted.colours, false).expect("a converter");
+        let target = converter.target().expect("a picture to draw into");
+        // Late once the stream has run for a while, more often than an
+        // encoder may fail.
+        let late = nvenc::SETTLED;
+        let _stood_in = stand_in::in_place(Plan { late: Some(late), ..Plan::WORKS });
+        for time in 0..4 {
+            let mut encoder = Encoder::new(&device, &wanted).expect("an encoder");
+            assert!(matches!(encoder, Encoder::Nvidia(_)), "{}", encoder.described());
+            for number in 0..late {
+                encoder
+                    .encode(Input::OnCard(&target.texture), number == 0)
+                    .expect("a picture is encoded");
+                assert!(encoder.take().is_some());
+            }
+            assert!(!encoder.overtaken());
+            encoder.encode(Input::OnCard(&target.texture), false).expect_err("a late picture");
+            assert!(encoder.overtaken(), "time {time}");
+        }
+        assert!(nvenc::tried(), "the encoder of NVIDIA is still used");
     }
 
     #[test]
