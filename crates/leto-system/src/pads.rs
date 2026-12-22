@@ -210,33 +210,12 @@ impl Drop for Pads {
 
 #[cfg(windows)]
 mod system {
-    use std::{ffi::c_void, fmt, mem, ptr};
+    use std::fmt;
 
-    use windows_sys::{
-        Win32::{
-            Devices::DeviceAndDriverInstallation::{
-                DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
-                SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList,
-                SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-                SetupDiGetDeviceInterfaceDetailW,
-            },
-            Foundation::{
-                CloseHandle, ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, GENERIC_READ,
-                GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
-            },
-            Storage::FileSystem::{
-                CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED,
-                FILE_FLAG_WRITE_THROUGH, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-            },
-            System::{
-                IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED},
-                Threading::CreateEventW,
-            },
-        },
-        core::GUID,
-    };
+    use windows_sys::{Win32::Foundation::ERROR_INVALID_PARAMETER, core::GUID};
 
     use super::Report;
+    use crate::driver::{self, Device, NotFound};
 
     /// The name ViGEmBus is found by among the devices of a PC.
     const BUS: GUID = GUID {
@@ -266,12 +245,14 @@ mod system {
     /// few.
     const NUMBERS: u32 = 256;
 
+    #[derive(Clone, Copy)]
     #[repr(C)]
     struct CheckVersion {
         size: u32,
         version: u32,
     }
 
+    #[derive(Clone, Copy)]
     #[repr(C)]
     struct PlugIn {
         size: u32,
@@ -282,12 +263,14 @@ mod system {
     }
 
     /// What unplugging and waiting for a gamepad both take.
+    #[derive(Clone, Copy)]
     #[repr(C)]
     struct Named {
         size: u32,
         serial: u32,
     }
 
+    #[derive(Clone, Copy)]
     #[repr(C)]
     struct Told {
         size: u32,
@@ -297,164 +280,39 @@ mod system {
 
     /// Why no gamepad is plugged.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum NoBus {
-        /// The driver is not on this PC.
-        Missing,
-        /// It is, and Windows did not let Leto open it.
-        Closed(u32),
-        /// It is, and speaks other words than Leto does.
-        OtherVersion,
-    }
+    pub struct NoBus(NotFound);
 
     impl fmt::Display for NoBus {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Missing => f.write_str("the ViGEmBus driver is not on this PC"),
-                Self::Closed(error) => {
+            match self.0 {
+                NotFound::Missing => f.write_str("the ViGEmBus driver is not on this PC"),
+                NotFound::Closed(error) => {
                     write!(f, "Windows did not open the ViGEmBus driver (error {error})")
                 }
-                Self::OtherVersion => {
+                NotFound::Refused => {
                     f.write_str("the ViGEmBus driver of this PC is not one Leto can talk to")
                 }
             }
         }
     }
 
-    /// The driver, open.
+    /// The driver, open. It unplugs what was left plugged through it when
+    /// it is closed.
     #[derive(Debug)]
-    pub struct Bus {
-        device: HANDLE,
-        /// What Windows signals when the driver has answered.
-        answered: HANDLE,
-    }
-
-    // SAFETY: both are handles of Windows, which may be used from any
-    // thread, and nothing here is used by two at once: every call asks the
-    // driver one thing and waits for the answer.
-    unsafe impl Send for Bus {}
+    pub struct Bus(Device);
 
     impl Bus {
         pub fn open() -> Result<Self, NoBus> {
-            let mut why = NoBus::Missing;
-            // SAFETY: the devices that are ViGEmBus are listed, each is
-            // asked its path into a buffer larger than any path, with the
-            // size of that buffer, and the list is given back.
-            unsafe {
-                let devices = SetupDiGetClassDevsW(
-                    &BUS,
-                    ptr::null(),
-                    ptr::null_mut(),
-                    DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-                );
-                if devices as isize == INVALID_HANDLE_VALUE as isize {
-                    return Err(why);
-                }
-                let mut interface: SP_DEVICE_INTERFACE_DATA = mem::zeroed();
-                interface.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-                // Aligned as the detail is, which starts with a number.
-                let mut buffer = [0u32; 0x300];
-                let mut index = 0;
-                let mut found = None;
-                while found.is_none()
-                    && SetupDiEnumDeviceInterfaces(
-                        devices,
-                        ptr::null(),
-                        &BUS,
-                        index,
-                        &mut interface,
-                    ) != 0
-                {
-                    index += 1;
-                    let detail = buffer.as_mut_ptr().cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
-                    (&raw mut (*detail).cbSize)
-                        .write(size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32);
-                    let mut needed = 0;
-                    if SetupDiGetDeviceInterfaceDetailW(
-                        devices,
-                        &interface,
-                        detail,
-                        size_of_val(&buffer) as u32,
-                        &mut needed,
-                        ptr::null_mut(),
-                    ) == 0
-                    {
-                        why = NoBus::Closed(GetLastError());
-                        continue;
-                    }
-                    let path = (&raw const (*detail).DevicePath).cast::<u16>();
-                    let device = CreateFileW(
-                        path,
-                        GENERIC_READ | GENERIC_WRITE,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        ptr::null(),
-                        OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL
-                            | FILE_FLAG_NO_BUFFERING
-                            | FILE_FLAG_WRITE_THROUGH
-                            | FILE_FLAG_OVERLAPPED,
-                        ptr::null_mut(),
-                    );
-                    if device == INVALID_HANDLE_VALUE {
-                        why = NoBus::Closed(GetLastError());
-                        continue;
-                    }
-                    // Signalled until asked again, as waiting for an
-                    // answer wants it.
-                    let answered = CreateEventW(ptr::null(), 1, 0, ptr::null());
-                    if answered.is_null() {
-                        why = NoBus::Closed(GetLastError());
-                        CloseHandle(device);
-                        continue;
-                    }
-                    // Dropped, and so closed, when it is not the one.
-                    let bus = Self { device, answered };
-                    let mut check =
-                        CheckVersion { size: size_of::<CheckVersion>() as u32, version: VERSION };
-                    if bus.ask(CHECK_VERSION, &mut check).is_ok() {
-                        found = Some(bus);
-                    } else {
-                        why = NoBus::OtherVersion;
-                    }
-                }
-                SetupDiDestroyDeviceInfoList(devices);
-                found.ok_or(why)
-            }
+            let speaks = |device: &Device| {
+                let check =
+                    CheckVersion { size: size_of::<CheckVersion>() as u32, version: VERSION };
+                device.ask(CHECK_VERSION, &check, &mut ()).is_ok()
+            };
+            driver::find(&BUS, speaks).map(Self).map_err(NoBus)
         }
 
-        /// Asks the driver one thing, and waits for it to be done. The
-        /// error is the number Windows gives it.
-        fn ask<T>(&self, what: u32, asked: &mut T) -> Result<(), u32> {
-            let size = size_of::<T>() as u32;
-            let mut passed = 0;
-            // SAFETY: `asked` is a plain structure of the size given, that
-            // lives until the driver has answered, which is waited for
-            // here; so does what Windows keeps of the question.
-            unsafe {
-                let mut pending: OVERLAPPED = mem::zeroed();
-                pending.hEvent = self.answered;
-                let asked: *mut c_void = ptr::from_mut(asked).cast();
-                if DeviceIoControl(
-                    self.device,
-                    what,
-                    asked,
-                    size,
-                    ptr::null_mut(),
-                    0,
-                    &mut passed,
-                    &mut pending,
-                ) != 0
-                {
-                    return Ok(());
-                }
-                match GetLastError() {
-                    ERROR_IO_PENDING => {}
-                    error => return Err(error),
-                }
-                if GetOverlappedResult(self.device, &pending, &mut passed, 1) == 0 {
-                    return Err(GetLastError());
-                }
-            }
-            Ok(())
+        fn ask<T: Copy>(&self, what: u32, asked: &T) -> Result<(), u32> {
+            self.0.ask(what, asked, &mut ())
         }
 
         /// Plugs an Xbox 360 gamepad, and returns the number the driver
@@ -462,20 +320,20 @@ mod system {
         pub fn plug(&self) -> Result<u32, u32> {
             let mut last = 0;
             for serial in 1..=NUMBERS {
-                let mut plug = PlugIn {
+                let plug = PlugIn {
                     size: size_of::<PlugIn>() as u32,
                     serial,
                     kind: XBOX_360,
                     vendor: MICROSOFT,
                     product: XBOX_360_PAD,
                 };
-                if let Err(error) = self.ask(PLUG, &mut plug) {
+                if let Err(error) = self.ask(PLUG, &plug) {
                     // Taken, most of the time: the next one, then.
                     last = error;
                     continue;
                 }
-                let mut ready = Named { size: size_of::<Named>() as u32, serial };
-                match self.ask(WAIT_READY, &mut ready) {
+                let ready = Named { size: size_of::<Named>() as u32, serial };
+                match self.ask(WAIT_READY, &ready) {
                     // A driver from before it could be asked that.
                     Ok(()) | Err(ERROR_INVALID_PARAMETER) => {}
                     Err(error) => {
@@ -489,22 +347,11 @@ mod system {
         }
 
         pub fn unplug(&self, serial: u32) -> Result<(), u32> {
-            self.ask(UNPLUG, &mut Named { size: size_of::<Named>() as u32, serial })
+            self.ask(UNPLUG, &Named { size: size_of::<Named>() as u32, serial })
         }
 
         pub fn tell(&self, serial: u32, report: Report) -> Result<(), u32> {
-            self.ask(TELL, &mut Told { size: size_of::<Told>() as u32, serial, report })
-        }
-    }
-
-    impl Drop for Bus {
-        fn drop(&mut self) {
-            // SAFETY: both were opened by `open` and are closed once. The
-            // driver unplugs what was left plugged through this handle.
-            unsafe {
-                CloseHandle(self.answered);
-                CloseHandle(self.device);
-            }
+            self.ask(TELL, &Told { size: size_of::<Told>() as u32, serial, report })
         }
     }
 

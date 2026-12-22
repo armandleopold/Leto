@@ -1157,6 +1157,20 @@ pairs with as with a Sunshine. It is made of four parts.
   right after that one. The card is asked to be able to do what Apollo
   asks of it (Direct3D 11.1 first). A PC that shows no screen when it is
   asked, or encodes nothing then, is asked again at the next try.
+- A PC with no screen (nothing plugged in, or a virtual machine with a card
+  of its own) gets one for the stream (`leto_system::virtual_screen`), of
+  the size and the pace the device asked for. Windows still tells programs
+  of a screen then, on which it draws nothing: Leto asks Windows which of
+  its screens have a monitor at their end, as Apollo does, and when none has,
+  asks the SudoVDA driver, which Apollo installs, for one. A stream whose
+  screen goes away on the way, as when an Apollo takes back the one it had
+  made, gets one too. It stays thirty seconds after the last stream, so that
+  one that comes back finds its windows as they were, and is then taken
+  away. The driver takes it away by itself when nothing speaks to it any
+  more; an Apollo that runs does speak to it, so Leto's service and the next
+  Leto take away what a Leto that was ended left behind. Without the driver
+  the stream is black as before, and the log says why. A PC that has a
+  screen streams that one, whatever its size.
 - The encoder of an NVIDIA card (`screen/windows/nvenc.rs`) is a program of
   its driver, `nvEncodeAPI64.dll`, loaded from Windows' own folder when the
   card that shows the screen is NVIDIA's. Leto sets it as Apollo and

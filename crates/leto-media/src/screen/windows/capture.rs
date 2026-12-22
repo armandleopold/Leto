@@ -33,8 +33,8 @@ use windows::{
             Dxgi::{
                 Common::DXGI_FORMAT, CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST,
                 DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-                IDXGIAdapter1, IDXGIDevice1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
-                IDXGIOutputDuplication, IDXGIResource,
+                DXGI_OUTPUT_DESC, IDXGIAdapter1, IDXGIDevice1, IDXGIFactory1, IDXGIOutput,
+                IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
             },
             Gdi::{
                 RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
@@ -68,9 +68,9 @@ pub const LEVELS: [D3D_FEATURE_LEVEL; 7] = [
     D3D_FEATURE_LEVEL_9_1,
 ];
 
-/// The main screen of this PC, and the graphics card that shows it, ready
-/// to work for Leto.
-pub fn main_screen() -> windows::core::Result<(ID3D11Device, IDXGIOutput1)> {
+/// The screen of this PC that Windows calls `named`, or else its main
+/// screen, and the graphics card that shows it, ready to work for Leto.
+pub fn screen(named: Option<&str>) -> windows::core::Result<(ID3D11Device, IDXGIOutput1)> {
     let none = windows::core::Error::empty;
     // SAFETY: plain questions to Windows about its cards and their
     // screens, each answer checked before it is used.
@@ -86,8 +86,12 @@ pub fn main_screen() -> windows::core::Result<(ID3D11Device, IDXGIOutput1)> {
                     continue;
                 }
                 // The main screen is the one the desktop is counted from.
-                let main = about.DesktopCoordinates.left == 0 && about.DesktopCoordinates.top == 0;
-                if main {
+                let at = about.DesktopCoordinates;
+                let wanted = match named {
+                    Some(named) => called(&about) == named,
+                    None => at.left == 0 && at.top == 0,
+                };
+                if wanted {
                     found = Some((adapter, output));
                     break 'cards;
                 }
@@ -117,8 +121,24 @@ pub fn main_screen() -> windows::core::Result<(ID3D11Device, IDXGIOutput1)> {
         }
         let device = device.ok_or_else(none)?;
         ready(&device);
+        if let Ok(about) = output.GetDesc() {
+            let at = about.DesktopCoordinates;
+            log::info!(
+                "the screen is {}, {} by {}",
+                called(&about),
+                at.right - at.left,
+                at.bottom - at.top
+            );
+        }
         Ok((device, output.cast()?))
     }
+}
+
+/// What Windows calls a screen.
+fn called(about: &DXGI_OUTPUT_DESC) -> String {
+    let name = &about.DeviceName;
+    let end = name.iter().position(|&letter| letter == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..end])
 }
 
 /// A device on `adapter`.
