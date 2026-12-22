@@ -580,6 +580,9 @@ fn add_form(ui: &mut Ui, state: &mut State) {
                 let field = ui.add_enabled(
                     !state.add.busy,
                     egui::TextEdit::singleline(&mut state.add.address)
+                        // Its own name: a camera found meanwhile adds words
+                        // above it, and it has to keep the keyboard.
+                        .id(egui::Id::unique("address of the PC to add"))
                         .hint_text("192.168.1.20")
                         .desired_width(260.0_f32.min(ui.available_width() - 12.0))
                         .margin(egui::Margin::symmetric(12, 10)),
@@ -747,5 +750,40 @@ impl Badge {
                 painter.galley(at, label, theme::dim());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Pos2, RawInput};
+
+    use super::*;
+
+    /// The cameras are looked for once the form is open: what they add to it
+    /// must not take the keyboard from the address.
+    #[test]
+    fn a_camera_found_while_the_address_is_typed_leaves_the_keyboard_there() {
+        let ctx = egui::Context::default();
+        let mut state = State::new();
+        state.add.open = true;
+        state.add.wants_keyboard = true;
+        let mut typed = |has_camera: bool, text: &str| {
+            state.has_camera = has_camera;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 900.0))),
+                events: vec![Event::Text(text.to_owned())],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| add_form(ui, &mut state));
+            // Nothing draws the frame: its textures go nowhere.
+            output.textures_delta.clear();
+            state.add.address.clone()
+        };
+        typed(false, "");
+        assert_eq!(typed(false, "10."), "10.");
+        typed(true, "");
+        assert_eq!(typed(true, "0."), "10.0.");
+        typed(false, "");
+        assert_eq!(typed(false, "2.2"), "10.0.2.2");
     }
 }
