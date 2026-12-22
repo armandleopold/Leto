@@ -6,13 +6,17 @@
 
 use std::{
     fs,
+    net::TcpListener,
     path::PathBuf,
     sync::atomic::{AtomicU32, Ordering},
     thread,
     time::{Duration, Instant},
 };
 
-use leto_client::{CameraRefusal, CameraSettings, Client, Error, HostSummary, engine::CameraOffer};
+use leto_client::{
+    CameraRefusal, CameraSettings, Client, Error, HostSummary, ReturnOffer, engine::CameraOffer,
+    files::FilesRefusal,
+};
 use leto_media::{Picture, PictureEncoder, Sending};
 use leto_testhost::{FakeHost, Options};
 
@@ -103,6 +107,24 @@ fn a_pc_says_what_camera_it_takes_and_most_take_none() {
     let paired = pair(&client, &stock);
     assert_eq!(client.camera_offer(&paired.id).unwrap(), None);
     assert!(client.send_camera(&paired.id, SMALL).is_err());
+}
+
+#[test]
+fn a_pc_on_one_of_the_last_ports_takes_nothing() {
+    let settings = Settings::new();
+    let client = settings.open();
+    // Leto's API would be thirteen ports above, past the last one there is.
+    let port = (65_523..=u16::MAX)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a free port among the last ones");
+    let host = FakeHost::start_with(Options { port, camera: None, ..Options::default() });
+    let paired = pair(&client, &host);
+    assert_eq!(client.camera_offer(&paired.id).unwrap(), None);
+    assert_eq!(client.return_offer(&paired.id).unwrap(), ReturnOffer::default());
+    let refused = client.send_camera(&paired.id, SMALL).err();
+    assert!(matches!(refused, Some(Error::Camera(CameraRefusal::NotTaken))), "{refused:?}");
+    let refused = client.send_files(&paired.id, &[], &mut |_| true);
+    assert!(matches!(refused, Err(Error::Files(FilesRefusal::NotTaken))), "{refused:?}");
 }
 
 #[test]

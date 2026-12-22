@@ -98,11 +98,6 @@ impl LetoApi {
         Ok(Self { transport, hostport: join_address(address, port) })
     }
 
-    /// The camera the PC takes, when it takes one that this device can send.
-    pub(crate) fn camera_offer(&self) -> Option<CameraOffer> {
-        self.offer().camera
-    }
-
     /// What the PC takes on this API.
     ///
     /// Whatever goes wrong means that it takes nothing: nothing listens
