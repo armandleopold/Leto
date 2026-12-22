@@ -541,7 +541,19 @@ mod tests {
         let since = Instant::now();
         while !held() {
             // Windows gets the first gamepad it ever sees ready first.
-            assert!(since.elapsed() < Duration::from_secs(60), "no game sees the button");
+            if since.elapsed() >= Duration::from_secs(40) {
+                // What Windows made of it, while it is plugged.
+                let asked = "Get-PnpDevice -PresentOnly | Where-Object InstanceId -match \
+                             'VID_045E|VIGEM|IG_' | Format-List Status, Problem, Class, \
+                             FriendlyName, InstanceId, Service; \
+                             Get-ChildItem C:\\Windows\\INF\\xusb*, \
+                             C:\\Windows\\System32\\drivers\\xusb*";
+                let said = std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-Command", asked])
+                    .output()
+                    .map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
+                panic!("no game sees the button: {said:?}");
+            }
             pads.take(Input::Gamepad { number: 0, state: state(GamepadButtons::NONE) });
             pads.take(Input::Gamepad { number: 0, state: state(GamepadButtons::A) });
             std::thread::sleep(Duration::from_millis(100));

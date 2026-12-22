@@ -98,15 +98,15 @@ jobs:
         shell: pwsh
         run: ./installer/try.ps1 -Setup out/leto-setup.exe -Step install
       # Each tells something of its own, whatever came before.
-      - name: Stream a screen Leto makes, and plug gamepads
+      - name: Plug gamepads and make a screen
         if: ${{ !cancelled() }}
-        # Which stops at the first that fails, as PowerShell does not.
-        shell: bash
-        run: |
-          cargo test --locked --package leto-system --lib -- --nocapture --test-threads=1 virtual_screen pads
-          cargo test --locked --package leto-media --lib -- --nocapture the_screen_of_this_pc
+        run: cargo test --locked --package leto-system --lib -- --nocapture --test-threads=1 virtual_screen pads
         env:
           LETO_TRY_DRIVERS: "1"
+      - name: Stream a screen Leto makes
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --package leto-media --lib -- --nocapture --test-threads=1 the_screen_of_this_pc
+        env:
           LETO_HOST_VIRTUAL_SCREEN: "1"
       - name: Take it away
         if: ${{ !cancelled() }}
