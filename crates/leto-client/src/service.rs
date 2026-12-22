@@ -260,7 +260,13 @@ impl<S: Shell> Service<S> {
                 }
                 shell.tell(Event::Hosts(client.hosts()));
             }
-            Request::Play { host, app, attempt, screen, choices } => {
+            Request::Play { host, app, attempt, screen, mut choices } => {
+                // It takes a higher bit rate, which is for a PC that sends
+                // it: Sunshine and Apollo do not.
+                if choices.full_colour && !client.sends_full_colour(&host) {
+                    log::info!("the PC sends no colour for every pixel (4:4:4)");
+                    choices.full_colour = false;
+                }
                 // A screen this device knows is filled as it is, unless the
                 // person chose otherwise.
                 let settings = StreamSettings::chosen(screen, choices);

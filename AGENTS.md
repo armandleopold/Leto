@@ -276,7 +276,9 @@ app's environment; under Xvfb, `MESA_GL_VERSION_OVERRIDE=1.1
 MESA_GLES_VERSION_OVERRIDE=1.0` has OpenGL fail as it does there, and adding
 `VK_ICD_FILENAMES=/nonexistent.json` has wgpu fail too, to see the message.
 
-The app is light or dark as the system asks. To see one look on a system
+The app is light or dark as the system asks. On Windows it reads the
+system's setting itself and hears when it is written (`leto_system::look`),
+since a program that turns it at a given hour may reach no window. To see one look on a system
 that does not say which it wants, as the container, set `LETO_THEME=light`
 or `LETO_THEME=dark` in the app's environment. A colour is asked of
 `theme.rs` when it is used (`theme::text()`), never kept: the look can change
