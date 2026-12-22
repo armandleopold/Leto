@@ -29,6 +29,7 @@ use leto_return::{
     camera::{CLOCK, Packer},
     voice,
 };
+use leto_system::priority::{self, Class, Marked};
 use moonlight_common::http::{ClientIdentifier, ClientSecret};
 
 use crate::{Error, ProtocolError, parse_pem, transport::Transport};
@@ -150,8 +151,16 @@ impl LetoApi {
         let key = grant
             .key()
             .ok_or_else(|| Error::Protocol("the key for the microphone is not a key".to_owned()))?;
-        let socket = way(reply.peer.ip(), grant.port)?;
-        Ok(VoiceLink { api: Some(self), key_id: key.id, socket, sealer: voice::Sealer::new(&key) })
+        let to = reply.peer.ip();
+        let socket = way(to, grant.port)?;
+        let marked = priority::mark(&socket, to, Class::Sound);
+        Ok(VoiceLink {
+            api: Some(self),
+            key_id: key.id,
+            socket,
+            _marked: marked,
+            sealer: voice::Sealer::new(&key),
+        })
     }
 
     /// Asks the PC to take the camera, and opens the way there.
@@ -178,8 +187,16 @@ impl LetoApi {
             .key()
             .ok_or_else(|| Error::Protocol("the key for the camera is not a key".to_owned()))?;
 
-        let socket = way(reply.peer.ip(), grant.port)?;
-        Ok(CameraLink { api: Some(self), key_id: key.id, socket, packer: Packer::new(&key) })
+        let to = reply.peer.ip();
+        let socket = way(to, grant.port)?;
+        let marked = priority::mark(&socket, to, Class::Picture);
+        Ok(CameraLink {
+            api: Some(self),
+            key_id: key.id,
+            socket,
+            _marked: marked,
+            packer: Packer::new(&key),
+        })
     }
 
     /// Says that this device stopped sending what the key of this number
@@ -238,6 +255,8 @@ pub struct CameraLink {
     /// The number of the key the PC made for this camera.
     key_id: u32,
     socket: UdpSocket,
+    /// Its packets go before those of a lower class.
+    _marked: Marked,
     packer: Packer,
 }
 
@@ -294,6 +313,8 @@ pub struct VoiceLink {
     /// The number of the key the PC made for this microphone.
     key_id: u32,
     socket: UdpSocket,
+    /// Its packets go before those of a lower class.
+    _marked: Marked,
     sealer: voice::Sealer,
 }
 

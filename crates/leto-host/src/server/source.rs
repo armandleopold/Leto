@@ -82,6 +82,11 @@ pub trait Pictures: Send {
     /// much longer than a tenth of a second, so that a stream that ends is
     /// noticed.
     fn next(&mut self, keyframe: bool, watching: Watching<'_>) -> Option<Picture<'_>>;
+
+    /// The pictures get `kbps` kilobits a second from the next one on: the
+    /// client's network carries less than it did, or more again. A source
+    /// that cannot change goes on as it was.
+    fn set_bitrate(&mut self, _kbps: u32) {}
 }
 
 /// Something to stream the pictures of.

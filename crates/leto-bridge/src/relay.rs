@@ -3,18 +3,22 @@
 //! The engine hands pictures and sound over still encoded, and that is how
 //! they travel on: the browser decodes them. The bridge only has to notice
 //! when a browser cannot keep up, so that pictures do not pile up and reach
-//! it late.
+//! it late, and to let the sound go first: a picture that comes late is
+//! replaced by the next one, and sound that comes late is a hole.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 use leto_client::{
     AudioSetup, AudioSink, Decoded, VideoFrame, VideoSetup, VideoSink, engine::Codec,
 };
 use leto_core::bridge::{AudioFormat, Down, Frame, VideoFormat};
-use tokio::sync::mpsc;
+use tokio::sync::Notify;
 
 /// Pictures that may wait for the browser to take them. With more than
 /// that, the browser is behind by a good part of a second: better to skip
@@ -33,30 +37,94 @@ pub enum Parcel {
 
 /// Where the engine's threads leave what the browser should get.
 pub struct Outbox {
-    parcels: mpsc::UnboundedSender<Parcel>,
+    parcels: Mutex<VecDeque<Parcel>>,
+    /// There is a parcel to take.
+    left: Notify,
+    /// Nobody takes them any more: the browser is gone.
+    gone: AtomicBool,
     pictures_waiting: AtomicUsize,
     sound_waiting: AtomicUsize,
     /// The browser could not decode a picture and waits for a keyframe.
     keyframe_wanted: AtomicBool,
 }
 
+/// The end the parcels of an [`Outbox`] come out of.
+pub struct Parcels(Arc<Outbox>);
+
+impl Parcels {
+    /// The next parcel, once there is one. Nothing is lost when the wait is
+    /// given up.
+    pub async fn next(&self) -> Parcel {
+        loop {
+            if let Some(parcel) = self.take() {
+                return parcel;
+            }
+            self.0.left.notified().await;
+        }
+    }
+
+    /// The next parcel, if there is one: the oldest, except that sound goes
+    /// before the pictures ahead of it. It does not go before a message,
+    /// which may say that this sound is of another stream.
+    pub fn take(&self) -> Option<Parcel> {
+        let mut parcels = self.0.lock();
+        let sound = parcels
+            .iter()
+            .position(|parcel| !matches!(parcel, Parcel::Picture(_)))
+            .filter(|at| matches!(parcels[*at], Parcel::Sound(_)));
+        parcels.remove(sound.unwrap_or(0))
+    }
+}
+
+impl Drop for Parcels {
+    fn drop(&mut self) {
+        self.0.gone.store(true, Ordering::SeqCst);
+        self.0.lock().clear();
+    }
+}
+
 impl Outbox {
     /// An outbox, and the end its parcels come out of.
-    pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Parcel>) {
-        let (parcels, queue) = mpsc::unbounded_channel();
-        let outbox = Self {
-            parcels,
+    pub fn new() -> (Arc<Self>, Parcels) {
+        let outbox = Arc::new(Self {
+            parcels: Mutex::new(VecDeque::new()),
+            left: Notify::new(),
+            gone: AtomicBool::new(false),
             pictures_waiting: AtomicUsize::new(0),
             sound_waiting: AtomicUsize::new(0),
             keyframe_wanted: AtomicBool::new(false),
-        };
-        (Arc::new(outbox), queue)
+        });
+        (Arc::clone(&outbox), Parcels(outbox))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, VecDeque<Parcel>> {
+        // A queue is whole whatever happened to who held it.
+        self.parcels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Leaves a parcel. Says whether anyone will take it.
+    fn leave(&self, parcel: Parcel) -> bool {
+        let mut parcels = self.lock();
+        if self.gone.load(Ordering::SeqCst) {
+            return false;
+        }
+        parcels.push_back(parcel);
+        drop(parcels);
+        self.left.notify_one();
+        true
+    }
+
+    /// How many pictures wait for the browser to take them.
+    pub fn pictures_waiting(&self) -> usize {
+        self.pictures_waiting.load(Ordering::SeqCst)
     }
 
     pub fn say(&self, message: &Down) {
         match serde_json::to_string(message) {
             // The browser is gone when nobody takes parcels any more.
-            Ok(text) => drop(self.parcels.send(Parcel::Text(text))),
+            Ok(text) => {
+                self.leave(Parcel::Text(text));
+            }
             Err(error) => log::error!("a message could not be written down: {error}"),
         }
     }
@@ -140,7 +208,7 @@ impl VideoSink for Pictures {
             Frame::Picture { number: frame.number, keyframe: frame.keyframe, data: frame.data }
                 .encode();
         outbox.pictures_waiting.fetch_add(1, Ordering::SeqCst);
-        if outbox.parcels.send(Parcel::Picture(message)).is_err() {
+        if !outbox.leave(Parcel::Picture(message)) {
             outbox.pictures_waiting.fetch_sub(1, Ordering::SeqCst);
         }
         Decoded::Ok
@@ -178,7 +246,7 @@ impl AudioSink for Sound {
             return;
         }
         outbox.sound_waiting.fetch_add(1, Ordering::SeqCst);
-        if outbox.parcels.send(Parcel::Sound(Frame::Sound(opus).encode())).is_err() {
+        if !outbox.leave(Parcel::Sound(Frame::Sound(opus).encode())) {
             outbox.sound_waiting.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -222,9 +290,9 @@ mod tests {
         VideoFrame { number, keyframe, data, host_latency: None, waiting: 0 }
     }
 
-    fn texts(queue: &mut mpsc::UnboundedReceiver<Parcel>) -> Vec<Down> {
+    fn texts(queue: &Parcels) -> Vec<Down> {
         let mut texts = Vec::new();
-        while let Ok(parcel) = queue.try_recv() {
+        while let Some(parcel) = queue.take() {
             if let Parcel::Text(text) = parcel {
                 texts.push(serde_json::from_str(&text).unwrap());
             }
@@ -252,14 +320,14 @@ mod tests {
 
     #[test]
     fn the_browser_hears_what_the_pictures_are_before_the_first_one() {
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (mut pictures, _) = outbox.sinks();
         pictures.setup(SETUP);
 
         assert_eq!(pictures.frame(frame(1, KEYFRAME)), Decoded::Ok);
         assert_eq!(pictures.frame(frame(2, DELTA)), Decoded::Ok);
 
-        let Some(Parcel::Text(text)) = queue.try_recv().ok() else { panic!("no format first") };
+        let Some(Parcel::Text(text)) = queue.take() else { panic!("no format first") };
         assert_eq!(
             serde_json::from_str::<Down>(&text).unwrap(),
             Down::Pictures(VideoFormat {
@@ -269,33 +337,33 @@ mod tests {
                 fps: 60
             })
         );
-        let Some(Parcel::Picture(first)) = queue.try_recv().ok() else { panic!("no picture") };
+        let Some(Parcel::Picture(first)) = queue.take() else { panic!("no picture") };
         assert_eq!(
             Frame::parse(&first),
             Some(Frame::Picture { number: 1, keyframe: true, data: KEYFRAME })
         );
-        let Some(Parcel::Picture(second)) = queue.try_recv().ok() else { panic!("no picture") };
+        let Some(Parcel::Picture(second)) = queue.take() else { panic!("no picture") };
         assert_eq!(
             Frame::parse(&second),
             Some(Frame::Picture { number: 2, keyframe: false, data: DELTA })
         );
         // The same format is not said twice.
         assert_eq!(pictures.frame(frame(3, KEYFRAME)), Decoded::Ok);
-        assert!(texts(&mut queue).is_empty());
+        assert!(texts(&queue).is_empty());
     }
 
     #[test]
     fn a_stream_that_starts_in_the_middle_waits_for_a_keyframe() {
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (mut pictures, _) = outbox.sinks();
         pictures.setup(SETUP);
         assert_eq!(pictures.frame(frame(1, DELTA)), Decoded::NeedsKeyframe);
-        assert!(queue.try_recv().is_err());
+        assert!(queue.take().is_none());
     }
 
     #[test]
     fn a_browser_that_falls_behind_skips_to_a_fresh_keyframe() {
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (mut pictures, _) = outbox.sinks();
         pictures.setup(SETUP);
         assert_eq!(pictures.frame(frame(0, KEYFRAME)), Decoded::Ok);
@@ -307,7 +375,7 @@ mod tests {
         assert_eq!(pictures.frame(frame(101, KEYFRAME)), Decoded::NeedsKeyframe);
 
         // The browser catches up.
-        while let Ok(parcel) = queue.try_recv() {
+        while let Some(parcel) = queue.take() {
             outbox.sent(&parcel);
         }
         assert_eq!(pictures.frame(frame(102, KEYFRAME)), Decoded::Ok);
@@ -316,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_browser_that_lost_a_picture_gets_nothing_until_a_keyframe() {
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (mut pictures, _) = outbox.sinks();
         pictures.setup(SETUP);
         assert_eq!(pictures.frame(frame(1, KEYFRAME)), Decoded::Ok);
@@ -328,7 +396,7 @@ mod tests {
         assert_eq!(pictures.frame(frame(5, DELTA)), Decoded::Ok);
 
         let mut numbers = Vec::new();
-        while let Ok(parcel) = queue.try_recv() {
+        while let Some(parcel) = queue.take() {
             if let Parcel::Picture(message) = parcel
                 && let Some(Frame::Picture { number, .. }) = Frame::parse(&message)
             {
@@ -348,11 +416,11 @@ mod tests {
             coupled_streams: 1,
             mapping: [0, 1, 0, 0, 0, 0, 0, 0],
         };
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (_, mut sound) = outbox.sinks();
         sound.setup(stereo);
         sound.packet(&[0xFC, 1, 2]);
-        let Some(Parcel::Text(text)) = queue.try_recv().ok() else { panic!("no format first") };
+        let Some(Parcel::Text(text)) = queue.take() else { panic!("no format first") };
         assert_eq!(
             serde_json::from_str::<Down>(&text).unwrap(),
             Down::Sound(Ok(AudioFormat {
@@ -361,21 +429,66 @@ mod tests {
                 samples_per_packet: 240
             }))
         );
-        let Some(Parcel::Sound(packet)) = queue.try_recv().ok() else { panic!("no sound") };
+        let Some(Parcel::Sound(packet)) = queue.take() else { panic!("no sound") };
         assert_eq!(Frame::parse(&packet), Some(Frame::Sound(&[0xFC, 1, 2])));
 
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (_, mut sound) = outbox.sinks();
         sound.setup(AudioSetup { channels: 6, streams: 4, coupled_streams: 2, ..stereo });
         sound.packet(&[0xFC, 1, 2]);
-        let said = texts(&mut queue);
+        let said = texts(&queue);
         let [Down::Sound(Err(why))] = said.as_slice() else { panic!("{said:?}") };
         assert_eq!(why, "Leto plays stereo only, and the PC sends 6 channels.");
     }
 
     #[test]
+    fn sound_goes_before_pictures_and_never_before_a_message() {
+        let (outbox, queue) = Outbox::new();
+        let (mut pictures, mut sound) = outbox.sinks();
+        pictures.setup(SETUP);
+        assert_eq!(pictures.frame(frame(1, KEYFRAME)), Decoded::Ok);
+        assert_eq!(pictures.frame(frame(2, DELTA)), Decoded::Ok);
+        sound.packet(&[1]);
+        sound.packet(&[2]);
+        outbox.say(&Down::CodeNeeded { refused: false });
+        sound.packet(&[3]);
+        assert_eq!(outbox.pictures_waiting(), 2);
+
+        let mut order = Vec::new();
+        while let Some(parcel) = queue.take() {
+            outbox.sent(&parcel);
+            order.push(match parcel {
+                Parcel::Text(_) => "text".to_owned(),
+                Parcel::Picture(message) | Parcel::Sound(message) => match Frame::parse(&message) {
+                    Some(Frame::Picture { number, .. }) => format!("picture {number}"),
+                    Some(Frame::Sound(packet)) => format!("sound {}", packet[0]),
+                    other => panic!("{other:?}"),
+                },
+            });
+        }
+        // What the pictures are is said first, then the message in the
+        // middle holds back the sound behind it.
+        assert_eq!(
+            order,
+            ["text", "sound 1", "sound 2", "picture 1", "picture 2", "text", "sound 3"]
+        );
+        assert_eq!(outbox.pictures_waiting(), 0);
+    }
+
+    #[test]
+    fn nothing_piles_up_for_a_browser_that_is_gone() {
+        let (outbox, queue) = Outbox::new();
+        let (mut pictures, _) = outbox.sinks();
+        pictures.setup(SETUP);
+        drop(queue);
+        assert_eq!(pictures.frame(frame(1, KEYFRAME)), Decoded::Ok);
+        assert!(outbox.lock().is_empty());
+        assert_eq!(outbox.pictures_waiting(), 0);
+    }
+
+    #[test]
     fn sound_that_would_arrive_late_is_dropped() {
-        let (outbox, mut queue) = Outbox::new();
+        let (outbox, queue) = Outbox::new();
         let (_, mut sound) = outbox.sinks();
         sound.setup(AudioSetup {
             sample_rate: 48_000,
@@ -389,7 +502,7 @@ mod tests {
             sound.packet(&[0xFC]);
         }
         let mut packets = 0;
-        while let Ok(parcel) = queue.try_recv() {
+        while let Some(parcel) = queue.take() {
             packets += usize::from(matches!(parcel, Parcel::Sound(_)));
         }
         assert_eq!(packets, SOUND_WAITING);

@@ -23,7 +23,7 @@ use std::{
 };
 
 use leto_core::{
-    engine::{Codec, Codecs},
+    engine::{BITRATES_KBPS, Codec, Codecs},
     input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
 };
 use moonlight_common::{
@@ -53,6 +53,7 @@ use moonlight_common::{
     },
 };
 
+use leto_system::priority::{self, Class};
 use opus_decoder::OpusDecoder;
 
 use super::{
@@ -111,6 +112,11 @@ pub(crate) struct Launch {
     pub camera: Option<Arc<Cameras>>,
     /// The codecs the host says it encodes.
     pub encodes: Codecs,
+    /// The client may change the bit rate while the stream plays.
+    pub steered: bool,
+    /// How many of a hundred packets of pictures do not leave: none, but in
+    /// a test.
+    pub losing: Arc<AtomicU32>,
     /// Never give up on a client that went silent.
     pub waits_for_goodbye: bool,
     /// Bring no pictures: the rest of the stream is as ever.
@@ -163,6 +169,13 @@ pub struct StreamReport {
     /// The codec the client asked for. The pictures are H.264 whatever it
     /// is.
     pub codec: Codec,
+    /// What the client asks the whole stream to keep to now, in kilobits
+    /// per second: what it configured, until it steers the stream.
+    pub bitrate_kbps: u32,
+    /// How many times it asked for another rate while the stream played.
+    pub bitrate_changes: u64,
+    /// It asked for the packets of a picture to be spread out.
+    pub spread: bool,
 }
 
 /// What the client settled in its `ANNOUNCE`.
@@ -173,6 +186,9 @@ struct Negotiated {
     fps: u32,
     /// Size of the video payload of a packet, before the headers.
     packet_size: usize,
+    /// What the client configured for all of the stream, and the share of
+    /// the pictures.
+    configured_kbps: u32,
     bitrate_kbps: u32,
     min_fec_packets: usize,
     encryption: u32,
@@ -198,6 +214,12 @@ struct Inner {
     wants_keyframe: AtomicBool,
     /// How late the next picture leaves, in milliseconds, when a test asked.
     picture_held: AtomicU64,
+    /// What the client last asked of a stream that plays, in kilobits per
+    /// second for all of it; 0 until it does.
+    steered_kbps: AtomicU32,
+    bitrate_changes: AtomicU64,
+    /// Send the packets of a picture a few at a time.
+    spread: AtomicBool,
     negotiated: Mutex<Option<Negotiated>>,
     media: Mutex<Vec<thread::JoinHandle<()>>>,
     connected: AtomicBool,
@@ -264,6 +286,9 @@ impl Session {
             terminate: AtomicBool::new(false),
             wants_keyframe: AtomicBool::new(false),
             picture_held: AtomicU64::new(0),
+            steered_kbps: AtomicU32::new(0),
+            bitrate_changes: AtomicU64::new(0),
+            spread: AtomicBool::new(false),
             negotiated: Mutex::new(None),
             media: Mutex::new(Vec::new()),
             connected: AtomicBool::new(false),
@@ -317,6 +342,12 @@ impl Session {
             microphone: inner.listens(encryption),
             microphone_packets: inner.microphone_packets.load(Ordering::SeqCst),
             codec: negotiated.map_or(Codec::H264, |negotiated| negotiated.codec),
+            bitrate_kbps: match inner.steered_kbps.load(Ordering::SeqCst) {
+                0 => negotiated.map_or(0, |negotiated| negotiated.configured_kbps),
+                steered => steered,
+            },
+            bitrate_changes: inner.bitrate_changes.load(Ordering::SeqCst),
+            spread: inner.spread.load(Ordering::SeqCst),
         }
     }
 
@@ -379,6 +410,21 @@ impl Inner {
             });
         }
         let _ = self.microphone.send_to(&[0], here);
+    }
+
+    /// Keeps the stream to `kbps` from now on, for all of it, and spreads
+    /// out its pictures when `spread`: the client watches its network, and
+    /// asks. Nothing on a host that said it does not do that.
+    fn steer(&self, kbps: u32, spread: bool) {
+        if !self.launch.steered {
+            return;
+        }
+        let kbps = kbps.clamp(BITRATES_KBPS.0, BITRATES_KBPS.1);
+        if self.steered_kbps.swap(kbps, Ordering::SeqCst) != kbps {
+            self.bitrate_changes.fetch_add(1, Ordering::SeqCst);
+            log::debug!("the device asks for {kbps} kbit/s");
+        }
+        self.spread.store(spread, Ordering::SeqCst);
     }
 
     /// Whether the host takes the microphone of this client, which settled
@@ -615,17 +661,20 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
     let number = |key: &str| attributes.get(key).and_then(|value| value.parse::<u32>().ok());
     let rate = |key: &str| number(key).filter(|kbps| *kbps > 0);
 
+    // What a device configured is shared out here. The other number is what
+    // it worked out for the pictures alone, and none is no number.
+    let configured = rate("x-ml-video.configuredBitrateKbps");
+    let bitrate_kbps = configured
+        .map(encoded_kbps)
+        .or_else(|| rate("x-nv-vqos[0].bw.maximumBitrateKbps"))
+        .unwrap_or(10_000);
     Some(Negotiated {
         width: number("x-nv-video[0].clientViewportWd")?,
         height: number("x-nv-video[0].clientViewportHt")?,
         fps: number("x-nv-video[0].maxFPS")?.clamp(1, 240),
         packet_size: number("x-nv-video[0].packetSize")? as usize,
-        // What a device configured is shared out here. The other number is
-        // what it worked out for the pictures alone, and none is no number.
-        bitrate_kbps: rate("x-ml-video.configuredBitrateKbps")
-            .map(encoded_kbps)
-            .or_else(|| rate("x-nv-vqos[0].bw.maximumBitrateKbps"))
-            .unwrap_or(10_000),
+        configured_kbps: configured.unwrap_or(bitrate_kbps),
+        bitrate_kbps,
         min_fec_packets: number("x-nv-vqos[0].fec.minRequiredFecPackets").unwrap_or(2) as usize,
         encryption: number("x-ss-general.encryptionEnabled").unwrap_or(0),
         // Written for H.265 and AV1 only.
@@ -727,6 +776,7 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     let _ = socket.set_read_timeout(Some(Duration::from_millis(5)));
     let mut buffer = vec![0u8; 4096];
     let mut peer: Option<ControlPeerId> = None;
+    let mut marked = None;
     // Once the host has said goodbye, how long it still waits for the
     // goodbye to arrive.
     let mut leaving: Option<Instant> = None;
@@ -734,6 +784,9 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     loop {
         if let Ok((length, source)) = socket.recv_from(&mut buffer) {
             let _ = host.handle_receive(now(), Receive { source, data: &buffer[..length] });
+            if marked.is_none() {
+                marked = Some(priority::mark(socket, source.ip(), Class::Input));
+            }
         }
         let _ = host.handle_timeout(now());
 
@@ -767,6 +820,8 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                     ) {
                         inner.wants_keyframe.store(true, Ordering::SeqCst);
                         inner.keyframes_requested.fetch_add(1, Ordering::SeqCst);
+                    } else if let ControlPacket::LetoPace { kbps, spread } = packet {
+                        inner.steer(kbps, spread);
                     } else if let Some(input) = understood(&packet) {
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
                         match &inner.launch.controls {
@@ -948,6 +1003,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
     let socket = &inner.video;
     let Some(client) = wait_for_client(inner, socket) else { return };
     let _ = socket.set_nonblocking(true);
+    let _marked = priority::mark(socket, client.ip(), Class::Picture);
 
     let encrypted = negotiated.encryption & ENCRYPT_VIDEO != 0;
     let mut payloader = VideoPayloader::new(
@@ -979,8 +1035,16 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
     };
 
     let started = Instant::now();
+    let mut kbps = negotiated.bitrate_kbps;
+    let mut packets = Vec::new();
+    let mut thinner = Thinner::default();
     while !inner.stop.load(Ordering::SeqCst) {
         drain(socket);
+        let steered = inner.steered_kbps.load(Ordering::SeqCst);
+        if steered > 0 && encoded_kbps(steered) != kbps {
+            kbps = encoded_kbps(steered);
+            pictures.set_bitrate(kbps);
+        }
         let keyframe = inner.wants_keyframe.swap(false, Ordering::SeqCst);
         let hands = *lock(&inner.hands);
         let seen = inner.launch.camera.as_ref().and_then(|cameras| cameras.seen());
@@ -1005,8 +1069,22 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
             thread::sleep(Duration::from_millis(late));
         }
         if payloader.push_frame(timestamp, picture.took, kind, picture.data).is_ok() {
-            while let Some(packet) = payloader.poll_packet() {
-                send(socket, &packet, client);
+            if inner.spread.load(Ordering::SeqCst) {
+                packets.clear();
+                while let Some(packet) = payloader.poll_packet() {
+                    if thinner.keeps(&inner.launch.losing) {
+                        packets.push(packet);
+                    }
+                }
+                let size = packets.iter().map(|packet| packet.len()).sum();
+                let over = spread_over(size, kbps, negotiated.fps);
+                send_spread(socket, &packets, client, over);
+            } else {
+                while let Some(packet) = payloader.poll_packet() {
+                    if thinner.keeps(&inner.launch.losing) {
+                        send(socket, &packet, client);
+                    }
+                }
             }
             inner.frames_sent.fetch_add(1, Ordering::SeqCst);
             if picture.keyframe {
@@ -1016,10 +1094,66 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
     }
 }
 
+/// Loses the packets a test wants lost, evenly.
+#[derive(Default)]
+struct Thinner(u32);
+
+impl Thinner {
+    fn keeps(&mut self, losing: &AtomicU32) -> bool {
+        self.0 += losing.load(Ordering::Relaxed);
+        let lost = self.0 >= 100;
+        self.0 %= 100;
+        !lost
+    }
+}
+
+/// Packets of a picture that leave together when it is spread out: about
+/// what a Wi-Fi card sends in one go.
+const TOGETHER: usize = 12;
+
+/// How long a picture of `size` bytes takes to leave when it is spread out.
+/// Sent at once, it fills the queue of the access point or of the mobile
+/// network, where the sound and the input wait behind it, and what does not
+/// fit is lost. At four times the rate of the stream an ordinary picture is
+/// gone in a quarter of its time. A whole one, many times larger, takes
+/// three quarters of it at most, so that the next is not kept waiting.
+fn spread_over(size: usize, kbps: u32, fps: u32) -> Duration {
+    let lasts = Duration::from_secs(1) / fps.max(1);
+    // Bits by kilobits a second make milliseconds.
+    let at_rate = size as f64 * 8.0 / (f64::from(kbps.max(1)) * 4.0);
+    Duration::from_secs_f64(at_rate / 1000.0).min(lasts * 3 / 4)
+}
+
+/// Sends the packets of one picture a few at a time, the last ones `over`
+/// after the first.
+fn send_spread(
+    socket: &UdpSocket,
+    packets: &[impl AsRef<[u8]>],
+    client: SocketAddr,
+    over: Duration,
+) {
+    let started = Instant::now();
+    let groups = packets.len().div_ceil(TOGETHER).max(1) as u32;
+    for (number, group) in packets.chunks(TOGETHER).enumerate() {
+        let due = over * number as u32 / groups;
+        // The system does not wait for less than about a millisecond:
+        // what is due sooner than that goes now.
+        if let Some(wait) = due.checked_sub(started.elapsed())
+            && wait >= Duration::from_millis(1)
+        {
+            thread::sleep(wait);
+        }
+        for packet in group {
+            send(socket, packet.as_ref(), client);
+        }
+    }
+}
+
 fn serve_audio(inner: &Inner, negotiated: Negotiated) {
     let socket = &inner.audio;
     let Some(client) = wait_for_client(inner, socket) else { return };
     let _ = socket.set_nonblocking(true);
+    let _marked = priority::mark(socket, client.ip(), Class::Sound);
 
     let Some(mut sound) = inner.launch.sound.open() else {
         log::warn!("no sound for this stream");
@@ -1180,6 +1314,35 @@ mod tests {
         assert_eq!(encoded_kbps(1000), 576);
         assert_eq!(encoded_kbps(1), 1);
         assert_eq!(encoded_kbps(u32::MAX), 3_435_973_144);
+    }
+
+    #[test]
+    fn a_picture_is_spread_over_a_part_of_its_time() {
+        // At 10 Mbit/s and 60 pictures a second an ordinary one is 21 kB:
+        // a quarter of its sixteen milliseconds.
+        let ordinary = spread_over(20_833, 10_000, 60);
+        assert!((4.0..4.4).contains(&(ordinary.as_secs_f64() * 1000.0)), "{ordinary:?}");
+        // A whole one, ten times larger, is gone before the next is due.
+        assert_eq!(spread_over(208_330, 10_000, 60), Duration::from_secs(1) / 60 * 3 / 4);
+        assert_eq!(spread_over(0, 0, 0), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_picture_that_is_spread_out_arrives_whole_and_in_order() {
+        let here = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        let there = UdpSocket::bind("127.0.0.1:0").expect("a socket");
+        there.set_read_timeout(Some(Duration::from_secs(5))).expect("a limit");
+        let packets: Vec<[u8; 1]> = (0..40).map(|number| [number]).collect();
+        let started = Instant::now();
+        let to = there.local_addr().expect("an address");
+        send_spread(&here, &packets, to, Duration::from_millis(40));
+        // Four groups: the last leaves at three quarters.
+        assert!(started.elapsed() >= Duration::from_millis(29), "{:?}", started.elapsed());
+        let mut read = [0; 8];
+        for number in 0..40 {
+            assert_eq!(there.recv(&mut read).expect("a packet"), 1);
+            assert_eq!(read[0], number);
+        }
     }
 
     #[test]

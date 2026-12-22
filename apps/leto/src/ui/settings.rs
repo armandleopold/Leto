@@ -407,7 +407,11 @@ pub fn picture(
             }
         });
         if let Some(kbps) = &mut settings.bitrate_kbps {
-            let about = "More is sharper and needs a faster network.";
+            let about = if settings.adaptive_bitrate {
+                "The most a stream gets. More is sharper and needs a faster network."
+            } else {
+                "More is sharper and needs a faster network."
+            };
             row(ui, "Video bitrate", about, SLIDER_WIDTH, |ui| {
                 // The rail, then the number, and the rail shows on a card.
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -428,6 +432,11 @@ pub fn picture(
                 });
             });
         }
+        let about = "Follows the network (cable, Wi-Fi or mobile, its speed and how steady it is) \
+                     to avoid cuts and stutters.";
+        row(ui, "Adaptive bitrate", about, SWITCH_WIDTH, |ui| {
+            widgets::switch(ui, &mut settings.adaptive_bitrate, "Adaptive bitrate");
+        });
 
         // A browser decodes as it sees fit, and gets H.264 from the bridge.
         if DESKTOP {

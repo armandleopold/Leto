@@ -5,7 +5,7 @@
 //! work the backend has to do comes out of [`State::take_requests`].
 
 use leto_core::{
-    engine::{Choices, ScreenMode, Sending, WireGuardFile},
+    engine::{Choices, Rate, ScreenMode, Sending, WireGuardFile},
     input::InputAllowed,
     model::{AppSummary, Encrypted, HostId, HostSummary, Pin, Reachability, TunnelSummary},
 };
@@ -111,6 +111,8 @@ pub struct StreamView {
     pub camera: Cam,
     /// The PC takes files, put on its desktop.
     pub files: bool,
+    /// The bit rate of a stream that follows its network, once connected.
+    pub rate: Option<Rate>,
     /// Files dropped on the stream, on their way to the PC or arrived,
     /// until the person puts the news away.
     pub sending: Option<Sending>,
@@ -366,6 +368,7 @@ impl State {
             microphone: Mic::NotTaken,
             camera: Cam::Unknown,
             files: false,
+            rate: None,
             sending: None,
         });
     }
@@ -728,6 +731,13 @@ impl State {
                     && view.attempt == attempt
                 {
                     view.files = taken;
+                }
+            }
+            Event::Rate { attempt, rate } => {
+                if let Screen::Stream(view) = &mut self.screen
+                    && view.attempt == attempt
+                {
+                    view.rate = Some(rate);
                 }
             }
             Event::Sending(sending) => {
@@ -1221,6 +1231,27 @@ mod tests {
     fn camera_news(attempt: u64, takes: bool) -> Event {
         let offer = CameraOffer { max_width: 1920, max_height: 1080, max_fps: 30 };
         Event::Camera { attempt, offer: takes.then_some(offer) }
+    }
+
+    #[test]
+    fn a_stream_knows_the_bit_rate_its_network_gave_it() {
+        use leto_core::engine::LinkKind;
+
+        let salon = host("Salon", true, Reachability::Online);
+        let mut state = state_with_apps(&salon);
+        state.play(&app(1, "Desktop"), None, Choices::default());
+        let rate = |state: &State| {
+            let Screen::Stream(view) = &state.screen else { panic!("{:?}", state.screen) };
+            view.rate
+        };
+        let first = Rate { kbps: 20_000, most_kbps: 40_000, link: LinkKind::Wifi, live: true };
+        state.apply(Event::Rate { attempt: 0, rate: first }, 2.0);
+        assert_eq!(rate(&state), None, "news of another stream");
+        state.apply(Event::Rate { attempt: 1, rate: first }, 3.0);
+        assert_eq!(rate(&state), Some(first));
+        let lower = Rate { kbps: 12_000, ..first };
+        state.apply(Event::Rate { attempt: 1, rate: lower }, 4.0);
+        assert_eq!(rate(&state), Some(lower));
     }
 
     #[test]

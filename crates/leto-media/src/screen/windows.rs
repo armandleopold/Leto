@@ -68,6 +68,13 @@ impl Encoder {
         }
     }
 
+    fn set_bitrate(&mut self, kbps: u32) -> Result<(), Error> {
+        match self {
+            Self::Nvidia(encoder) => encoder.set_bitrate(kbps),
+            Self::Windows(encoder) => encoder.set_bitrate(kbps),
+        }
+    }
+
     fn encode(&mut self, input: Input<'_>, whole: bool) -> Result<(), Error> {
         match self {
             Self::Nvidia(encoder) => {
@@ -205,6 +212,8 @@ pub struct Shown {
     /// but Apollo asks for its first all the same, and what Apollo asks of
     /// a card is what cards are known to do.
     owed: bool,
+    /// The encoder refused another rate, and that was said.
+    keeps_its_rate: bool,
     _clock: Fine,
 }
 
@@ -254,12 +263,25 @@ impl Shown {
             noted: Noted::new(),
             first: true,
             owed: true,
+            keeps_its_rate: false,
             _clock: clock::fine(),
         })
     }
 
     pub fn encoder(&self) -> String {
         self.encoder.described()
+    }
+
+    /// As [`crate::ScreenStream::set_bitrate`].
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        let taken = self.encoder.set_bitrate(kbps);
+        if let Err(error) = &taken {
+            // Said once: the device asks again and again.
+            if !std::mem::replace(&mut self.keeps_its_rate, true) {
+                log::warn!("the encoder keeps the rate it was started with: {error}");
+            }
+        }
+        taken.is_ok()
     }
 
     pub fn next(&mut self, keyframe: bool) -> Result<Option<Shot<'_>>, Error> {
@@ -575,6 +597,10 @@ mod tests {
             } else {
                 Input::Planes(&planes)
             };
+            if number == 20 {
+                // The rate changes on the way, and a decoder notices nothing.
+                encoder.set_bitrate(1500).expect("another rate is taken");
+            }
             encoder.encode(input, asked).expect("a picture is encoded");
             while let Some((keyframe, data)) = encoder.take() {
                 assert_eq!(keyframe, nals::starts_anew(Codec::H264, data));

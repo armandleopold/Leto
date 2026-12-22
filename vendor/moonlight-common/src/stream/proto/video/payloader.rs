@@ -375,7 +375,9 @@ impl VideoPayloader {
                     header: 0x80 | VIDEO_FLAG_EXTENSION,
                     packet_type: 0x00,
                     sequence_number: current_sequence_number,
-                    timestamp: 0,
+                    // Leto: the frame's own, as Sunshine writes it. A client
+                    // that got a recovery packet first takes it from there.
+                    timestamp,
                     ssrc: 0,
                     reserved: [0; _],
                 };

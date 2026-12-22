@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use js_sys::{ArrayBuffer, Uint8Array};
+use js_sys::{ArrayBuffer, Reflect, Uint8Array};
 use leto_core::{
     bridge::{Down, Frame, PATH, Up},
     engine::{self, Decodable},
@@ -220,11 +220,14 @@ impl Backend {
     }
 
     /// Asks the bridge for `request`. The outcome arrives as events.
-    pub fn send(&self, request: Request) {
+    pub fn send(&self, mut request: Request) {
         {
             let mut inner = self.page.inner.borrow_mut();
-            match request {
-                Request::Play { attempt, .. } => {
+            match &mut request {
+                Request::Play { attempt, choices, .. } => {
+                    let attempt = *attempt;
+                    // The bridge knows its own network, not this device's.
+                    choices.link = link();
                     if let Some(message) = screen::missing() {
                         inner.events.push(Event::PlayFailed { attempt, message });
                         self.page.ctx.request_repaint();
@@ -1023,6 +1026,23 @@ fn store_key(key: &str) {
     if !matches!(stored, Some(Ok(()))) {
         log::warn!("this browser keeps nothing: the bridge will ask for its code again");
     }
+}
+
+/// The network of this device, as far as the browser says: only on phones,
+/// and only some. Its speed is a guess capped at 10 Mbit/s, and left out.
+fn link() -> Option<engine::Link> {
+    let navigator = web_sys::window()?.navigator();
+    let connection = Reflect::get(&navigator, &"connection".into()).ok()?;
+    if !connection.is_object() {
+        return None;
+    }
+    let kind = match Reflect::get(&connection, &"type".into()).ok()?.as_string()?.as_str() {
+        "ethernet" => engine::LinkKind::Wired,
+        "wifi" => engine::LinkKind::Wifi,
+        "cellular" | "wimax" => engine::LinkKind::Cellular,
+        _ => return None,
+    };
+    Some(engine::Link { kind, speed_kbps: None })
 }
 
 fn forget_key() {
