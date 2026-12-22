@@ -282,7 +282,9 @@ program in `target/` that way: it is the one replaced. A release does not
 read that variable. The installer of an installed Leto (`installed.rs`) only
 runs on Windows, and is started with `/S`, and `/OPEN` to show Leto again.
 
-The app is light or dark as the system asks. To see one look on a system
+The app is light or dark as the system asks. On Windows it reads the
+system's setting itself and hears when it is written (`leto_system::look`),
+since a program that turns it at a given hour may reach no window. To see one look on a system
 that does not say which it wants, as the container, set `LETO_THEME=light`
 or `LETO_THEME=dark` in the app's environment. A colour is asked of
 `theme.rs` when it is used (`theme::text()`), never kept: the look can change

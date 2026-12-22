@@ -446,7 +446,7 @@ The statistics show the rate, the most it may reach and the link.
 A video carries a brightness for every pixel, but one colour for every four
 (4:2:0). Films do not show it. Small coloured text does: its edges blur.
 Codecs have a 4:4:4 form without that, but few graphics cards decode it, and
-Windows' own decoders may not either. So "Full colour (4:4:4)", off by
+Windows' own decoders may not either. So "Full colour (4:4:4)", on by
 default, does not depend on it.
 
 Leto's own host packs the picture in an ordinary 4:2:0 one twice as high
@@ -466,7 +466,8 @@ as ever; the shader that draws it puts each colour back on its pixel.
 - It takes twice the pixels to encode and decode, so there is a limit to the
   size (`leto_core::engine::full_colour_fits`), much lower in H.264 than in
   H.265 and AV1. A client whose card does not decode that size does not ask.
-- An automatic bit rate is half as high again.
+- An automatic bit rate is half as high again, from a PC that sends it. The
+  others are asked for the ordinary one.
 - The browser and Android do not have it yet.
 
 The statistics say "4:4:4" or "4:2:0", after what the pictures hold and not

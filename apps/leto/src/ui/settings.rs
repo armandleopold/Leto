@@ -408,11 +408,21 @@ pub fn picture(
     card(ui, "Quality", |ui| {
         let automatic = settings.automatic_bitrate(native);
         let mut chosen_by_leto = settings.bitrate_kbps.is_none();
-        let about =
-            format!("Leto asks for {} for this resolution and frame rate.", megabits(automatic));
+        let full = settings.automatic_full_colour_bitrate(native);
+        let about = match full {
+            Some(full) => format!(
+                "For this resolution and frame rate, Leto asks for {} in full colour, and {} from \
+                 a PC that does not send it.",
+                megabits(full),
+                megabits(automatic)
+            ),
+            None => {
+                format!("Leto asks for {} for this resolution and frame rate.", megabits(automatic))
+            }
+        };
         row(ui, "Automatic bitrate", &about, SWITCH_WIDTH, |ui| {
             if widgets::switch(ui, &mut chosen_by_leto, "Automatic bitrate").changed() {
-                settings.bitrate_kbps = (!chosen_by_leto).then_some(automatic);
+                settings.bitrate_kbps = (!chosen_by_leto).then_some(full.unwrap_or(automatic));
             }
         });
         if let Some(kbps) = &mut settings.bitrate_kbps {

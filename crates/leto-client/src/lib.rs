@@ -893,6 +893,12 @@ impl Client {
         self.play_told(id, app, settings, video, audio, ended, &mut |_| {})
     }
 
+    /// Whether a host said, when it last answered, that it sends a colour for
+    /// every pixel. One that does not answer does not say so.
+    pub(crate) fn sends_full_colour(&self, id: &HostId) -> bool {
+        self.handle(id).is_ok_and(|handle| handle.sends_full_colour().unwrap_or(false))
+    }
+
     /// The way from this device to a host, as it is now: which link it
     /// starts with, and whether the host is far away.
     pub(crate) fn way_to(&self, id: &HostId) -> adaptive::Way {
