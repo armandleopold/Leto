@@ -64,7 +64,10 @@ pub struct Settings {
     /// The bit rate follows the network, and never goes over the one above.
     pub adaptive_bitrate: bool,
     /// Every pixel comes with its own colour (4:4:4), from a PC shared by
-    /// Leto itself.
+    /// Leto itself. Saved under this name since it is on by default: 0.2.0
+    /// and 0.2.1 wrote `full_colour` down as off for anyone who changed any
+    /// other setting, and that was nobody's choice.
+    #[serde(rename = "every_pixel_its_colour")]
     pub full_colour: bool,
     /// A stream fills the screen as soon as it connects.
     pub full_screen: bool,
@@ -294,7 +297,7 @@ impl Default for Settings {
             frame_rate: None,
             bitrate_kbps: None,
             adaptive_bitrate: true,
-            full_colour: false,
+            full_colour: true,
             full_screen: true,
             vsync: true,
             virtual_display: true,
@@ -441,9 +444,15 @@ impl Settings {
     /// kilobits per second.
     pub fn automatic_bitrate(&self, native: Option<ScreenMode>) -> u32 {
         let screen = self.screen(native).unwrap_or(PLAIN);
-        let bitrate =
-            if self.full_colour && FULL_COLOUR { full_colour_bitrate_for } else { bitrate_for };
-        bitrate(screen.width, screen.height, screen.refresh_hz)
+        bitrate_for(screen.width, screen.height, screen.refresh_hz)
+    }
+
+    /// The same from a PC that sends a colour for every pixel, where this
+    /// device asks for that.
+    pub fn automatic_full_colour_bitrate(&self, native: Option<ScreenMode>) -> Option<u32> {
+        let screen = self.screen(native).unwrap_or(PLAIN);
+        (self.full_colour && FULL_COLOUR)
+            .then(|| full_colour_bitrate_for(screen.width, screen.height, screen.refresh_hz))
     }
 
     /// What was saved, read back. Anything else is the defaults.
@@ -544,11 +553,12 @@ mod tests {
 
     #[test]
     fn by_default_a_stream_is_just_like_this_screen() {
+        let usual = Choices { full_colour: true, ..Choices::default() };
         let (screen, choices) = Settings::default().stream(Some(NATIVE), Decodable::SOFTWARE);
         assert_eq!(screen, Some(NATIVE));
-        assert_eq!(choices, Choices::default());
+        assert_eq!(choices, usual);
         let plain = Settings::default().stream(None, Decodable::SOFTWARE);
-        assert_eq!(plain, (None, Choices::default()));
+        assert_eq!(plain, (None, usual));
     }
 
     #[test]
@@ -629,6 +639,15 @@ mod tests {
     }
 
     #[test]
+    fn every_pixel_has_its_colour_unless_the_person_says_otherwise() {
+        assert!(Settings::default().stream(None, DEVICE).1.full_colour);
+        // Written by a Leto that had it off for everyone.
+        assert!(Settings::from_saved(r#"{"full_colour":false}"#).full_colour);
+        let off = Settings { full_colour: false, ..Settings::default() };
+        assert!(!Settings::from_saved(&off.to_saved()).full_colour);
+    }
+
+    #[test]
     fn the_pc_is_offered_what_the_graphics_card_decodes_or_what_was_chosen() {
         let automatic = Settings::default();
         // The best the card decodes, and H.264 to fall back on.
@@ -654,8 +673,9 @@ mod tests {
         assert_eq!(settings.automatic_bitrate(None), 20_000);
         let four_k = Settings { resolution: Some([3840, 2160]), frame_rate: Some(60), ..settings };
         assert_eq!(four_k.automatic_bitrate(Some(NATIVE)), 80_000);
-        let full = Settings { full_colour: true, ..four_k };
-        assert_eq!(full.automatic_bitrate(Some(NATIVE)), 120_000);
+        assert_eq!(four_k.automatic_full_colour_bitrate(Some(NATIVE)), Some(120_000));
+        let ordinary = Settings { full_colour: false, ..four_k };
+        assert_eq!(ordinary.automatic_full_colour_bitrate(Some(NATIVE)), None);
     }
 
     #[test]

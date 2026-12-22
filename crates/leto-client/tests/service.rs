@@ -552,6 +552,25 @@ fn a_bit_rate_that_does_not_adapt_stays_as_chosen() {
 }
 
 #[test]
+fn only_a_pc_that_sends_every_colour_is_asked_for_the_bit_rate_it_takes() {
+    let sunshine = Options { full_colour: false, ..Options::default() };
+    for (options, kbps) in [(Options::default(), 30_000), (sunshine, 20_000)] {
+        let host = FakeHost::start_with(options);
+        let desk = Desk::new();
+        let id = desk.pair(&host);
+        desk.service.ask(Request::Play {
+            host: id,
+            app: 1,
+            attempt: 1,
+            screen: None,
+            choices: Choices { full_colour: true, adaptive_bitrate: false, ..Choices::default() },
+        });
+        wait_for("pictures", || desk.service.shell().counter.tally().frames > 0);
+        assert_eq!(host.stream_report().expect("a stream").bitrate_kbps, kbps);
+    }
+}
+
+#[test]
 fn a_pc_that_cannot_change_its_rate_is_asked_for_the_stream_again_at_a_lower_one() {
     // As Sunshine and Apollo: they would not know what they are told.
     let host = FakeHost::start_with(Options { changes_bitrate: false, ..Options::default() });
