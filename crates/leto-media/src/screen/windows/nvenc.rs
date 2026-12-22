@@ -159,6 +159,7 @@ const INITIALIZE: Structure = marked(5, 5);
 const PRESET: Structure = marked(4, 4);
 const CONFIG: Structure = marked(7, 8);
 const PICTURE: Structure = marked(4, 6);
+const RECONFIGURE: Structure = marked(1, 1);
 
 /// The number a structure starts with, for a driver spoken to in `words`:
 /// those words, the version of the structure, and what the header adds to
@@ -622,6 +623,19 @@ struct Able {
     room: bool,
     /// H.264 can be packed the tighter way.
     cabac: bool,
+    /// The bits of the pictures can change while it encodes.
+    rates: bool,
+}
+
+/// The bits the pictures get: `kbps` kilobits a second.
+fn share(rate: &mut api::NV_ENC_RC_PARAMS, kbps: u32, fps: u32, able: Able) {
+    let bits = kbps.saturating_mul(1000);
+    rate.averageBitRate = bits;
+    if able.room {
+        // Room for one picture: none is larger than its share, so none
+        // waits on the network for the one before.
+        rate.vbvBufferSize = bits / fps.max(1);
+    }
 }
 
 /// The settings of one stream, written over those the driver proposes for
@@ -640,13 +654,7 @@ fn settle(config: &mut api::NV_ENC_CONFIG, wanted: &Wanted, able: Able) {
     rate.lowDelayKeyFrameScale = 1;
     rate.multiPass = api::NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
     rate.set_enableAQ(0);
-    let bits = wanted.bitrate_kbps.saturating_mul(1000);
-    rate.averageBitRate = bits;
-    if able.room {
-        // Room for one picture: none is larger than its share, so none
-        // waits on the network for the one before.
-        rate.vbvBufferSize = bits / wanted.fps.max(1);
-    }
+    share(rate, wanted.bitrate_kbps, wanted.fps, able);
 
     let (primaries, transfer, matrix) = colours(wanted.colours);
     let full = u32::from(wanted.colours.full);
@@ -727,6 +735,14 @@ type MaxSupportedVersion = unsafe extern "C" fn(*mut u32) -> api::NVENCSTATUS;
 /// it is.
 type Found = unsafe extern "system" fn() -> isize;
 
+/// What an encoder was started with, and its settings.
+struct Settled {
+    start: api::NV_ENC_INITIALIZE_PARAMS,
+    settings: Box<api::NV_ENC_PRESET_CONFIG>,
+    fps: u32,
+    able: Able,
+}
+
 /// One stream's pictures, encoded by the card of NVIDIA.
 pub struct Encoder {
     /// The driver's own program, to let go of at the end, and what it can
@@ -748,6 +764,9 @@ pub struct Encoder {
     width: u32,
     height: u32,
     said: String,
+    /// What it was started with, to say it again with another rate: a card
+    /// that can take one is told all of it anew.
+    settled: Option<Box<Settled>>,
     /// Pictures given so far.
     number: u64,
     /// The picture last encoded, and whether it is whole and not taken.
@@ -800,6 +819,7 @@ impl Encoder {
             width: wanted.width,
             height: wanted.height,
             said: String::new(),
+            settled: None,
             number: 0,
             taken: Vec::new(),
             ready: None,
@@ -875,6 +895,7 @@ impl Encoder {
             let able = Able {
                 room: can(api::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE) != 0,
                 cabac: can(api::NV_ENC_CAPS_SUPPORT_CABAC) != 0,
+                rates: can(api::NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE) != 0,
             };
 
             // The card says when a picture is encoded, where it can: a
@@ -919,6 +940,10 @@ impl Encoder {
             settle(&mut proposed.presetCfg, wanted, able);
             start.encodeConfig = &mut proposed.presetCfg;
             call!(self.calls, nvEncInitializeEncoder(self.session, &mut start))?;
+            if able.rates {
+                let settled = Settled { start, settings: proposed, fps: wanted.fps, able };
+                self.settled = Some(Box::new(settled));
+            }
 
             if done.is_some() {
                 let mut event: api::NV_ENC_EVENT_PARAMS = mem::zeroed();
@@ -945,6 +970,30 @@ impl Encoder {
             );
         }
         Ok(())
+    }
+
+    /// Gives the pictures `kbps` kilobits a second from the next one on.
+    /// The encoder is not started again, and what it makes next is made
+    /// from the picture before as if nothing had changed. A driver that
+    /// refuses goes on as it was.
+    pub fn set_bitrate(&mut self, kbps: u32) -> Result<(), Error> {
+        let Some(settled) = &mut self.settled else {
+            return Err(Error::Screen(
+                "the card of NVIDIA does not change its rate while it encodes".into(),
+            ));
+        };
+        share(&mut settled.settings.presetCfg.rcParams, kbps, settled.fps, settled.able);
+        // SAFETY: a structure made here in full, which points at settings
+        // kept by this encoder. No picture is with the card meanwhile:
+        // each one is read back before `encode` returns.
+        unsafe {
+            let mut again: api::NV_ENC_RECONFIGURE_PARAMS = mem::zeroed();
+            again.version = version(self.words, RECONFIGURE);
+            // Plain numbers, of which this is a second copy.
+            again.reInitEncodeParams = ptr::read(&settled.start);
+            again.reInitEncodeParams.encodeConfig = &mut settled.settings.presetCfg;
+            call!(self.calls, nvEncReconfigureEncoder(self.session, &mut again))
+        }
     }
 
     /// The pictures are always taken where the card left them.
@@ -1225,7 +1274,7 @@ mod tests {
         colours: Colours { standard: Standard::Rec709, full: false },
     };
 
-    const ABLE: Able = Able { room: true, cabac: true };
+    const ABLE: Able = Able { room: true, cabac: true, rates: true };
 
     fn settled(wanted: &Wanted, able: Able) -> api::NV_ENC_CONFIG {
         // SAFETY: plain numbers, and zero is one of each.
@@ -1294,7 +1343,7 @@ mod tests {
 
     #[test]
     fn a_card_that_can_do_less_is_asked_less() {
-        let config = settled(&ASKED, Able { room: false, cabac: false });
+        let config = settled(&ASKED, Able { room: false, cabac: false, rates: false });
         assert_eq!(config.rcParams.vbvBufferSize, 0);
         // SAFETY: the settings of H.264 were the ones written.
         let h264 = unsafe { &config.encodeCodecConfig.h264Config };
@@ -1884,6 +1933,50 @@ mod tests {
             .encode(Input::OnCard(&picture), false)
             .expect_err("a picture encoded after one that came out empty");
         assert!(error.to_string().contains("encodes no other"), "{error}");
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+    }
+
+    #[test]
+    fn a_rate_changes_between_two_pictures_and_nothing_else_does() {
+        for codec in Codec::BEST_FIRST {
+            let wanted = Wanted { codec, ..ASKED };
+            let (encoder, device) = stood_in(Plan::WORKS, &wanted);
+            let mut encoder = encoder.expect("an encoder");
+            let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+            encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
+            assert!(encoder.take().is_some_and(|(whole, _)| whole));
+
+            encoder.set_bitrate(6_000).expect("another rate is taken");
+            encoder.encode(Input::OnCard(&picture), false).expect("a picture is encoded");
+            assert!(encoder.take().is_some_and(|(whole, _)| !whole), "no whole picture is needed");
+            encoder.set_bitrate(12_000).expect("and one more");
+            drop(encoder);
+            assert_eq!(left(), NOTHING);
+            assert_eq!(stand_in::told().rates, [(6_000_000, 100_000), (12_000_000, 200_000)]);
+        }
+    }
+
+    #[test]
+    fn a_card_that_refuses_another_rate_goes_on_at_the_one_it_had() {
+        // It says it cannot, and is not asked.
+        let (encoder, device) = stood_in(Plan { rates: false, ..Plan::WORKS }, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        assert!(encoder.set_bitrate(6_000).is_err());
+        assert!(!stand_in::told().calls.contains(&"nvEncReconfigureEncoder"));
+        encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
+        drop(encoder);
+        assert_eq!(left(), NOTHING);
+
+        // It says it can, and does not.
+        let plan = Plan { refuses: Some("nvEncReconfigureEncoder"), ..Plan::WORKS };
+        let (encoder, device) = stood_in(plan, &ASKED);
+        let mut encoder = encoder.expect("an encoder");
+        let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
+        let error = encoder.set_bitrate(6_000).expect_err("a refusal");
+        assert!(error.to_string().contains("nvEncReconfigureEncoder"), "{error}");
+        encoder.encode(Input::OnCard(&picture), true).expect("a picture is encoded");
         drop(encoder);
         assert_eq!(left(), NOTHING);
     }

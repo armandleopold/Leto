@@ -398,6 +398,18 @@ impl Encoder {
         Ok(encoder)
     }
 
+    /// Gives the pictures `kbps` kilobits a second from the next one on.
+    /// The encoders of Windows take that while they run.
+    pub fn set_bitrate(&mut self, kbps: u32) -> Result<(), Error> {
+        let Some(settings) = &self.settings else {
+            return Err(Error::Screen(format!("{} takes no settings", self.name)));
+        };
+        let bits = number(kbps.saturating_mul(1000));
+        // SAFETY: a number for a setting that takes one.
+        unsafe { settings.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &bits) }
+            .map_err(|error| failed("it refused another rate", &error))
+    }
+
     /// Whether the encoder takes its pictures where the card left them.
     pub const fn on_card(&self) -> bool {
         self.on_card

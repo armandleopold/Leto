@@ -187,6 +187,20 @@ impl ScreenStream {
         }
     }
 
+    /// Gives the pictures `kbps` kilobits a second from the next one on,
+    /// without starting anything again: no picture is lost, and none has to
+    /// be whole. Says whether the encoder took it; one that does not goes
+    /// on at the rate it had.
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        #[cfg(windows)]
+        return self.inner.set_bitrate(kbps);
+        #[cfg(not(windows))]
+        {
+            let _ = kbps;
+            false
+        }
+    }
+
     /// What encodes the pictures, in words for a person: the name of the
     /// encoder, and whether it is the graphics card's.
     pub fn encoder(&self) -> String {

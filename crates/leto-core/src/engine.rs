@@ -166,6 +166,12 @@ pub enum Event<Image = ImageFile> {
         attempt: u64,
         step: StartStep,
     },
+    /// The bit rate of a stream that follows its network: told when the
+    /// stream starts, and each time it changes.
+    Rate {
+        attempt: u64,
+        rate: Rate,
+    },
     /// The stream did not start.
     PlayFailed {
         attempt: u64,
@@ -234,6 +240,7 @@ impl<Image> Event<Image> {
             Self::Files { attempt, taken } => Event::Files { attempt, taken },
             Self::Sending(sending) => Event::Sending(sending),
             Self::Starting { attempt, step } => Event::Starting { attempt, step },
+            Self::Rate { attempt, rate } => Event::Rate { attempt, rate },
             Self::PlayFailed { attempt, message } => Event::PlayFailed { attempt, message },
             Self::Reconnecting { attempt } => Event::Reconnecting { attempt },
             Self::StreamEnded { attempt, why } => Event::StreamEnded { attempt, why },
@@ -301,6 +308,13 @@ pub struct Choices {
     /// The codecs this device decodes well enough for a stream. The PC
     /// picks the best of them it can encode: AV1, then H.265, then H.264.
     pub codecs: Codecs,
+    /// The bit rate follows the network: `bitrate_kbps` is then the most
+    /// it reaches, and it goes down before the pictures stutter.
+    pub adaptive_bitrate: bool,
+    /// The network the shell itself is on, when it knows and the engine
+    /// does not: a browser on a phone, whose engine runs on another
+    /// computer. `None`: the engine finds out.
+    pub link: Option<Link>,
 }
 
 impl Default for Choices {
@@ -311,8 +325,87 @@ impl Default for Choices {
             optimize_games: true,
             sound_on_pc: false,
             codecs: Codecs::default(),
+            adaptive_bitrate: true,
+            link: None,
         }
     }
+}
+
+/// How a device is connected to the network its stream comes from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LinkKind {
+    /// The system does not say.
+    #[default]
+    Unknown,
+    /// A cable.
+    Wired,
+    Wifi,
+    /// A mobile network: 4G, 5G and the like.
+    Cellular,
+}
+
+impl LinkKind {
+    /// In words for a person.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown network",
+            Self::Wired => "cable",
+            Self::Wifi => "Wi-Fi",
+            Self::Cellular => "mobile network",
+        }
+    }
+
+    /// How little is to be expected of it, for [`Link::weaker`].
+    const fn weakness(self) -> u8 {
+        match self {
+            Self::Wired => 0,
+            Self::Unknown => 1,
+            Self::Wifi => 2,
+            Self::Cellular => 3,
+        }
+    }
+}
+
+/// The network link a stream goes through.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub kind: LinkKind,
+    /// What the link carries towards this device at the very most, as the
+    /// system says it, in kilobits per second. What really gets through is
+    /// less, half of it at best over Wi-Fi.
+    pub speed_kbps: Option<u32>,
+}
+
+impl Link {
+    /// Of two links a stream goes through one after the other, what the
+    /// whole way is like: as uncertain as the weaker, and as fast as the
+    /// slower.
+    #[must_use]
+    pub fn weaker(self, other: Self) -> Self {
+        let kind =
+            if self.kind.weakness() >= other.kind.weakness() { self.kind } else { other.kind };
+        let speed_kbps = match (self.speed_kbps, other.speed_kbps) {
+            (Some(one), Some(two)) => Some(one.min(two)),
+            (one, two) => one.or(two),
+        };
+        Self { kind, speed_kbps }
+    }
+}
+
+/// The bit rate of a stream that follows its network, see
+/// [`Choices::adaptive_bitrate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rate {
+    /// The whole stream's, in kilobits per second.
+    pub kbps: u32,
+    /// The most it reaches: what the person chose, or what the picture's
+    /// size and pace call for.
+    pub most_kbps: u32,
+    pub link: LinkKind,
+    /// The PC changes it while the stream plays. Another PC only does when
+    /// the stream is started again, which is done when nothing else helps.
+    pub live: bool,
 }
 
 /// A way pictures are compressed. H.264 by default, which every PC sends
@@ -602,6 +695,8 @@ mod tests {
                     optimize_games: false,
                     sound_on_pc: true,
                     codecs: Codecs::of(Codec::H265).with(Codec::H264),
+                    adaptive_bitrate: false,
+                    link: Some(Link { kind: LinkKind::Cellular, speed_kbps: Some(10_000) }),
                 },
             },
             Request::Leave,
@@ -663,6 +758,17 @@ mod tests {
     }
 
     #[test]
+    fn two_links_in_a_row_are_as_good_as_the_weaker_one() {
+        let cable = Link { kind: LinkKind::Wired, speed_kbps: Some(1_000_000) };
+        let phone = Link { kind: LinkKind::Cellular, speed_kbps: Some(10_000) };
+        let wifi = Link { kind: LinkKind::Wifi, speed_kbps: None };
+        assert_eq!(cable.weaker(phone), phone);
+        assert_eq!(phone.weaker(cable), phone);
+        assert_eq!(cable.weaker(wifi), Link { kind: LinkKind::Wifi, speed_kbps: Some(1_000_000) });
+        assert_eq!(Link::default().weaker(cable).kind, LinkKind::Unknown);
+    }
+
+    #[test]
     fn a_camera_is_sent_as_large_and_as_fast_as_the_pc_takes() {
         let fit = |width, height, fps, largest: (u32, u32), fastest| {
             CameraOffer { max_width: largest.0, max_height: largest.1, max_fps: fastest }
@@ -696,7 +802,11 @@ mod tests {
     #[test]
     fn news_survives_being_written_down_failures_included() {
         let offer = CameraOffer { max_width: 1920, max_height: 1080, max_fps: 30 };
-        let events: [Event; 10] = [
+        let events: [Event; 11] = [
+            Event::Rate {
+                attempt: 2,
+                rate: Rate { kbps: 8000, most_kbps: 20_000, link: LinkKind::Wifi, live: true },
+            },
             Event::Added(Err("The PC did not answer.".into())),
             Event::Playing {
                 attempt: 2,

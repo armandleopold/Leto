@@ -56,6 +56,8 @@ pub struct Settings {
     /// Video bit rate, in kilobits per second. `None`: what the size and
     /// the pace call for.
     pub bitrate_kbps: Option<u32>,
+    /// The bit rate follows the network, and never goes over the one above.
+    pub adaptive_bitrate: bool,
     /// A stream fills the screen as soon as it connects.
     pub full_screen: bool,
     /// The window waits for the screen before it shows a picture, so none
@@ -283,6 +285,7 @@ impl Default for Settings {
             plugged_scale: 100,
             frame_rate: None,
             bitrate_kbps: None,
+            adaptive_bitrate: true,
             full_screen: true,
             vsync: true,
             virtual_display: true,
@@ -363,6 +366,9 @@ impl Settings {
             optimize_games: self.optimize_games,
             sound_on_pc: !self.mute_pc,
             codecs: self.codecs(decodable),
+            adaptive_bitrate: self.adaptive_bitrate,
+            // The engine finds out. A browser says what it knows itself.
+            link: None,
         };
         (self.screen(native), choices)
     }
@@ -583,6 +589,7 @@ mod tests {
     fn what_the_pc_is_told_follows_the_choices() {
         let chosen = Settings {
             bitrate_kbps: Some(40_000),
+            adaptive_bitrate: false,
             virtual_display: false,
             mute_pc: false,
             optimize_games: false,
@@ -597,8 +604,14 @@ mod tests {
                 optimize_games: false,
                 sound_on_pc: true,
                 codecs: Codecs::of(Codec::H265).with(Codec::H264),
+                adaptive_bitrate: false,
+                link: None,
             }
         );
+        // Following the network is what someone who chose nothing gets, and
+        // someone whose settings are older than it.
+        assert!(Settings::default().stream(None, DEVICE).1.adaptive_bitrate);
+        assert!(Settings::from_saved(r#"{"bitrate_kbps":40000}"#).adaptive_bitrate);
     }
 
     #[test]

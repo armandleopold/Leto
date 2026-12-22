@@ -219,9 +219,18 @@ pub struct Options {
     /// and the host says so in its `serverinfo`, as Leto's own host does.
     /// Without a clipboard it has none, as Sunshine.
     pub clipboard: Option<Arc<dyn Clipboard>>,
+    /// The bit rate of a stream changes while it plays, when the client
+    /// asks: the host says so in its `serverinfo`, as Leto's own host does.
+    /// Never with [`Options::permissions`], since no Apollo can.
+    pub changes_bitrate: bool,
 }
 
 impl Options {
+    /// Whether this host changes the bit rate of a stream that plays.
+    fn steered(&self) -> bool {
+        self.changes_bitrate && self.permissions.is_none()
+    }
+
     /// The port `above` the host's own that a real host would use, where
     /// this one does as real hosts do: any free port otherwise.
     fn port_at(&self, above: i32) -> u16 {
@@ -264,6 +273,7 @@ impl Default for Options {
             keeps_attempts: true,
             takes_pin: false,
             clipboard: None,
+            changes_bitrate: true,
         }
     }
 }
@@ -458,6 +468,8 @@ struct Shared {
     /// How many of the next streams bring no pictures: see
     /// [`Host::send_no_pictures`].
     blank: AtomicU32,
+    /// Packets of pictures that do not leave: see [`Host::lose_packets`].
+    losing: Arc<AtomicU32>,
     /// How many streams were started so far.
     streams: AtomicU64,
     stop: AtomicBool,
@@ -588,6 +600,7 @@ impl Host {
             files,
             busy: AtomicBool::new(false),
             blank: AtomicU32::new(0),
+            losing: Arc::default(),
             streams: AtomicU64::new(0),
             stop: AtomicBool::new(false),
         });
@@ -900,6 +913,13 @@ impl Host {
         if let Some(session) = &lock(&self.shared.playing).session {
             session.hold_a_picture(late);
         }
+    }
+
+    /// Of a hundred packets of pictures, `percent` do not leave from now on,
+    /// in this stream and the next ones: as on a network that carries less
+    /// than it is given. For what a client does about it.
+    pub fn lose_packets(&self, percent: u32) {
+        self.shared.losing.store(percent.min(100), Ordering::SeqCst);
     }
 
     /// Starts no stream, for now, and says that it is busy: as a host that
@@ -1431,6 +1451,9 @@ fn respond(
             if shared.options.clipboard.is_some() && permissions.is_none() {
                 leto.push_str("<LetoClipboard>1</LetoClipboard>");
             }
+            if shared.options.steered() {
+                leto.push_str("<LetoBitrate>1</LetoBitrate>");
+            }
             let card = if authorized { shared.options.card.as_str() } else { "00:00:00:00:00:00" };
             xml(&format!(
                 "<appversion>{}</appversion><hostname>{}</hostname>\
@@ -1584,6 +1607,8 @@ fn launch(
         microphone: shared.options.microphone,
         camera: shared.cameras.clone(),
         encodes: shared.options.encodes,
+        steered: shared.options.steered(),
+        losing: Arc::clone(&shared.losing),
         waits_for_goodbye: shared.options.waits_for_goodbye,
         blank: shared
             .blank

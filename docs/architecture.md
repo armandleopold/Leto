@@ -223,7 +223,8 @@ window lists the sections on the left of the one open; a phone, a
 television or a narrow window shows their list first, and back goes from a
 section to it.
 The person may choose the stream's size and pace instead of the screen's, its
-bit rate (from 0.5 to 150 Mbit/s, as in Moonlight), no screen of its own on
+bit rate (from 0.5 to 150 Mbit/s, as in Moonlight) and whether it follows
+the network, no screen of its own on
 the PC, the PC's speakers playing too, no optimized game settings, the app
 closed on the PC when the stream is left, no full screen when it connects,
 V-Sync off, when the system's shortcuts go to the PC (always, in full screen
@@ -401,6 +402,60 @@ edge once a second shows dropped pictures, and colour bars show wrong colours.
 It can also say it encodes H.265 and AV1, the way Sunshine and Apollo say it,
 and reports which codec the client asked for, though its pictures stay H.264:
 that is how the choice of codec is tested.
+
+### A bit rate that follows the network
+
+A stream that asks for more than the network carries does not look a little
+worse: it stutters and stops. With "Adaptive bitrate", on by default, the bit
+rate of the settings is the most a stream gets, and the engine's `Governor`
+(`leto_client::adaptive`) decides what it has now. It knows three things.
+
+- The kind of link: `leto_system::link::towards` asks the system which card
+  the PC is reached over, and whether that is a cable, Wi-Fi or a mobile
+  network. It is asked again during the stream, so a phone that leaves the
+  house changes link without being told. A browser on a phone says what it
+  knows itself (`Choices::link`), as its engine runs on the bridge.
+- Its speed, as far as the card says. A stream never takes more than six
+  tenths of a Wi-Fi link or nine of a cable, and on a mobile network or
+  towards a PC far away it starts at 8 or 15 Mbit/s and climbs from there. A
+  rate that got through in the last hour is what the next stream starts with.
+- How steady it is, twice a second: the packets that never came, and how much
+  longer than at its best the PC takes to answer. Answers that slow down come
+  before any loss, and cost 15 % of the rate. Losses that would break
+  pictures cost 30 % or more. It goes up by small steps after 3 to 10 seconds
+  without trouble, depending on the link, and waits longer before a rate that
+  failed.
+
+Nothing in the GameStream protocol changes a bit rate once a stream plays.
+Leto's own host says that it can (`<LetoBitrate>1</LetoBitrate>` in its
+`serverinfo`), and takes a control packet of its own (`LetoPace`), which goes
+to the encoder: NVENC is configured again, Media Foundation is given another
+mean rate, and neither starts over with a whole picture. The same packet asks
+the host to spread the packets of a picture over the time until the next, on
+links that choke on a burst. Sunshine and Apollo are never sent it. There the
+rate is only that of the start, and a stream that lost pictures for half of
+the last ten seconds is started again at six tenths of it, which shows as a
+second or two of interruption: never within 20 seconds of its start, and
+three times at most.
+
+The statistics show the rate, the most it may reach and the link.
+
+### What goes first
+
+Input goes first, then sound, then pictures.
+
+- On the network, each socket's packets carry a class
+  (`leto_system::priority`), which Wi-Fi cards, access points and many
+  routers heed: DSCP 56 for input and what steers the stream, 48 for sound,
+  40 for pictures. Windows only marks packets through its Quality of Service
+  (qWAVE). Packets that leave the local network are not marked, as in
+  Moonlight: some providers drop those that are.
+- From the bridge to a browser everything shares one connection, so the
+  bridge keeps its own short queue (`relay::Parcels`), where sound passes the
+  pictures that wait.
+- Files on their way to the PC slow down while the stream has trouble.
+- When there is too little for all, only the pictures shrink: the rate of the
+  sound never changes.
 
 ## Keyboard, mouse and gamepads
 
@@ -1402,6 +1457,7 @@ licence. Its notice is kept at the top of that file.
 operating system directly (capture, codecs, virtual devices) opts back in with
 `#![allow(unsafe_code)]` at its top, and keeps that code in as few modules as
 possible. `leto-system` is one: its `unsafe` is in the modules for Windows,
+and on Unix in the one that marks packets (`priority.rs`),
 each call with the reason it is sound. `leto-media` opts in for five modules
 only: its Windows video decoder (`video/windows.rs`), which calls Media
 Foundation and Direct3D 11, the drawing of pictures by the graphics card

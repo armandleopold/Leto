@@ -11,7 +11,7 @@ use egui::{
 use std::{path::PathBuf, time::Duration};
 
 use leto_core::{
-    engine::{Codec, SendEnd, Sending},
+    engine::{Codec, LinkKind, Rate, SendEnd, Sending},
     input::Input,
     model::{Encrypted, Way},
 };
@@ -602,7 +602,7 @@ pub fn show(
         && let Some(statistics) = &mut player.statistics
     {
         statistics.update(status.counts, player.shown, now);
-        let panel = statistics_panel(ui.ctx(), statistics, status, view.encrypted, player.drawn);
+        let panel = statistics_panel(ui.ctx(), statistics, status, view, player.drawn);
         player.over.push(Over::card(panel));
         // The numbers change even while the picture stands still.
         ui.ctx().request_repaint_after_secs(STATISTICS_EVERY as f32 / 2.0);
@@ -1172,7 +1172,7 @@ fn statistics_panel(
     ctx: &egui::Context,
     statistics: &Statistics,
     status: Status<'_>,
-    encrypted: Option<Encrypted>,
+    view: &StreamView,
     drawn: Option<([usize; 2], [u32; 2])>,
 ) -> Rect {
     let mut lines = statistics_lines(statistics, status.counts, status.round_trip);
@@ -1181,7 +1181,10 @@ fn statistics_panel(
         let at = usize::from(lines.first().is_some_and(|(name, _)| *name == "Video"));
         lines.insert(at, ("On screen", drawn_line(drawn)));
     }
-    if let Some(encrypted) = encrypted {
+    if let Some(rate) = view.rate {
+        lines.push(("Bitrate", rate_line(rate)));
+    }
+    if let Some(encrypted) = view.encrypted {
         lines.push(("Encrypted", encrypted_line(encrypted)));
     }
     egui::Area::new(Id::unique("stream-statistics"))
@@ -1244,6 +1247,18 @@ fn encrypted_line(encrypted: Encrypted) -> String {
         word(encrypted.sound),
         word(encrypted.input)
     )
+}
+
+/// What a stream that follows its network was given, and over which link.
+fn rate_line(rate: Rate) -> String {
+    let megabits = |kbps: u32| format!("{:.1}", f64::from(kbps) / 1000.0);
+    let over = match rate.link {
+        LinkKind::Unknown => String::new(),
+        kind => format!(", {}", kind.name()),
+    };
+    // Another PC than Leto's own cannot change it while it plays.
+    let how = if rate.live { "" } else { ", set when the stream starts" };
+    format!("{} of {} Mbit/s at most{over}{how}", megabits(rate.kbps), megabits(rate.most_kbps))
 }
 
 /// The lines of the statistics: a name, and what it is at.
@@ -2149,6 +2164,7 @@ pub(super) mod tests {
             microphone: Mic::Off,
             camera: Cam::Off,
             files: true,
+            rate: None,
             sending: None,
         }
     }
@@ -2592,6 +2608,14 @@ pub(super) mod tests {
         let unknown = Counts { on_graphics_card: None, ..counts };
         let lines = statistics_lines(&statistics, Some(unknown), None);
         assert_eq!(lines[1], ("Decoder", DECODER.to_owned()));
+    }
+
+    #[test]
+    fn the_statistics_say_what_bit_rate_the_network_gave_the_stream() {
+        let rate = Rate { kbps: 18_500, most_kbps: 40_000, link: LinkKind::Wifi, live: true };
+        assert_eq!(rate_line(rate), "18.5 of 40.0 Mbit/s at most, Wi-Fi");
+        let fixed = Rate { link: LinkKind::Unknown, live: false, ..rate };
+        assert_eq!(rate_line(fixed), "18.5 of 40.0 Mbit/s at most, set when the stream starts");
     }
 
     #[test]

@@ -16,7 +16,10 @@ use std::{
 
 use leto_client::{
     AudioSink, CameraSettings, Client, Counter, Service, Shell, VideoSink, VoiceCoding,
-    engine::{CameraOffer, Choices, ClipboardText, Event, Request, ScreenMode, StreamEnd},
+    engine::{
+        CameraOffer, Choices, ClipboardText, Event, Link, LinkKind, Rate, Request, ScreenMode,
+        StreamEnd,
+    },
     input::{Input, InputAllowed, Key, Modifiers},
 };
 use leto_testhost::{
@@ -441,6 +444,138 @@ fn a_lost_stream_comes_back_by_itself_while_the_person_watches_it() {
         host.stream_report().is_some_and(|report| report.connected)
     });
     assert_eq!(host.running_app(), Some(1));
+}
+
+/// The next piece of news of the bit rate of attempt 1.
+fn rate(desk: &Desk) -> Rate {
+    desk.wait(|event| match event {
+        Event::Rate { attempt: 1, rate } => Some(rate),
+        Event::PlayFailed { message, .. } => panic!("{message}"),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_stream_asks_for_less_while_it_plays_when_the_network_loses_it() {
+    let host = FakeHost::start();
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    let play = |attempt, choices| Request::Play {
+        host: id.clone(),
+        app: 1,
+        attempt,
+        screen: None,
+        choices,
+    };
+    desk.service.ask(play(1, Choices { bitrate_kbps: Some(30_000), ..Choices::default() }));
+    let started = rate(&desk);
+    assert_eq!((started.kbps, started.most_kbps), (30_000, 30_000));
+    assert!(started.live, "the stand-in host changes its rate as Leto's own does");
+    let report = || host.stream_report().expect("a stream");
+    wait_for("the first pictures", || report().frames_sent > 10);
+    assert_eq!((report().bitrate_kbps, report().bitrate_changes), (30_000, 0));
+
+    host.lose_packets(25);
+    let less = rate(&desk);
+    assert!(less.kbps < 30_000, "{less:?}");
+    wait_for("the host to hear of it", || report().bitrate_kbps < 30_000);
+    // It went on all the while: the stream was not started again.
+    assert_eq!(host.streams_started(), 1);
+    assert_eq!(desk.service.streaming(), Some(1));
+    host.lose_packets(0);
+
+    // The same PC is asked for what got through, not for all of it again.
+    desk.service.ask(Request::Leave);
+    desk.service.ask(play(2, Choices { bitrate_kbps: Some(30_000), ..Choices::default() }));
+    let again = desk.wait(|event| match event {
+        Event::Rate { attempt: 2, rate } => Some(rate),
+        _ => None,
+    });
+    assert!(again.kbps < 30_000, "{again:?}");
+}
+
+#[test]
+fn a_stream_starts_with_what_its_link_carries_and_spreads_its_pictures_there() {
+    let host = FakeHost::start();
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    // What a browser on a phone says of itself.
+    let link = Some(Link { kind: LinkKind::Cellular, speed_kbps: None });
+    desk.service.ask(Request::Play {
+        host: id,
+        app: 1,
+        attempt: 1,
+        screen: None,
+        choices: Choices { bitrate_kbps: Some(50_000), link, ..Choices::default() },
+    });
+    let started = rate(&desk);
+    assert_eq!((started.kbps, started.most_kbps), (8_000, 50_000));
+    assert_eq!(started.link, LinkKind::Cellular);
+    wait_for("the host to spread its pictures", || {
+        host.stream_report().is_some_and(|report| report.spread && report.bitrate_kbps == 8_000)
+    });
+    wait_for("pictures", || desk.service.shell().counter.tally().frames > 20);
+    let tally = desk.service.shell().counter.tally();
+    assert_eq!((tally.frames_missing, tally.frames_orphaned), (0, 0));
+}
+
+#[test]
+fn a_bit_rate_that_does_not_adapt_stays_as_chosen() {
+    let host = FakeHost::start();
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    host.lose_packets(25);
+    desk.service.ask(Request::Play {
+        host: id,
+        app: 1,
+        attempt: 1,
+        screen: None,
+        choices: Choices {
+            bitrate_kbps: Some(30_000),
+            adaptive_bitrate: false,
+            ..Choices::default()
+        },
+    });
+    wait_for("two seconds of pictures", || {
+        host.stream_report().is_some_and(|report| report.frames_sent > 120)
+    });
+    let report = host.stream_report().expect("a stream");
+    assert_eq!((report.bitrate_kbps, report.bitrate_changes), (30_000, 0));
+    while let Ok(event) = desk.news.try_recv() {
+        assert!(!matches!(event, Event::Rate { .. }), "{event:?}");
+    }
+}
+
+#[test]
+fn a_pc_that_cannot_change_its_rate_is_asked_for_the_stream_again_at_a_lower_one() {
+    // As Sunshine and Apollo: they would not know what they are told.
+    let host = FakeHost::start_with(Options { changes_bitrate: false, ..Options::default() });
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    desk.service.ask(Request::Play {
+        host: id,
+        app: 1,
+        attempt: 1,
+        screen: None,
+        choices: Choices { bitrate_kbps: Some(30_000), ..Choices::default() },
+    });
+    assert!(!rate(&desk).live);
+    // A stream without a first picture is asked for again for that alone.
+    wait_for("pictures", || desk.service.shell().counter.tally().frames > 20);
+    host.lose_packets(30);
+    let start = Instant::now();
+    // Twenty seconds at least: a moment of trouble does not interrupt it.
+    while host.streams_started() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(60), "the stream was never started again");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(start.elapsed() > Duration::from_secs(15), "{:?}", start.elapsed());
+    let again = rate(&desk);
+    assert_eq!(again.kbps, 18_000);
+    wait_for("the host to stream at that rate", || {
+        host.stream_report().is_some_and(|report| report.bitrate_kbps == 18_000)
+    });
+    assert_eq!(host.stream_report().expect("a stream").bitrate_changes, 0);
 }
 
 #[test]

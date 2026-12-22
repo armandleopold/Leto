@@ -33,6 +33,7 @@ use std::{
 
 use leto_client::Client;
 use leto_core::bridge::PATH;
+use socket2::SockRef;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
@@ -54,6 +55,10 @@ use crate::{
 /// The port the bridge listens on unless told otherwise: L, E, T and O on
 /// the keys of a telephone.
 pub const DEFAULT_PORT: u16 = 5386;
+
+/// What the system may keep waiting for one browser, in bytes: enough for 50
+/// Mbit/s to one that answers in forty milliseconds.
+const KEPT_BY_THE_SYSTEM: usize = 256 * 1024;
 
 /// How long a browser may take to say what it wants, once connected.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -182,6 +187,13 @@ async fn connection(
     // Pictures and what the person does are small and urgent: never held
     // back to fill a packet.
     stream.set_nodelay(true)?;
+    // The system would keep megabytes waiting for a browser on a slow
+    // network, seconds of pictures with the sound behind them. They wait in
+    // the outbox instead, where the sound goes first and where the stream
+    // is seen to be too much.
+    if let Err(error) = SockRef::from(&stream).set_send_buffer_size(KEPT_BY_THE_SYSTEM) {
+        log::debug!("the system keeps as much waiting as it likes: {error}");
+    }
 
     let mut first = [0_u8; 1];
     let peeked = within(stream.peek(&mut first)).await?;

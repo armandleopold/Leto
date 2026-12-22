@@ -19,8 +19,8 @@ use std::{
 
 use leto_core::{
     engine::{
-        AppsProblem, ClipboardText, Event, ImageFile, Request, SendEnd, Sending, StreamEnd,
-        WireGuardFile,
+        AppsProblem, ClipboardText, Event, ImageFile, Link, LinkKind, Rate, Request, SendEnd,
+        Sending, StreamEnd, WireGuardFile,
     },
     input::Input,
     model::VoiceCoding,
@@ -29,6 +29,7 @@ use leto_core::{
 use crate::{
     AudioSink, CameraLink, CameraRefusal, CameraSettings, Client, Ended, Error, HostId, InputError,
     ReturnOffer, Session, StreamSettings, VideoSink, VoiceLink,
+    adaptive::{Governor, LOOKS_EVERY, Look, Way},
     files::{self, FilesRefusal},
 };
 
@@ -74,6 +75,14 @@ const FIRST_PICTURE_TRIES: u32 = 2;
 /// enough for the log to say when to the hundredth of a second.
 const PICTURE_LOOKS_EVERY: Duration = Duration::from_millis(10);
 
+/// How many looks at what arrives pass before the system is asked again how
+/// this device is connected: it may have left its Wi-Fi.
+const LINK_EVERY: u32 = 10;
+
+/// How long a file waits before each of its next 64 kB while the network
+/// has more to carry than it can: the stream comes first.
+const FILES_YIELD: Duration = Duration::from_millis(100);
+
 /// How often a lost stream, waiting to be asked for again, checks that the
 /// person still wants it.
 const STILL_WANTED_EVERY: Duration = Duration::from_millis(100);
@@ -96,6 +105,13 @@ pub trait Shell: Send + Sync + 'static {
     /// shell that can.
     fn sends_camera(&self) -> bool {
         false
+    }
+
+    /// How many pictures wait to leave this shell for whoever shows them.
+    /// Nothing waits in one that shows them itself; a browser on a slow
+    /// network keeps them waiting in the bridge.
+    fn waiting(&self) -> usize {
+        0
     }
 }
 
@@ -123,6 +139,9 @@ struct Watching {
     /// The person was told why the clipboard is not shared with this PC:
     /// once a stream is enough.
     clipboard_told: bool,
+    /// The network has more to carry than it can: files on their way make
+    /// room for the stream.
+    crowded: bool,
 }
 
 /// The microphone of this device on its way to a PC that takes none inside
@@ -243,6 +262,12 @@ impl<S: Shell> Service<S> {
                 // A screen this device knows is filled as it is, unless the
                 // person chose otherwise.
                 let settings = StreamSettings::chosen(screen, choices);
+                let way = {
+                    let way = client.way_to(&host);
+                    choices.link.map_or(way, |link| way.then(link))
+                };
+                let known = client.carried(&host, way.link.kind);
+                let governor = Governor::new(way, settings.bitrate_kbps, known);
                 let without_picture = AtomicU32::new(0);
                 let stream = Stream {
                     client,
@@ -252,6 +277,9 @@ impl<S: Shell> Service<S> {
                     app,
                     attempt,
                     settings,
+                    adaptive: choices.adaptive_bitrate,
+                    link: choices.link,
+                    governor: Mutex::new(governor),
                     without_picture,
                 };
                 play(&Arc::new(stream));
@@ -583,6 +611,12 @@ struct Stream<S: Shell> {
     app: u32,
     attempt: u64,
     settings: StreamSettings,
+    /// The bit rate follows the network. Otherwise the governor only
+    /// watches.
+    adaptive: bool,
+    /// The network the shell itself is on, when it is another.
+    link: Option<Link>,
+    governor: Mutex<Governor>,
     /// How many times in a row it connected and brought no picture.
     without_picture: AtomicU32,
 }
@@ -620,8 +654,24 @@ fn play<S: Shell>(stream: &Arc<Stream<S>>) {
 
 /// Asks the PC for `stream`, and tells once it plays.
 fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
-    let Stream { client, shell, watching, host, app, attempt, settings, .. } = &**stream;
+    let Stream { client, shell, watching, host, app, attempt, .. } = &**stream;
     let attempt = *attempt;
+    let mut settings = stream.settings;
+    if stream.adaptive {
+        // A stream that comes back may come back over another link.
+        let mut governor = lock(&stream.governor);
+        governor.moved(stream.way(), Instant::now());
+        settings.bitrate_kbps = governor.kbps();
+        let link = governor.way().link;
+        log::info!(
+            "the stream starts at {} of {} kbit/s: {}{}{}",
+            governor.kbps(),
+            governor.most(),
+            link.kind.name(),
+            link.speed_kbps.map_or_else(String::new, |kbps| format!(" of {} Mbit/s", kbps / 1000)),
+            if governor.way().distant { ", to a PC far away" } else { "" }
+        );
+    }
     let asked = Instant::now();
     let (video, audio) = shell.sinks().map_err(NotStarted::Shell)?;
     let ended = {
@@ -629,7 +679,7 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
         move |reason| ended(&stream, reason)
     };
     let mut step = |step| shell.tell(Event::Starting { attempt, step });
-    let started = client.play_told(host, *app, *settings, video, audio, ended, &mut step);
+    let started = client.play_told(host, *app, settings, video, audio, ended, &mut step);
     // The PC is running the app now, or still runs another one.
     shell.tell(Event::Hosts(client.hosts()));
     let session = started.map_err(NotStarted::Client)?;
@@ -643,6 +693,15 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     }
     let (input, microphone) = (session.input_allowed(), session.takes_microphone());
     let encrypted = session.encrypted();
+    let rate = {
+        let mut governor = lock(&stream.governor);
+        governor.connected(Instant::now(), session.steered());
+        if spread(governor.way()) {
+            session.set_bitrate(settings.bitrate_kbps, true);
+        }
+        stream.rate(&governor)
+    };
+    now.crowded = false;
     let before = now.session.replace(session);
     now.voice = Voice::No;
     now.lossless = false;
@@ -654,6 +713,9 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     // waiting to say that it ended.
     drop(before);
     shell.tell(Event::Playing { attempt, input, microphone, encrypted });
+    if let Some(rate) = rate {
+        shell.tell(Event::Rate { attempt, rate });
+    }
     // Before anything else: the wait for the first picture starts with the
     // stream, not once the PC said what else it takes, which may take
     // seconds.
@@ -663,8 +725,16 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
             .name("leto: first picture".to_owned())
             .spawn(move || first_picture(&stream, number, asked))
     };
-    if let Err(error) = waiting {
-        log::error!("could not start a worker thread: {error}");
+    let following = {
+        let stream = Arc::clone(stream);
+        thread::Builder::new()
+            .name("leto: bit rate".to_owned())
+            .spawn(move || follow_network(&stream, number))
+    };
+    for spawned in [waiting, following] {
+        if let Err(error) = spawned {
+            log::error!("could not start a worker thread: {error}");
+        }
     }
     {
         // After the news that the stream plays: a PC without Leto's API can
@@ -711,7 +781,7 @@ fn send_waiting(
         };
         let host = lock(watching).host.clone();
         let end = match host {
-            Some(host) => send_dropped(client, shell, &host, &dropped, outbox),
+            Some(host) => send_dropped(client, shell, &host, &dropped, watching, outbox),
             None => Sending {
                 end: Some(SendEnd::Failed(
                     "Files go to the PC of a stream, and none is playing.".to_owned(),
@@ -729,6 +799,7 @@ fn send_dropped(
     shell: &impl Shell,
     host: &HostId,
     dropped: &[PathBuf],
+    watching: &Mutex<Watching>,
     outbox: &Mutex<Outbox>,
 ) -> Sending {
     let mut last = Sending::default();
@@ -759,6 +830,9 @@ fn send_dropped(
             shell.tell(Event::Sending(next.clone()));
         }
         last = next;
+        if lock(watching).crowded {
+            thread::sleep(FILES_YIELD);
+        }
         !lock(outbox).stop
     });
     last.end = Some(match sent {
@@ -832,6 +906,108 @@ fn first_picture<S: Shell>(stream: &Stream<S>, number: u64, asked: Instant) {
         }
         drop(watching);
         thread::sleep(PICTURE_LOOKS_EVERY);
+    }
+}
+
+/// Whether the pictures of a stream leave the PC a few packets at a time:
+/// on every way but a cable at home, where a queue that a whole picture
+/// fills holds up the sound and the input behind it.
+const fn spread(way: Way) -> bool {
+    way.distant || matches!(way.link.kind, LinkKind::Wifi | LinkKind::Cellular)
+}
+
+impl<S: Shell> Stream<S> {
+    /// The way to its PC now, up to whoever shows the stream.
+    fn way(&self) -> Way {
+        let way = self.client.way_to(&self.host);
+        self.link.map_or(way, |link| way.then(link))
+    }
+
+    /// What the interface is told of the bit rate, when it follows the
+    /// network.
+    fn rate(&self, governor: &Governor) -> Option<Rate> {
+        self.adaptive.then(|| Rate {
+            kbps: governor.kbps(),
+            most_kbps: governor.most(),
+            link: governor.way().link.kind,
+            live: governor.live(),
+        })
+    }
+}
+
+/// Watches what arrives of the stream that connected as `number`, for as
+/// long as it plays, and asks its PC for what the network carries.
+fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
+    for looks in 1_u32.. {
+        thread::sleep(LOOKS_EVERY);
+        // Asked of the system before anything is held.
+        let way = looks.is_multiple_of(LINK_EVERY).then(|| stream.way());
+        let waiting = stream.shell.waiting();
+
+        let mut watching = lock(&stream.watching);
+        if watching.wanted != Some(stream.attempt) || watching.connected != number {
+            return;
+        }
+        let Some(session) = watching.session.as_ref().filter(|session| !session.is_over()) else {
+            return;
+        };
+        let arrived = session.arrived();
+        if arrived.pictures == 0 {
+            // `first_picture` waits for that one.
+            continue;
+        }
+        let now = Instant::now();
+        let mut governor = lock(&stream.governor);
+        let (before, spread_before) = (governor.way().link.kind, spread(governor.way()));
+        let mut changed = way.and_then(|way| governor.moved(way, now));
+        let look = Look {
+            packets: arrived.packets,
+            missing: arrived.missing,
+            bytes: arrived.bytes,
+            broken: arrived.keyframes_asked,
+            round_trip: session.round_trip(),
+            waiting,
+        };
+        if let Some(kbps) = governor.look(now, look) {
+            changed = Some(kbps);
+            if !governor.live() && stream.adaptive {
+                log::warn!(
+                    "the network loses too much of the stream, and this PC cannot change its \
+                     bit rate while it plays: it is started again at {kbps} kbit/s"
+                );
+                stream.client.carries(&stream.host, governor.way().link.kind, kbps);
+                // Heard as a lost stream, which is asked for again.
+                session.give_up();
+                return;
+            }
+        }
+        let way = governor.way();
+        if stream.adaptive {
+            if changed.is_some() {
+                let kbps = governor.kbps();
+                log::info!(
+                    "the bit rate is now {kbps} kbit/s: {} of {} packets missing so far, {} ms \
+                     to the PC and back, {waiting} pictures waiting",
+                    arrived.missing,
+                    arrived.packets + arrived.missing,
+                    look.round_trip.unwrap_or_default().as_millis()
+                );
+                session.set_bitrate(kbps, spread(way));
+                stream.client.carries(&stream.host, way.link.kind, kbps);
+            } else if spread(way) != spread_before {
+                session.set_bitrate(governor.kbps(), spread(way));
+            }
+        } else if spread(way) != spread_before {
+            session.set_bitrate(stream.settings.bitrate_kbps, spread(way));
+        }
+        let told = (changed.is_some() || way.link.kind != before).then(|| stream.rate(&governor));
+        let crowded = governor.crowded();
+        drop(governor);
+        watching.crowded = crowded;
+        drop(watching);
+        if let Some(rate) = told.flatten() {
+            stream.shell.tell(Event::Rate { attempt: stream.attempt, rate });
+        }
     }
 }
 

@@ -23,6 +23,10 @@ use crate::{
 #[path = "./packet_tests.rs"]
 mod packet_tests;
 
+/// Leto: the type of [ControlPacket::LetoPace], away from those of Sunshine
+/// (0x55xx) and of Apollo (0x30xx).
+pub const LETO_PACE: u16 = 0x4C01;
+
 /// The server must be pinged every few milliseconds
 ///
 /// References:
@@ -245,6 +249,11 @@ pub struct ControlPacketConfig {
     /// See also:
     /// - [ControlPacket::SetAdaptiveTriggers]
     pub set_adaptive_triggers: Option<RawControlPacketType>,
+    /// Leto Extension
+    ///
+    /// See also:
+    /// - [ControlPacket::LetoPace]
+    pub leto_pace: Option<RawControlPacketType>,
     // -- Web
     /// Web Extension
     ///
@@ -283,6 +292,9 @@ impl ControlPacketConfig {
                 set_motion_event: None,
                 set_rgb_led: None,
                 set_adaptive_triggers: None,
+                leto_pace: server_version
+                    .is_sunshine_like()
+                    .then_some(RawControlPacketType(LETO_PACE)),
                 web_state: None,
             }),
 
@@ -312,6 +324,9 @@ impl ControlPacketConfig {
                 set_motion_event: Some(RawControlPacketType(0x5501)),
                 set_rgb_led: Some(RawControlPacketType(0x5502)),
                 set_adaptive_triggers: Some(RawControlPacketType(0x5503)),
+                leto_pace: server_version
+                    .is_sunshine_like()
+                    .then_some(RawControlPacketType(LETO_PACE)),
                 web_state: None,
             }),
             //
@@ -341,6 +356,9 @@ impl ControlPacketConfig {
                 set_motion_event: None,
                 set_rgb_led: None,
                 set_adaptive_triggers: None,
+                leto_pace: server_version
+                    .is_sunshine_like()
+                    .then_some(RawControlPacketType(LETO_PACE)),
                 web_state: None,
             }),
             _ => None,
@@ -367,6 +385,8 @@ pub enum ControlPacketType {
     ControllerSetMotion,
     ControllerSetLed,
     ControllerSetAdaptiveTriggers,
+    /// Leto Extension
+    LetoPace,
     WebState,
 }
 
@@ -389,6 +409,7 @@ impl ControlPacketType {
             Self::ControllerSetMotion => PacketDirection::ClientBound,
             Self::ControllerSetLed => PacketDirection::ClientBound,
             Self::ControllerSetAdaptiveTriggers => PacketDirection::ClientBound,
+            Self::LetoPace => PacketDirection::ServerBound,
             Self::WebState => PacketDirection::ServerBound,
         }
     }
@@ -415,6 +436,7 @@ impl ControlPacketType {
             ControlPacketType::ControllerSetMotion => config.set_motion_event,
             ControlPacketType::ControllerSetLed => config.set_rgb_led,
             ControlPacketType::ControllerSetAdaptiveTriggers => config.set_adaptive_triggers,
+            ControlPacketType::LetoPace => config.leto_pace,
             ControlPacketType::WebState => config.web_state,
         }
     }
@@ -450,6 +472,7 @@ impl ControlPacketType {
                 id if id == config.loss_stats => Some(Self::LossStats),
                 id if id == config.frame_stats => Some(Self::FrameStats),
                 id if id == config.input_data => Some(Self::InputData),
+                id if Some(id) == config.leto_pace => Some(Self::LetoPace),
                 id if Some(id) == config.web_state => Some(Self::WebState),
                 _ => None,
             },
@@ -1044,6 +1067,19 @@ pub enum ControlPacket {
     ServerTermination {
         reason: TerminationReason,
     },
+    /// Leto Extension
+    ///
+    /// How fast the video of this stream is to travel from now on. Only for
+    /// a host that says it listens, with `<LetoBitrate>1</LetoBitrate>` in
+    /// its `serverinfo`: the others do not know this packet.
+    LetoPace {
+        /// The bit rate of the stream, in kilobits per second, counted as
+        /// the one a client configures.
+        kbps: u32,
+        /// The packets of a picture leave spread over its time instead of
+        /// all at once, so that sound and input find room between them.
+        spread: bool,
+    },
     /// Web Extension
     ///
     /// Contains all "normal" keyboard keys and mouse buttons the a client can send.
@@ -1111,6 +1147,7 @@ impl ControlPacket {
             match self {
                 ControlPacket::RequestIdr
                 | ControlPacket::StartB
+                | ControlPacket::LetoPace { .. }
                 | ControlPacket::InvalidateReferenceFrames { .. }
                 | ControlPacket::LongTermReferenceFrameAcknowledgement { .. } => {
                     (EnetChannel::CHANNEL_URGENT, PacketKind::Reliable)
@@ -1297,6 +1334,7 @@ impl ControlPacket {
             Self::ControllerSetAdaptiveTriggers { .. } => {
                 ControlPacketType::ControllerSetAdaptiveTriggers
             }
+            Self::LetoPace { .. } => ControlPacketType::LetoPace,
             Self::WebState { .. } => ControlPacketType::WebState,
         }
     }
@@ -1428,6 +1466,15 @@ impl ControlPacket {
                 buffer[32..36].copy_from_slice(&unknown5.to_le_bytes());
 
                 Ok(4 + content_len as usize)
+            }
+            Self::LetoPace { kbps, spread } => {
+                let ty = config.leto_pace.ok_or(ControlPacketNotSupported)?;
+                buffer[0..2].copy_from_slice(&ty.to_le_bytes());
+                buffer[2..4].copy_from_slice(&5u16.to_le_bytes());
+                buffer[4..8].copy_from_slice(&kbps.to_le_bytes());
+                buffer[8] = u8::from(*spread);
+
+                Ok(9)
             }
             Self::FrameStats {} => {
                 // Ty
@@ -2384,6 +2431,17 @@ impl ControlPacket {
                     unknown3,
                     unknown4,
                     unknown5,
+                })
+            }
+            ControlPacketType::LetoPace => {
+                if payload.len() < 4 + 5 {
+                    warn!("LetoPace packet too small");
+                    return None;
+                }
+
+                Some(ControlPacket::LetoPace {
+                    kbps: u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]),
+                    spread: payload[8] != 0,
                 })
             }
             ControlPacketType::FrameStats => {

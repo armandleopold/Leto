@@ -160,6 +160,14 @@ pub struct ServerInfoResponse {
     /// (`<LetoClipboard>1</LetoClipboard>`), where Apollo says it with the
     /// bits of [`ApolloPermissions`].
     pub leto_clipboard: bool,
+    /// Leto Extension
+    ///
+    /// Leto's own host changes the bit rate of a stream that plays, when
+    /// the client asks with [`ControlPacket::LetoPace`]
+    /// (`<LetoBitrate>1</LetoBitrate>`).
+    ///
+    /// [`ControlPacket::LetoPace`]: crate::stream::proto::control::packet::ControlPacket::LetoPace
+    pub leto_bitrate: bool,
     pub foundation_app_list_etag: Option<String>,
 }
 
@@ -297,6 +305,11 @@ impl TextResponse for ServerInfoResponse {
         // <LetoClipboard> (Leto Extension)
         if self.leto_clipboard {
             body_writer.write_str("<LetoClipboard>1</LetoClipboard>")?;
+        }
+
+        // <LetoBitrate> (Leto Extension)
+        if self.leto_bitrate {
+            body_writer.write_str("<LetoBitrate>1</LetoBitrate>")?;
         }
 
         // close root
@@ -449,6 +462,9 @@ impl FromStr for ServerInfoResponse {
             leto_clipboard: root
                 .children()
                 .any(|child| child.has_tag_name("LetoClipboard") && child.text() == Some("1")),
+            leto_bitrate: root
+                .children()
+                .any(|child| child.has_tag_name("LetoBitrate") && child.text() == Some("1")),
         })
     }
 }

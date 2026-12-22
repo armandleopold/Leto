@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 time = { version = "0.3", default-features = false }
 # Many browsers at once, each sending and receiving at the same time.
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# Keeps little waiting in the system for a browser. Already there for tokio.
+socket2 = "0.6"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 

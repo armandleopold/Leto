@@ -120,6 +120,38 @@ pub struct VideoDepayloader {
     packets: BTreeMap<u16, Packet>,
     frames: BTreeMap<FrameIndex, Frame>,
     decrypt_buffer: Vec<u8>,
+    /// Leto: what the numbers of the packets say was sent and came.
+    numbered: Numbered,
+}
+
+/// Leto: counts the packets that are missing, by their numbers.
+#[derive(Debug, Default)]
+struct Numbered {
+    /// The highest number so far, in the order they are sent.
+    highest: Option<u16>,
+    /// Packets sent up to that one, since the first that came.
+    sent: u64,
+    came: u64,
+}
+
+impl Numbered {
+    fn count(&mut self, number: u16) {
+        self.came += 1;
+        let ahead = match self.highest {
+            None => 1,
+            // The numbers wrap: half of them are ahead, the others behind.
+            Some(highest) => match number.wrapping_sub(highest) {
+                ahead @ 1..0x8000 => ahead,
+                _ => return,
+            },
+        };
+        self.highest = Some(number);
+        self.sent += u64::from(ahead);
+    }
+
+    fn missing(&self) -> u64 {
+        self.sent.saturating_sub(self.came)
+    }
 }
 
 pub(crate) fn create_video_reed_solomon(data_shards: usize, parity_shards: usize) -> ReedSolomon {
@@ -144,7 +176,13 @@ impl VideoDepayloader {
             config,
             packets: Default::default(),
             frames: Default::default(),
+            numbered: Numbered::default(),
         }
+    }
+
+    /// Leto: how many packets never came, as far as those that did tell.
+    pub fn missing(&self) -> u64 {
+        self.numbered.missing()
     }
 
     fn payload_len(&self) -> usize {
@@ -671,6 +709,9 @@ impl VideoDepayloader {
                 .as_array::<{ VideoHeader::SIZE }>()
                 .unwrap(),
         );
+
+        // Leto: before anything is left out, since every number counts.
+        self.numbered.count(rtp_header.sequence_number);
 
         // TODO: auto drop packets that have a higher frame index that we have
 

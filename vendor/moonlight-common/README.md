@@ -111,6 +111,24 @@ Each is marked with a comment that starts with `Leto:`.
   before it starts a stream, asked twice: three requests more between the
   click and the first picture.
 
+- `src/stream/proto/control/packet.rs` (`LetoPace`),
+  `src/http/server_info.rs` (`leto_bitrate`) and `src/high/std.rs`
+  (`changes_bitrate`): a client tells Leto's own host how fast the video is
+  to travel from now on. Nothing in the protocol does that, and Sunshine and
+  Apollo keep the bit rate a stream started with. Sent only to a host whose
+  `serverinfo` says `<LetoBitrate>1</LetoBitrate>`.
+- `src/stream/proto/video/payloader.rs`: the recovery packets of a picture
+  carry its timestamp, as those of Sunshine do, and not 0. A client that lost
+  every packet of a picture but those took 0 for its time, and a debug build
+  of it stopped there.
+- `src/stream/proto/video/depayloader.rs` (`Numbered`) and
+  `src/stream/proto/video/stream.rs` (`missing`, `bytes`): the packets of
+  the video that never came are counted, by the numbers of those that did,
+  and the bytes that did. The commit only saw a loss once a whole picture
+  was gone for it.
+- `src/stream/std/mod.rs` (`urgent_sockets`): the sockets that carry the
+  input and the microphone, which Leto marks as the ones that go first.
+
 ## Updating
 
 Copy `src/` from a newer commit, apply the changes above again, and compare
