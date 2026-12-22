@@ -249,6 +249,20 @@ impl Converter {
         }
     }
 
+    /// Makes `target` black: what a stream starts with when the screen
+    /// gives no picture of itself.
+    pub fn blacken(&mut self, target: &Target) {
+        let rows = self.colours.rows();
+        let black = [rows[0][3], 0.0, 0.0, 1.0];
+        let grey = [rows[1][3], rows[2][3], 0.0, 1.0];
+        // SAFETY: plain calls into the card's commands, with views the same
+        // device made.
+        unsafe {
+            self.commands.ClearRenderTargetView(&target.brightness, &black);
+            self.commands.ClearRenderTargetView(&target.colour, &grey);
+        }
+    }
+
     /// Draws the screen in `screen`, which is `shown` pixels across and
     /// down, into `target`.
     pub fn draw(

@@ -98,6 +98,11 @@ impl Encoder {
 /// gets nothing cannot tell a still screen from a lost PC.
 const STILL: Duration = Duration::from_millis(100);
 
+/// How long a stream waits for a first picture of the screen before it
+/// starts with a black one. Well within the client's patience, which asks
+/// for the stream again after three seconds without a picture.
+const BLACK_AFTER: Duration = Duration::from_secs(1);
+
 /// Pictures to draw into, used in turn: an encoder may still read the one
 /// before while the next is drawn.
 const TURNS: usize = 4;
@@ -298,6 +303,21 @@ impl Shown {
             }
             None => match self.last {
                 Some(last) if keyframe || self.given.elapsed() >= STILL => last,
+                // The screen stays still and Windows hands nothing over: a
+                // black picture starts the stream, which would otherwise
+                // wait for the screen to change, for ever if nobody is in
+                // front of it. The screen follows as soon as it changes.
+                None if self.given.elapsed() >= BLACK_AFTER => {
+                    log::info!(
+                        "no picture of the screen {} ms after the stream began: it starts black",
+                        self.given.elapsed().as_millis()
+                    );
+                    let turn = self.turn;
+                    self.converter.blacken(&self.targets[turn]);
+                    self.turn = (turn + 1) % self.targets.len();
+                    self.last = Some(turn);
+                    turn
+                }
                 _ => return Ok(None),
             },
         };
