@@ -285,7 +285,9 @@ release (`tag_name`, `html_url`, and `assets` with `name`, `size`, `state`,
 `digest` and `browser_download_url` under that address). Never start the
 program in `target/` that way: it is the one replaced. A release does not
 read that variable. The installer of an installed Leto (`installed.rs`) only
-runs on Windows, and is started with `/S`, and `/OPEN` to show Leto again.
+runs on Windows, and is started with `/S`, and `/OPEN` to show Leto again: the
+job "Installer (Windows)" has an installed Leto update itself that way, by its
+service and by hand (`installer/try.ps1 -Step update`).
 
 The app is light or dark as the system asks. On Windows it reads the
 system's setting itself and hears when it is written (`leto_system::look`),
