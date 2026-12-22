@@ -76,6 +76,10 @@ Progress:
   buttons and wheel, gamepad
   buttons, silence in the background and statistics. Leto keeps them. See
   [architecture.md](architecture.md#a-stream).
+- Done: a colour for every pixel ("Full colour (4:4:4)", off by default), for
+  sharp coloured text, from Leto's own host to the desktop app. Tested
+  against the stand-in host, never on a real graphics card. See
+  [architecture.md](architecture.md#a-colour-for-every-pixel).
 - Done: a bit rate that follows the network ("Adaptive bitrate", on by
   default), by the kind of link, its speed and how steady it is, and input
   sent before sound and sound before pictures. With Leto's own host the rate

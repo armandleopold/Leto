@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use leto_core::engine::{Codec, Codecs};
+use leto_core::engine::{Codec, Codecs, full_colour_fits};
 use leto_system::clock::{self, Fine};
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
@@ -179,6 +179,7 @@ const TRIED: Wanted = Wanted {
     bitrate_kbps: 10_000,
     codec: Codec::H264,
     colours: Colours { standard: crate::screen::Standard::Rec601, full: false },
+    full_colour: false,
 };
 
 /// The codecs this PC encodes its screen in. Each encoder is started once
@@ -295,14 +296,46 @@ impl Shown {
             fps: wanted.fps.clamp(1, 240),
             ..wanted
         };
-        let converter = Converter::new(device, (wanted.width, wanted.height), wanted.colours)
+        // A colour for every pixel makes pictures twice as high. Where they
+        // are too high for the codec, or no encoder of the card takes them,
+        // the device gets ordinary ones, and sees it by their height.
+        let tall = Wanted { height: wanted.height * 2, ..wanted };
+        let mut full = None;
+        if wanted.full_colour {
+            if full_colour_fits(wanted.codec, wanted.width, wanted.height) {
+                match Encoder::new(device, &tall) {
+                    Ok(encoder) if encoder.on_card() => full = Some(encoder),
+                    // The processor is slow enough with half the samples.
+                    Ok(encoder) => log::info!("not by {}", encoder.described()),
+                    Err(error) => log::info!("{error}"),
+                }
+            }
+            log::info!(
+                "{} by {} in {}: {}",
+                wanted.width,
+                wanted.height,
+                wanted.codec.name(),
+                if full.is_some() {
+                    "every pixel is sent its own colour (4:4:4)"
+                } else {
+                    "the card does not encode a colour for every pixel, and the pictures are \
+                     ordinary ones (4:2:0)"
+                }
+            );
+        }
+        let size = (wanted.width, wanted.height);
+        let converter = Converter::new(device, size, wanted.colours, full.is_some())
             .map_err(|error| failed("the card does not prepare pictures for an encoder", &error))?;
         let targets = (0..TURNS)
             .map(|_| converter.target())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| failed("the card has no room for the pictures", &error))?;
-        let encoder =
-            Encoder::new(device, &wanted).inspect_err(|error| failing(wanted.codec, error))?;
+        let encoder = match full {
+            Some(encoder) => encoder,
+            None => {
+                Encoder::new(device, &wanted).inspect_err(|error| failing(wanted.codec, error))?
+            }
+        };
         Ok(Self {
             capture,
             converter,
@@ -538,6 +571,16 @@ mod tests {
                 pixels.extend([blue, green, red, 255]);
             }
         }
+        of_pixels(device, size, &pixels)
+    }
+
+    /// A screen of `size` as Windows hands one over, of these pixels: blue,
+    /// green, red and an opacity.
+    fn of_pixels(
+        device: &ID3D11Device,
+        size: (u32, u32),
+        pixels: &[u8],
+    ) -> ID3D11ShaderResourceView {
         let wanted = D3D11_TEXTURE2D_DESC {
             Width: size.0,
             Height: size.1,
@@ -590,7 +633,8 @@ mod tests {
         let device = software_card();
         let shown = screen(&device, (128, 64), RED, BLUE);
         for colours in [Colours::default(), Colours { standard: Standard::Rec709, full: true }] {
-            let mut converter = Converter::new(&device, (64, 32), colours).expect("a converter");
+            let mut converter =
+                Converter::new(&device, (64, 32), colours, false).expect("a converter");
             let target = converter.target().expect("a picture to draw into");
             converter.draw(&shown, (128, 64), &target).expect("the screen is drawn");
             let mut planes = Vec::new();
@@ -609,7 +653,7 @@ mod tests {
         // Twice as wide as the picture is: black above and below.
         let shown = screen(&device, (128, 32), RED, RED);
         let colours = Colours::default();
-        let mut converter = Converter::new(&device, (64, 64), colours).expect("a converter");
+        let mut converter = Converter::new(&device, (64, 64), colours, false).expect("a converter");
         let target = converter.target().expect("a picture to draw into");
         converter.draw(&shown, (128, 32), &target).expect("the screen is drawn");
         let mut planes = Vec::new();
@@ -636,7 +680,7 @@ mod tests {
         let wanted = wanted(320, 240);
         let shown = screen(&device, (320, 240), RED, BLUE);
         let mut converter =
-            Converter::new(&device, (320, 240), wanted.colours).expect("a converter");
+            Converter::new(&device, (320, 240), wanted.colours, false).expect("a converter");
         let target = converter.target().expect("a picture to draw into");
         converter.draw(&shown, (320, 240), &target).expect("the screen is drawn");
         let mut planes = Vec::new();
@@ -679,6 +723,114 @@ mod tests {
         assert_eq!((picture.width, picture.height), (320, 240));
         assert!(shows(&picture, (40, 120), RED), "red on the left");
         assert!(shows(&picture, (280, 120), BLUE), "blue on the right");
+    }
+
+    /// A screen of `size` whose columns are red and blue in turn: what
+    /// ordinary pictures make one purple of.
+    fn stripes(device: &ID3D11Device, size: (u32, u32)) -> ID3D11ShaderResourceView {
+        let mut pixels = Vec::with_capacity((size.0 * size.1 * 4) as usize);
+        for _ in 0..size.1 {
+            for x in 0..size.0 {
+                let [red, green, blue] = if x % 2 == 0 { RED } else { BLUE };
+                pixels.extend([blue, green, red, 255]);
+            }
+        }
+        of_pixels(device, size, &pixels)
+    }
+
+    #[test]
+    fn with_a_colour_for_every_pixel_each_is_where_a_client_looks_for_it() {
+        let device = software_card();
+        let (width, height) = (64, 32);
+        // Every pixel another colour, and every row.
+        let mut screen = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                screen.push([(x * 4) as u8, (y * 8) as u8, ((x * 7 + y * 13) % 256) as u8]);
+            }
+        }
+        let pixels: Vec<u8> = screen.iter().flat_map(|&[r, g, b]| [b, g, r, 255]).collect();
+        let shown = of_pixels(&device, (width, height), &pixels);
+        let colours = Colours::default();
+        let mut converter =
+            Converter::new(&device, (width, height), colours, true).expect("a converter");
+        assert_eq!(converter.made(), (width, height * 2));
+        let target = converter.target().expect("a picture to draw into");
+        converter.draw(&shown, (width, height), &target).expect("the screen is drawn");
+        let mut found = Vec::new();
+        converter.read(&target, &mut found).expect("the picture is read back");
+
+        // What the layout written once in `full.rs` gives.
+        let plane =
+            |part: usize| -> Vec<u8> { screen.iter().map(|&rgb| colours.of(rgb)[part]).collect() };
+        let mut tall = [Vec::new(), Vec::new(), Vec::new()];
+        let [luma, blue, red] = &mut tall;
+        let size = (width as usize, height as usize);
+        assert!(crate::full::pack(size, [&plane(0), &plane(1), &plane(2)], [luma, blue, red]));
+        let [luma, blue, red] = tall;
+        let colour = blue.into_iter().zip(red).flat_map(|(blue, red)| [blue, red]);
+        let expected: Vec<u8> = luma.into_iter().chain(colour).collect();
+        assert_eq!(found.len(), expected.len());
+        for (at, (found, expected)) in found.iter().zip(&expected).enumerate() {
+            assert!(found.abs_diff(*expected) <= 1, "{found} for {expected} at {at}");
+        }
+
+        // A stream that starts black is black all over, and one whose
+        // screen has another shape is black around it.
+        converter.blacken(&target);
+        converter.read(&target, &mut found).expect("the picture is read back");
+        let (luma, colour) = found.split_at((width * height * 2) as usize);
+        let (bright, below) = luma.split_at((width * height) as usize);
+        assert!(bright.iter().all(|&value| value.abs_diff(16) <= 1));
+        assert!(below.iter().chain(colour).all(|&value| value.abs_diff(128) <= 1));
+        converter.draw(&shown, (width * 2, height), &target).expect("the screen is drawn");
+        converter.read(&target, &mut found).expect("the picture is read back");
+        assert!(found[0].abs_diff(16) <= 1, "{} above the screen", found[0]);
+        let under = (width * (height + 1)) as usize;
+        assert!(found[under].abs_diff(128) <= 1, "{} above the screen", found[under]);
+    }
+
+    #[test]
+    fn stripes_of_one_pixel_keep_their_colours_through_an_encoder_and_a_decoder() {
+        let device = software_card();
+        let size = (320, 240);
+        let shown = stripes(&device, size);
+        let ordinary = Wanted { bitrate_kbps: 20_000, ..wanted(size.0, size.1) };
+        let decoded = |full: bool| {
+            let mut converter =
+                Converter::new(&device, size, ordinary.colours, full).expect("a converter");
+            let target = converter.target().expect("a picture to draw into");
+            converter.draw(&shown, size, &target).expect("the screen is drawn");
+            let mut planes = Vec::new();
+            converter.read(&target, &mut planes).expect("the picture is read back");
+            let made = Wanted { height: converter.made().1, ..ordinary };
+            let mut encoder = Encoder::new(&device, &made).expect("Windows encodes H.264");
+            let mut decoder = VideoDecoder::for_full_colour(Codec::H264, size.0, size.1, 30, false)
+                .expect("a decoder");
+            let mut picture = Picture::default();
+            for number in 0..10 {
+                let input = if encoder.on_card() {
+                    Input::OnCard(&target.texture)
+                } else {
+                    Input::Planes(&planes)
+                };
+                encoder.encode(input, number == 0).expect("a picture is encoded");
+                while let Some((_, data)) = encoder.take() {
+                    decoder.decode(data, &mut picture).expect("the picture is decoded");
+                }
+            }
+            // An ordinary picture comes out as one, though the other was
+            // asked for.
+            assert_eq!((picture.width, picture.height), (320, 240));
+            picture
+        };
+        let picture = decoded(true);
+        for at in [(40, 120), (200, 31), (318, 238)] {
+            assert!(shows(&picture, at, RED), "red at {at:?}");
+            assert!(shows(&picture, (at.0 + 1, at.1), BLUE), "blue beside {at:?}");
+        }
+        let picture = decoded(false);
+        assert!(!shows(&picture, (40, 120), RED), "ordinary pictures cannot");
     }
 
     /// The screen of this PC captured as `wanted`, after the turn of this
@@ -774,7 +926,8 @@ mod tests {
     fn the_encoder_of_nvidia_is_used_once_it_proved_itself_and_left_alone_once_it_keeps_failing() {
         let device = software_card();
         let wanted = wanted(640, 360);
-        let converter = Converter::new(&device, (640, 360), wanted.colours).expect("a converter");
+        let converter =
+            Converter::new(&device, (640, 360), wanted.colours, false).expect("a converter");
         let targets: Vec<_> =
             (0..TURNS).map(|_| converter.target().expect("a picture to draw into")).collect();
         let _stood_in = stand_in::in_place(Plan::WORKS);
@@ -826,6 +979,25 @@ mod tests {
         assert_eq!(asked("nvEncInitializeEncoder"), 6);
         drop(encoder);
         assert_eq!((stand_in::told().wrong, stand_in::held()), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_colour_for_every_pixel_goes_through_the_encoder_of_nvidia_twice_as_high() {
+        let _stood_in = stand_in::in_place(Plan::WORKS);
+        for codec in [Codec::Av1, Codec::H265, Codec::H264] {
+            let asked = Wanted { codec, full_colour: true, ..wanted(640, 360) };
+            let Some((_turn, mut shown)) = captured(asked) else { return };
+            assert!(shown.encoder().starts_with("NVIDIA's own encoder"), "{}", shown.encoder());
+            assert_eq!(shown.converter.made(), (640, 720), "{}", codec.name());
+            let started = Instant::now();
+            while shown.next(false).expect("the screen is captured").is_none() {
+                assert!(started.elapsed() < Duration::from_secs(10), "no picture came");
+            }
+        }
+        // Too high for H.264 that way: an ordinary picture is made.
+        let asked = Wanted { full_colour: true, ..wanted(2560, 2160) };
+        let Some((_turn, shown)) = captured(asked) else { return };
+        assert_eq!(shown.converter.made(), (2560, 2160));
     }
 
     #[test]

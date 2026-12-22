@@ -31,6 +31,7 @@ const SMALL: StreamSettings = StreamSettings {
     optimize_games: true,
     sound_on_pc: false,
     codecs: Codecs::of(Codec::H264),
+    full_colour: false,
 };
 
 /// A fresh settings folder per test.
@@ -581,4 +582,34 @@ fn a_host_that_knows_nothing_of_microphones_streams_as_before() {
     assert!(!report.microphone);
     assert_eq!(report.microphone_packets, 0);
     assert!(host.heard().is_empty());
+}
+
+/// Only Leto's own host sends a colour for every pixel in pictures twice as
+/// high. Any other gets a question it does not know, and the stream is as
+/// ever.
+#[test]
+fn a_colour_for_every_pixel_comes_only_from_a_pc_that_says_it_sends_it() {
+    let apollo = Options { permissions: Some(permission::ALL), ..Options::default() };
+    let sunshine = Options { full_colour: false, ..Options::default() };
+    for (options, asked, sent) in [
+        (Options::default(), true, true),
+        (Options::default(), false, false),
+        (apollo, true, false),
+        (sunshine, true, false),
+    ] {
+        let settings = Settings::new();
+        let host = FakeHost::start_with(options);
+        let client = settings.open();
+        let paired = pair(&client, &host);
+        let counter = Counter::default();
+        let asked = StreamSettings { full_colour: asked, ..SMALL };
+        let session =
+            client.play(&paired.id, 1, asked, counter.video(), counter.audio(), |_| {}).unwrap();
+        let setup = wait_for_stream(&counter).setup.unwrap();
+        assert_eq!(setup.full_colour, sent, "{asked:?}");
+        // The size is the one asked for either way.
+        assert_eq!((setup.width, setup.height), (SMALL.width, SMALL.height));
+        session.stop();
+        wait_for("the stream to wind down", || counter.tally().stopped);
+    }
 }

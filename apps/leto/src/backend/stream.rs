@@ -295,6 +295,8 @@ pub struct Screen {
     /// How large the pictures are that the graphics card shows itself, as
     /// the interface was told.
     straight: Option<[usize; 2]>,
+    /// Every pixel comes with its own colour, as the log was told.
+    full: Option<bool>,
     /// What the log was last told of the pictures, and when.
     told: Option<(Instant, Counts)>,
 }
@@ -350,6 +352,7 @@ impl Screen {
             stale: false,
             kept: None,
             straight: None,
+            full: None,
             told: None,
         }
     }
@@ -369,13 +372,18 @@ impl Screen {
 
 impl VideoSink for Screen {
     fn setup(&mut self, setup: VideoSetup) {
-        let VideoSetup { codec, width, height, fps } = setup;
+        let VideoSetup { codec, width, height, fps, full_colour } = setup;
         log::info!("the stream is {width} by {height} at {fps} fps, in {}", codec.name());
         self.outlet.count(|counts| {
             counts.sent = Some([width, height, fps]);
             counts.codec = Some(codec);
         });
-        self.decoder = match VideoDecoder::for_stream(codec, width, height, fps, self.hardware) {
+        let made = if full_colour {
+            VideoDecoder::for_full_colour(codec, width, height, fps, self.hardware)
+        } else {
+            VideoDecoder::for_stream(codec, width, height, fps, self.hardware)
+        };
+        self.decoder = match made {
             Ok(decoder) => Some(decoder),
             Err(error) => {
                 let problem = format!(
@@ -435,6 +443,22 @@ impl VideoSink for Screen {
             decoder.decode_unseen(frame.data)
         };
         let took = start.elapsed();
+        if seen && matches!(decoded, Ok(true)) {
+            let full = decoder.gives_full_colour();
+            if self.full != Some(full) {
+                self.full = Some(full);
+                log::info!(
+                    "{} (4:{})",
+                    if full {
+                        "every pixel comes with its own colour"
+                    } else {
+                        "four pixels share a colour"
+                    },
+                    if full { "4:4" } else { "2:0" }
+                );
+                self.outlet.count(|counts| counts.full_colour = Some(full));
+            }
+        }
         match decoded {
             Ok(true) if !seen => {
                 self.outlet.count(|counts| {
@@ -645,7 +669,14 @@ mod tests {
     /// right at every step.
     #[test]
     fn the_test_card_of_a_stand_in_pc_arrives_with_its_colours() {
-        let folder = std::env::temp_dir().join(format!("leto-app-test-{}", std::process::id()));
+        for full_colour in [false, true] {
+            the_test_card_arrives(full_colour);
+        }
+    }
+
+    fn the_test_card_arrives(full_colour: bool) {
+        let folder = std::env::temp_dir()
+            .join(format!("leto-app-test-{}-{full_colour}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let host = FakeHost::start();
         let client = Client::open(&folder).unwrap();
@@ -667,6 +698,7 @@ mod tests {
             optimize_games: true,
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
+            full_colour,
         };
         let session = client.play(&paired.id, 1, settings, screen, sound.audio(), |_| {}).unwrap();
 
@@ -682,12 +714,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
 
         assert_eq!((picture.width, picture.height), (640, 360));
+        assert_eq!(picture.full, full_colour);
+        assert_eq!(outlet.counts().full_colour, Some(full_colour));
         let mut pixels = leto_media::Picture::default();
         assert!(picture.to_rgba(&mut pixels));
         let pixel = |column: usize, row: usize| {
             let at = (row * pixels.width + column) * 4;
             [pixels.rgba[at], pixels.rgba[at + 1], pixels.rgba[at + 2], pixels.rgba[at + 3]]
         };
+        // Stripes one pixel wide, red and blue: each is its own colour, or
+        // four pixels share a purple.
+        let (even, odd) = (pixel(20, 60), pixel(21, 60));
+        let red = even[0] > 180 && even[2] < 90;
+        let blue = odd[2] > 180 && odd[0] < 90;
+        assert_eq!((red, blue), (full_colour, full_colour), "{even:?} beside {odd:?}");
         // The colour bars along the bottom: white, yellow, cyan, green,
         // magenta, red, blue and black, at three quarters of full brightness.
         let bars = [
@@ -745,6 +785,7 @@ mod tests {
             optimize_games: true,
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
+            full_colour: false,
         };
         let session = client.play(&paired.id, 1, settings, screen, sound.audio(), |_| {}).unwrap();
         assert!(next_picture(&outlet, Duration::from_secs(10)).is_some(), "no picture arrived");
@@ -845,6 +886,7 @@ mod tests {
             optimize_games: true,
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
+            full_colour: false,
         };
         let session = client.play(&paired.id, 1, settings, screen, sound.audio(), |_| {}).unwrap();
         assert!(next_picture(&outlet, Duration::from_secs(10)).is_some(), "no picture arrived");

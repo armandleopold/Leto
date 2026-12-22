@@ -579,6 +579,7 @@ fn the_pc_says_which_device_streams_and_ends_its_stream_when_it_is_unpaired() {
         optimize_games: true,
         sound_on_pc: false,
         codecs: Codecs::of(Codec::H264),
+        full_colour: false,
     };
     let counter = Counter::default();
     let (tell, told) = std::sync::mpsc::channel();
@@ -615,6 +616,7 @@ fn a_stream_the_owner_ends_is_over_for_the_device() {
         optimize_games: true,
         sound_on_pc: false,
         codecs: Codecs::of(Codec::H264),
+        full_colour: false,
     };
     let counter = Counter::default();
     let (tell, told) = std::sync::mpsc::channel();
@@ -662,6 +664,7 @@ fn what_a_device_does_is_handed_to_the_pc_and_let_go_when_its_stream_ends() {
         optimize_games: true,
         sound_on_pc: false,
         codecs: Codecs::of(Codec::H264),
+        full_colour: false,
     };
     let counter = Counter::default();
     let session =
@@ -715,6 +718,7 @@ fn the_gamepads_of_a_device_are_plugged_into_the_pc_for_as_long_as_its_stream() 
         optimize_games: true,
         sound_on_pc: false,
         codecs: Codecs::of(Codec::H264),
+        full_colour: false,
     };
     let counter = Counter::default();
     let session =
@@ -866,6 +870,7 @@ fn an_app_runs_on_the_pc_while_it_is_open() {
         optimize_games: true,
         sound_on_pc: false,
         codecs: Codecs::of(Codec::H264),
+        full_colour: false,
     };
     let counter = Counter::default();
     let said = || fs::read_to_string(place.0.join("said")).unwrap_or_default();

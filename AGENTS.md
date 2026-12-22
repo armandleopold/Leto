@@ -212,6 +212,9 @@ seconds, decodes it and reports what arrived, and `leto-cli quit` closes it:
 cargo run -p leto-cli -- play Salon Desktop --seconds 10
 ```
 
+With `--full-colour` it asks for a colour for every pixel, and says "in 4:4:4"
+if that is what came. Only Leto's own host and the stand-in host send it.
+
 It also says whether the PC takes a microphone and a camera, and with
 `--microphone` and `--camera` it sends this device's meanwhile.
 

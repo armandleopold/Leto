@@ -223,12 +223,22 @@ pub struct Options {
     /// asks: the host says so in its `serverinfo`, as Leto's own host does.
     /// Never with [`Options::permissions`], since no Apollo can.
     pub changes_bitrate: bool,
+    /// Send a colour for every pixel (4:4:4) to a client that asks, in
+    /// pictures twice as high that every decoder takes: the host says so in
+    /// its `serverinfo`, as Leto's own host does. Never with
+    /// [`Options::permissions`], since no Apollo can.
+    pub full_colour: bool,
 }
 
 impl Options {
     /// Whether this host changes the bit rate of a stream that plays.
     fn steered(&self) -> bool {
         self.changes_bitrate && self.permissions.is_none()
+    }
+
+    /// Whether this host sends a colour for every pixel when asked.
+    fn in_full_colour(&self) -> bool {
+        self.full_colour && self.permissions.is_none()
     }
 
     /// The port `above` the host's own that a real host would use, where
@@ -274,6 +284,7 @@ impl Default for Options {
             takes_pin: false,
             clipboard: None,
             changes_bitrate: true,
+            full_colour: true,
         }
     }
 }
@@ -1542,6 +1553,9 @@ fn respond(
             if shared.options.steered() {
                 leto.push_str("<LetoBitrate>1</LetoBitrate>");
             }
+            if shared.options.in_full_colour() {
+                leto.push_str("<LetoFullColour>1</LetoFullColour>");
+            }
             let card = if authorized { shared.options.card.as_str() } else { "00:00:00:00:00:00" };
             xml(&format!(
                 "<appversion>{}</appversion><hostname>{}</hostname>\
@@ -1696,6 +1710,7 @@ fn launch(
         camera: shared.cameras.clone(),
         encodes: shared.encodes(),
         steered: shared.options.steered(),
+        full_colour: shared.options.in_full_colour() && query.get("letoFullColour") == Some(&"1"),
         losing: Arc::clone(&shared.losing),
         waits_for_goodbye: shared.options.waits_for_goodbye,
         blank: shared

@@ -46,6 +46,7 @@ const SMALL: StreamSettings = StreamSettings {
     optimize_games: true,
     sound_on_pc: false,
     codecs: Codecs::of(Codec::H264),
+    full_colour: false,
 };
 
 /// A fresh settings folder per test.

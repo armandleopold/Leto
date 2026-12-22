@@ -49,6 +49,9 @@ pub struct Asked {
     /// Sunshine sends in `encoderCscMode`: the standard, then one bit for
     /// the whole range. 0, BT.601 in the narrow range, when it sent none.
     pub csc_mode: u32,
+    /// A colour for every pixel, laid out in pictures twice as high as
+    /// `leto_media::full` says. A source that cannot sends ordinary ones.
+    pub full_colour: bool,
 }
 
 /// One encoded picture.
@@ -181,7 +184,8 @@ pub struct Card;
 
 impl Screen for Card {
     fn open(&self, asked: Asked) -> Option<Box<dyn Pictures>> {
-        let card = TestCard::new(asked.width, asked.height, asked.fps, asked.bitrate_kbps)?;
+        let Asked { width, height, fps, bitrate_kbps, full_colour, .. } = asked;
+        let card = TestCard::new(width, height, fps, bitrate_kbps, full_colour)?;
         Some(Box::new(card))
     }
 }

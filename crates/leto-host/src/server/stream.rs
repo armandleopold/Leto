@@ -114,6 +114,8 @@ pub(crate) struct Launch {
     pub encodes: Codecs,
     /// The client may change the bit rate while the stream plays.
     pub steered: bool,
+    /// The client asked for a colour for every pixel, and the host does it.
+    pub full_colour: bool,
     /// How many of a hundred packets of pictures do not leave: none, but in
     /// a test.
     pub losing: Arc<AtomicU32>,
@@ -1067,6 +1069,7 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
         bitrate_kbps: negotiated.bitrate_kbps,
         codec: negotiated.codec,
         csc_mode: negotiated.csc_mode,
+        full_colour: inner.launch.full_colour,
     };
     let Some(mut pictures) = inner.launch.screen.open(asked) else {
         log::warn!("no pictures for this stream: nothing to show as {asked:?}");

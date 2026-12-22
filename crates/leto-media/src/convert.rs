@@ -1,7 +1,7 @@
 //! Pictures as decoders give them, kept as they are for a graphics card to
 //! turn into pixels, or turned into pixels here.
 
-use crate::{Kept, Picture};
+use crate::{Kept, Picture, full};
 
 /// A decoded picture as the decoders give it, before it is turned into
 /// pixels: a plane of brightness, one byte a pixel, then a plane of colour
@@ -23,6 +23,9 @@ pub struct Planes {
     pub stride: usize,
     pub luma: Vec<u8>,
     pub chroma: Vec<u8>,
+    /// Every pixel has its own colour: the planes are those of a picture
+    /// twice as high, laid out as [`crate::full`] says.
+    pub full: bool,
     /// Where the picture is, when it never left the graphics card.
     pub kept: Option<Kept>,
     /// The decoder showed the picture itself, straight on the screen:
@@ -33,12 +36,54 @@ pub struct Planes {
 impl Planes {
     /// Width and height of the plane of colour.
     pub const fn chroma_size(&self) -> (usize, usize) {
-        (self.width.div_ceil(2), self.height.div_ceil(2))
+        (self.width.div_ceil(2), self.luma_rows().div_ceil(2))
+    }
+
+    /// Rows of the plane of brightness.
+    pub const fn luma_rows(&self) -> usize {
+        if self.full { self.height * 2 } else { self.height }
+    }
+
+    /// Takes the picture for one of `width` by `height` with a colour for
+    /// every pixel, when it is twice as high. Returns `false`, and leaves
+    /// it as it is, when it is not: the PC sent an ordinary one.
+    pub(crate) fn unfold(&mut self, width: usize, height: usize) -> bool {
+        let tall = !self.full
+            && self.kept.is_none()
+            && !self.shown
+            && width.is_multiple_of(2)
+            && height.is_multiple_of(2)
+            && self.width == width
+            && self.height == height * 2;
+        if tall {
+            self.height = height;
+            self.full = true;
+        }
+        tall
     }
 
     /// Turns the picture into `picture`, reusing its memory.
     pub fn to_rgba(&self, picture: &mut Picture) -> bool {
-        nv12_to_rgba(&self.as_nv12(), picture)
+        if self.full { self.full_to_rgba(picture) } else { nv12_to_rgba(&self.as_nv12(), picture) }
+    }
+
+    /// [`Self::to_rgba`] for a picture with a colour for every pixel.
+    fn full_to_rgba(&self, picture: &mut Picture) -> bool {
+        let tall = Nv12 { height: self.luma_rows(), ..self.as_nv12() };
+        if !tall.fits() {
+            return false;
+        }
+        let size = (self.width, self.height);
+        picture.width = self.width;
+        picture.height = self.height;
+        picture.rgba.resize(self.width * self.height * 4, 0);
+        for (y, out) in picture.rgba.chunks_exact_mut(self.width * 4).enumerate() {
+            for (x, pixel) in out.chunks_exact_mut(4).enumerate() {
+                let [u, v] = full::colour_at(size, self.stride, &self.luma, &self.chroma, (x, y));
+                pixel.copy_from_slice(&Tint::new(u, v).rgba(self.luma[y * self.stride + x]));
+            }
+        }
+        true
     }
 
     fn as_nv12(&self) -> Nv12<'_> {
@@ -58,6 +103,7 @@ impl Planes {
         self.stride = width.div_ceil(2) * 2;
         self.luma.clear();
         self.chroma.clear();
+        self.full = false;
         self.kept = None;
         self.shown = false;
         self.luma.reserve(self.stride * height);
@@ -74,6 +120,7 @@ impl Planes {
         self.stride = 0;
         self.luma.clear();
         self.chroma.clear();
+        self.full = false;
         self.kept = Some(kept);
         self.shown = false;
     }
@@ -88,6 +135,7 @@ impl Planes {
         self.stride = 0;
         self.luma.clear();
         self.chroma.clear();
+        self.full = false;
         self.kept = None;
         self.shown = true;
     }

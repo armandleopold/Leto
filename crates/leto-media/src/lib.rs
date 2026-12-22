@@ -30,6 +30,7 @@ mod convert;
 mod encode;
 mod endpoints;
 mod feed;
+pub mod full;
 // Direct3D and the driver's sharing with OpenGL are C interfaces.
 #[allow(unsafe_code)]
 mod kept;
@@ -58,7 +59,7 @@ pub use played::{PLAYED_RATE, Played};
 pub use screen::{Colours, ScreenStream, Shot, Standard, Wanted};
 pub use sound::SoundDecoder;
 pub use speaker::Speaker;
-pub use video::{Pane, Picture, VideoDecoder, decodable};
+pub use video::{Pane, Picture, VideoDecoder, decodable, decodes_full_colour};
 pub use voice::{PCM_FRAME, VOICE_FRAME, VOICE_RATE, VoiceCoding, VoiceEncoder, pcm24_samples};
 
 /// What can go wrong with pictures and sound.

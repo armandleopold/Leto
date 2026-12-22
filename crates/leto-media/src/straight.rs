@@ -105,11 +105,59 @@ float4 main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
 }
 ";
 
-/// What the program is told about sizes: `shown`, `luma_ends`,
-/// `chroma_ends` and `colour_shift`, two numbers each.
-type Sizes = [f32; 8];
+/// The same for a picture with a colour for every pixel, laid out in a
+/// picture twice as high as `full.rs` says. `pixels` is its own size. Each
+/// colour is read from where it was put, and is that of its pixel alone;
+/// between pixels, on a window of another size, it goes from one to the
+/// next as the brightness does.
+const FULL_COLOURS: &str = r"
+Texture2D<float> luma : register(t0);
+Texture2D<float2> chroma : register(t1);
+SamplerState between : register(s0);
+cbuffer sizes : register(b0) {
+    float2 shown;
+    float2 luma_ends;
+    float2 chroma_ends;
+    float2 colour_shift;
+    float2 pixels;
+    float2 unused;
+};
+float2 colour_at(int2 at) {
+    int2 size = int2(pixels);
+    at = clamp(at, int2(0, 0), size - 1);
+    int across = at.x >> 1;
+    int down = (at.y >> 1) + (at.y & 1) * (size.y >> 1);
+    float2 even = chroma.Load(int3(across, down, 0));
+    float2 odd = float2(
+        luma.Load(int3(across, size.y + at.y, 0)),
+        luma.Load(int3((size.x >> 1) + across, size.y + at.y, 0))
+    );
+    return (at.x & 1) ? odd : even;
+}
+float4 main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
+    float y = 1.1641 * (luma.Sample(between, min(place * shown, luma_ends)) - 16.0 / 255.0);
+    float2 spot = place * pixels - 0.5;
+    float2 corner = floor(spot);
+    float2 part = spot - corner;
+    int2 first = int2(corner);
+    float2 above = lerp(colour_at(first), colour_at(first + int2(1, 0)), part.x);
+    float2 below = lerp(colour_at(first + int2(0, 1)), colour_at(first + int2(1, 1)), part.x);
+    float2 c = lerp(above, below, part.y) - 128.0 / 255.0;
+    return float4(
+        y + 1.5977 * c.y,
+        y - 0.3906 * c.x - 0.8125 * c.y,
+        y + 2.0156 * c.x,
+        1.0
+    );
+}
+";
 
-/// What the program is told for a picture of `shown` pixels in textures
+/// What the programs are told about sizes: `shown`, `luma_ends`,
+/// `chroma_ends`, `colour_shift` and `pixels`, two numbers each, and two
+/// more for the card, which counts them by four.
+type Sizes = [f32; 12];
+
+/// What the programs are told for a picture of `shown` pixels in textures
 /// laid out `laid` pixels across and down.
 fn sizes(shown: (u32, u32), laid: (u32, u32)) -> Sizes {
     let (width, height) = (shown.0 as f32, shown.1 as f32);
@@ -124,6 +172,10 @@ fn sizes(shown: (u32, u32), laid: (u32, u32)) -> Sizes {
         (width - 1.0) / across,
         (height - 1.0) / down,
         0.5 / across,
+        0.0,
+        width,
+        height,
+        0.0,
         0.0,
     ]
 }
@@ -145,6 +197,7 @@ pub struct Straight {
     target: Option<(ID3D11RenderTargetView, (u32, u32))>,
     corners: ID3D11VertexShader,
     colours: ID3D11PixelShader,
+    full_colours: ID3D11PixelShader,
     between: ID3D11SamplerState,
     plain: ID3D11RasterizerState,
     /// What a picture of the current size and layout goes through.
@@ -208,6 +261,9 @@ impl Straight {
             device.CreateVertexShader(bytes(&corners), None, Some(&mut vertex))?;
             let mut pixel = None;
             device.CreatePixelShader(bytes(&colours), None, Some(&mut pixel))?;
+            let full_colours = compile(FULL_COLOURS, s!("ps_4_0"))?;
+            let mut full_pixel = None;
+            device.CreatePixelShader(bytes(&full_colours), None, Some(&mut full_pixel))?;
 
             // Read between the pixels, and up to the edges.
             let sampler = D3D11_SAMPLER_DESC {
@@ -243,6 +299,7 @@ impl Straight {
                 target: None,
                 corners: vertex.ok_or_else(none)?,
                 colours: pixel.ok_or_else(none)?,
+                full_colours: full_pixel.ok_or_else(none)?,
                 between: between.ok_or_else(none)?,
                 plain: plain.ok_or_else(none)?,
                 made: None,
@@ -256,20 +313,22 @@ impl Straight {
     }
 
     /// Draws the picture in `sample`, of which `shown` pixels across and
-    /// down are to be seen, over the whole of the window, and shows it.
-    /// Nothing is waited for.
+    /// down are to be seen, over the whole of the window, and shows it. With
+    /// `full`, the picture in it is twice as high and has a colour for every
+    /// pixel. Nothing is waited for.
     pub fn show(
         &mut self,
         device: &ID3D11Device,
         sample: &IMFSample,
         shown: (usize, usize),
+        full: bool,
     ) -> windows::core::Result<()> {
         let shown = (u32::try_from(shown.0).unwrap_or(0), u32::try_from(shown.1).unwrap_or(0));
         // SAFETY: reading the sample the decoder just gave.
         let (source, slice, laid) = unsafe { texture_of(sample) }?;
         let turns = self.turns.clone();
         let _turn = Turn::take(turns.as_ref());
-        if self.draw(device, &source, slice, laid, shown)? {
+        if self.draw(device, &source, slice, laid, shown, full)? {
             // At once: the newest picture replaces one not shown yet.
             // SAFETY: a plain call into the chain, which has its picture.
             unsafe { self.chain.Present(0, self.present) }.ok()?;
@@ -287,6 +346,7 @@ impl Straight {
         slice: u32,
         laid: (u32, u32, DXGI_FORMAT),
         shown: (u32, u32),
+        full: bool,
     ) -> windows::core::Result<bool> {
         if self.made.as_ref().is_none_or(|made| made.shown != shown || made.laid != laid) {
             self.made = Some(make(device, shown, laid)?);
@@ -341,7 +401,7 @@ impl Straight {
             commands.IASetInputLayout(None);
             commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             commands.VSSetShader(&self.corners, None);
-            commands.PSSetShader(&self.colours, None);
+            commands.PSSetShader(if full { &self.full_colours } else { &self.colours }, None);
             commands.PSSetConstantBuffers(0, Some(&[Some(made.sizes.clone())]));
             commands.PSSetSamplers(0, Some(&[Some(self.between.clone())]));
             commands.PSSetShaderResources(
@@ -597,9 +657,14 @@ mod tests {
                 planes.extend(&colour(x, y)[1..]);
             }
         }
+        textured(device, 64, &planes)
+    }
+
+    /// `planes` on the card, 64 pixels across and `height` down.
+    fn textured(device: &ID3D11Device, height: u32, planes: &[u8]) -> ID3D11Texture2D {
         let wanted = D3D11_TEXTURE2D_DESC {
             Width: 64,
-            Height: 64,
+            Height: height,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_NV12,
@@ -620,6 +685,24 @@ mod tests {
         unsafe { device.CreateTexture2D(&wanted, Some(&first), Some(&mut texture)) }
             .expect("a texture with a picture in it");
         texture.expect("the texture")
+    }
+
+    /// Stripes one pixel wide, red and blue, 64 by 64 with a colour for
+    /// every pixel, in an ordinary picture twice as high.
+    fn stripes(device: &ID3D11Device) -> ID3D11Texture2D {
+        const RED: [u8; 3] = [81, 90, 240];
+        const BLUE: [u8; 3] = [41, 240, 110];
+        let plane = |part: usize| -> Vec<u8> {
+            (0..64 * 64).map(|at| if at % 2 == 0 { RED[part] } else { BLUE[part] }).collect()
+        };
+        let [mut luma, mut blue, mut red] = [Vec::new(), Vec::new(), Vec::new()];
+        assert!(crate::full::pack(
+            (64, 64),
+            [&plane(0), &plane(1), &plane(2)],
+            [&mut luma, &mut blue, &mut red]
+        ));
+        luma.extend(blue.iter().zip(&red).flat_map(|(&blue, &red)| [blue, red]));
+        textured(device, 128, &luma)
     }
 
     /// The pixel `at` of what `straight` drew last, before it is shown.
@@ -662,6 +745,7 @@ mod tests {
         unsafe {
             compile(CORNERS, s!("vs_4_0")).expect("the program that places the corners");
             compile(COLOURS, s!("ps_4_0")).expect("the program that makes the colours");
+            compile(FULL_COLOURS, s!("ps_4_0")).expect("the one for a colour for every pixel");
             let wrong = compile("float4 main() : SV_Target { return nothing; }", s!("ps_4_0"))
                 .expect_err("a program that means nothing");
             assert!(wrong.message().contains("nothing"), "{}", wrong.message());
@@ -713,7 +797,7 @@ mod tests {
         // The 48 rows that show are drawn over the 64 of the pane: red on
         // the left and blue on the right down to the last row, and nothing
         // of the green padding.
-        assert!(straight.draw(&device, &source, 0, laid, (64, 48)).expect("a drawing"));
+        assert!(straight.draw(&device, &source, 0, laid, (64, 48), false).expect("a drawing"));
         for y in [0, 31, 63] {
             let (left, right) =
                 (pixel(&device, &straight, (8, y)), pixel(&device, &straight, (56, y)));
@@ -723,13 +807,25 @@ mod tests {
         // SAFETY: a plain call into the chain, which has its picture.
         unsafe { straight.chain.Present(0, straight.present) }.ok().expect("the picture shown");
 
+        // One with a colour for every pixel, in stripes one pixel wide, in
+        // a picture twice as high: each has its own, up to the edges.
+        let striped = stripes(&device);
+        let tall = (64, 128, DXGI_FORMAT_NV12);
+        assert!(straight.draw(&device, &striped, 0, tall, (64, 64), true).expect("a drawing"));
+        for at in [(0, 0), (30, 31), (62, 63)] {
+            let (even, odd) =
+                (pixel(&device, &straight, at), pixel(&device, &straight, (at.0 + 1, at.1)));
+            assert!(close_to(even, [255, 0, 0]), "{even:?} at {at:?}");
+            assert!(close_to(odd, [0, 0, 255]), "{odd:?} beside {at:?}");
+        }
+
         // A pane of another size is drawn on at that size.
         // SAFETY: the pane made above, made smaller.
         unsafe {
             SetWindowPos(pane, None, 0, 0, 32, 20, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
                 .expect("a smaller pane");
         }
-        assert!(straight.draw(&device, &source, 0, laid, (64, 48)).expect("a drawing"));
+        assert!(straight.draw(&device, &source, 0, laid, (64, 48), false).expect("a drawing"));
         assert_eq!(straight.target.as_ref().map(|(_, size)| *size), Some((32, 20)));
         assert!(close_to(pixel(&device, &straight, (4, 19)), [255, 0, 0]));
         assert!(close_to(pixel(&device, &straight, (28, 0)), [0, 0, 255]));
@@ -739,11 +835,13 @@ mod tests {
         // Pictures of another layout than the card's programs read are
         // turned down, and a pane that is gone has nothing drawn on it.
         let other = (64, 64, DXGI_FORMAT_R8G8B8A8_UNORM);
-        assert!(straight.draw(&device, &source, 0, other, (64, 48)).is_err());
+        assert!(straight.draw(&device, &source, 0, other, (64, 48), false).is_err());
         // SAFETY: the two windows made above, closed once.
         unsafe {
             DestroyWindow(pane).expect("the pane closed");
-            assert!(!straight.draw(&device, &source, 0, laid, (64, 48)).expect("no drawing"));
+            assert!(
+                !straight.draw(&device, &source, 0, laid, (64, 48), false).expect("no drawing")
+            );
             DestroyWindow(around).expect("the window closed");
         }
     }

@@ -12,7 +12,8 @@ use super::{tunnel, widgets};
 use crate::{
     input::{HAS_POINTER, MOUSE_SPEEDS, Shortcut},
     settings::{
-        CODECS, Capture, Decoder, FRAME_RATES, Look, RESOLUTIONS, SCALES, Settings, codec_name,
+        CODECS, Capture, Decoder, FRAME_RATES, FULL_COLOUR, Look, RESOLUTIONS, SCALES, Settings,
+        codec_name,
     },
     state::TunnelForm,
     theme,
@@ -437,6 +438,15 @@ pub fn picture(
         row(ui, "Adaptive bitrate", about, SWITCH_WIDTH, |ui| {
             widgets::switch(ui, &mut settings.adaptive_bitrate, "Adaptive bitrate");
         });
+
+        if FULL_COLOUR {
+            let about = "Every pixel keeps its own colour, for sharp coloured text. Only from a PC \
+                         shared by Leto itself. Takes more of the network and of both graphics \
+                         cards. Counts from the next stream.";
+            row(ui, "Full colour (4:4:4)", about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut settings.full_colour, "Full colour (4:4:4)");
+            });
+        }
 
         // A browser decodes as it sees fit, and gets H.264 from the bridge.
         if DESKTOP {

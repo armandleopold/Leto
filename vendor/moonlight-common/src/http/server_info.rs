@@ -168,6 +168,13 @@ pub struct ServerInfoResponse {
     ///
     /// [`ControlPacket::LetoPace`]: crate::stream::proto::control::packet::ControlPacket::LetoPace
     pub leto_bitrate: bool,
+    /// Leto Extension
+    ///
+    /// Leto's own host sends pictures with a colour for every pixel, laid
+    /// out in pictures twice as high that every decoder takes, to a client
+    /// that launches with `letoFullColour=1`
+    /// (`<LetoFullColour>1</LetoFullColour>`).
+    pub leto_full_colour: bool,
     pub foundation_app_list_etag: Option<String>,
 }
 
@@ -310,6 +317,11 @@ impl TextResponse for ServerInfoResponse {
         // <LetoBitrate> (Leto Extension)
         if self.leto_bitrate {
             body_writer.write_str("<LetoBitrate>1</LetoBitrate>")?;
+        }
+
+        // <LetoFullColour> (Leto Extension)
+        if self.leto_full_colour {
+            body_writer.write_str("<LetoFullColour>1</LetoFullColour>")?;
         }
 
         // close root
@@ -465,6 +477,9 @@ impl FromStr for ServerInfoResponse {
             leto_bitrate: root
                 .children()
                 .any(|child| child.has_tag_name("LetoBitrate") && child.text() == Some("1")),
+            leto_full_colour: root
+                .children()
+                .any(|child| child.has_tag_name("LetoFullColour") && child.text() == Some("1")),
         })
     }
 }

@@ -318,6 +318,9 @@ pub struct Choices {
     /// The bit rate follows the network: `bitrate_kbps` is then the most
     /// it reaches, and it goes down before the pictures stutter.
     pub adaptive_bitrate: bool,
+    /// Every pixel comes with its own colour (4:4:4), from a PC that sends
+    /// that in a way every graphics card decodes: Leto's own host.
+    pub full_colour: bool,
     /// The network the shell itself is on, when it knows and the engine
     /// does not: a browser on a phone, whose engine runs on another
     /// computer. `None`: the engine finds out.
@@ -333,6 +336,7 @@ impl Default for Choices {
             sound_on_pc: false,
             codecs: Codecs::default(),
             adaptive_bitrate: true,
+            full_colour: false,
             link: None,
         }
     }
@@ -550,6 +554,27 @@ pub fn bitrate_for(width: u32, height: u32, fps: u32) -> u32 {
     bitrate.clamp(2_000, BITRATES_KBPS.1)
 }
 
+/// The same for a stream in full colour. There are twice the samples in a
+/// picture, and colour changes less than brightness: half as much again.
+pub fn full_colour_bitrate_for(width: u32, height: u32, fps: u32) -> u32 {
+    let plain = bitrate_for(width, height, fps);
+    (plain + plain / 2).min(BITRATES_KBPS.1)
+}
+
+/// Whether a picture of `width` by `height` in full colour can be sent in
+/// `codec`: it goes as a picture twice as high, which has to stay within
+/// what the codec, and the encoders and decoders of graphics cards, take.
+pub const fn full_colour_fits(codec: Codec, width: u32, height: u32) -> bool {
+    let (most_across, most_down, most_pixels) = match codec {
+        // Level 5.2: 36,864 squares of 16 by 16.
+        Codec::H264 => (4096, 4096, 36_864 * 256),
+        // Level 6 and its like.
+        Codec::H265 | Codec::Av1 => (8192, 8192, 8192 * 4320),
+    };
+    let down = height as u64 * 2;
+    width <= most_across && down <= most_down && width as u64 * down <= most_pixels
+}
+
 /// The camera a PC takes from the device that watches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraOffer {
@@ -684,6 +709,18 @@ mod tests {
     }
 
     #[test]
+    fn full_colour_takes_a_picture_twice_as_high_and_half_as_much_again() {
+        assert_eq!(full_colour_bitrate_for(1920, 1080, 60), 30_000);
+        assert_eq!(full_colour_bitrate_for(8000, 8000, 60), BITRATES_KBPS.1);
+        assert!(full_colour_fits(Codec::H264, 1920, 1200));
+        assert!(!full_colour_fits(Codec::H264, 3840, 2160));
+        for codec in [Codec::H265, Codec::Av1] {
+            assert!(full_colour_fits(codec, 3840, 2160));
+            assert!(!full_colour_fits(codec, 2560, 4320));
+        }
+    }
+
+    #[test]
     fn a_request_survives_being_written_down() {
         let requests = [
             Request::Search,
@@ -708,6 +745,7 @@ mod tests {
                     sound_on_pc: true,
                     codecs: Codecs::of(Codec::H265).with(Codec::H264),
                     adaptive_bitrate: false,
+                    full_colour: true,
                     link: Some(Link { kind: LinkKind::Cellular, speed_kbps: Some(10_000) }),
                 },
             },
