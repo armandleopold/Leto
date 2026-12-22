@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/armandleopold/Leto/compare/v0.2.0...v0.2.1) (2026-12-22)
+
+
+### Bug fixes
+
+* lose no packet on Windows as a wait for one ends ([#145](https://github.com/armandleopold/Leto/issues/145)) ([f2d1773](https://github.com/armandleopold/Leto/commit/f2d1773f76325ae63b1e638388b824caa872c000))
+
 ## [0.2.0](https://github.com/armandleopold/Leto/compare/v0.1.3...v0.2.0) (2026-12-22)
 
 
