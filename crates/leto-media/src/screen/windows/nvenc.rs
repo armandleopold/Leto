@@ -89,8 +89,14 @@ const fn spoken(codec: Codec) -> u32 {
     if matches!(codec, Codec::Av1) { WORDS_12 } else { WORDS_11 }
 }
 
-/// How long the card may take over one picture. Apollo waits as long.
-const ENCODED_WITHIN: u32 = 100;
+/// How long the card may take over one picture, in milliseconds. Apollo
+/// waits a tenth of that, which a game that fills the card is enough to
+/// pass: a picture that comes late is better than an encoder started again.
+const ENCODED_WITHIN: u32 = 1000;
+
+/// An encoder that made so many pictures works: when one is late after
+/// them, the card had too much to do.
+pub const SETTLED: u64 = 60;
 
 /// The codecs, a way of using them that is left to the encoder or named,
 /// and the fastest of the presets, as the header names them.
@@ -784,6 +790,8 @@ pub struct Encoder {
     /// A picture was given to the card and not read back from it: the
     /// card may still be at it, and what it says next is about that one.
     spoilt: bool,
+    /// The card did not encode a picture in time.
+    late: bool,
     /// The card itself, which the driver works on for as long as the
     /// encoder lasts: Apollo keeps its hold on it too.
     _card: ID3D11Device,
@@ -833,6 +841,7 @@ impl Encoder {
             taken: Vec::new(),
             ready: None,
             spoilt: false,
+            late: false,
             _card: device.clone(),
         };
         // What was begun is undone when `encoder` is dropped.
@@ -1111,6 +1120,7 @@ impl Encoder {
             self.spoilt = true;
 
             if self.signals && WaitForSingleObject(self.done, ENCODED_WITHIN) != WAIT_OBJECT_0 {
+                self.late = true;
                 return Err(Error::Screen(format!(
                     "the card of NVIDIA did not encode a picture within {ENCODED_WITHIN} ms"
                 )));
@@ -1144,6 +1154,13 @@ impl Encoder {
     pub fn take(&mut self) -> Option<(bool, &[u8])> {
         let whole = self.ready.take()?;
         Some((whole, &self.taken))
+    }
+
+    /// Whether this encoder worked, and stopped only because the card had
+    /// too much else to do: another one may well work.
+    pub const fn overtaken(&self) -> bool {
+        // The late picture is counted too.
+        self.late && self.number > SETTLED
     }
 
     /// Whether a picture is ready to be taken.
@@ -1880,7 +1897,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_the_card_never_signals_is_given_up_after_a_tenth_of_a_second() {
+    fn a_picture_the_card_never_signals_is_given_up_after_a_second() {
         let (encoder, device) = stood_in(Plan { late: Some(2), ..Plan::WORKS }, &ASKED);
         let mut encoder = encoder.expect("an encoder");
         let picture = blank(&device, ASKED.width, ASKED.height).expect("a picture");
@@ -1893,10 +1910,10 @@ mod tests {
             .encode(Input::OnCard(&picture), false)
             .expect_err("a picture the card never said it had encoded");
         let waited = given.elapsed();
-        assert!(error.to_string().contains("within 100 ms"), "{error}");
+        assert!(error.to_string().contains("within 1000 ms"), "{error}");
         // Windows may end a wait a little before its time: half of it is enough
         // to tell a wait from none.
-        assert!(waited >= Duration::from_millis(50), "given up after {waited:?}");
+        assert!(waited >= Duration::from_millis(500), "given up after {waited:?}");
         assert!(!encoder.has_one(), "nothing is taken of it");
         // It was not read, and its picture is no longer mapped.
         let calls = stand_in::told().calls;

@@ -73,7 +73,12 @@ mod desktop {
             move || ctx.request_repaint()
         });
         // And so is a gesture on the touchpad.
-        leto_system::touchpad::set_wake(move || ctx.request_repaint());
+        leto_system::touchpad::set_wake({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
+        // And the system turning its apps light or dark is seen at once.
+        leto_system::look::watch(move || ctx.request_repaint());
     }
 
     /// Leaves every key to the stream, the system's shortcuts too, or gives

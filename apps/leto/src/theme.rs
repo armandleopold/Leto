@@ -169,6 +169,17 @@ pub fn apply(ctx: &egui::Context) {
     NIGHT_ONLY.set(false);
 }
 
+/// Has egui told what the system's own setting is, where Leto reads it
+/// itself, rather than what the window last heard of it.
+pub fn hear(input: &mut egui::RawInput) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(dark) = leto_system::look::dark() {
+        input.system_theme = Some(if dark { Theme::Dark } else { Theme::Light });
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = input;
+}
+
 /// Wears the look the system asks for, from this frame on: called as each
 /// frame starts, before anything is painted. With `night_only`, for a
 /// stream, the look is the one of the night whatever the system asks for.
