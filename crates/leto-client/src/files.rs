@@ -128,11 +128,6 @@ fn new_batch() -> u64 {
 }
 
 impl LetoApi {
-    /// Whether the PC takes files.
-    pub(crate) fn takes_files(&self) -> bool {
-        self.offer().files
-    }
-
     /// Puts `outgoing` on the PC, one after the other, telling `progress`
     /// how far it got; `progress` stops them by returning false. Returns
     /// where each went.

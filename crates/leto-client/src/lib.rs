@@ -1067,14 +1067,19 @@ impl Client {
     /// The camera a paired host takes from this device, when it takes one.
     /// No Sunshine or Apollo does. Blocks for a few seconds at most.
     pub fn camera_offer(&self, id: &HostId) -> Result<Option<engine::CameraOffer>, Error> {
-        Ok(self.leto_api(id)?.camera_offer())
+        Ok(self.return_offer(id)?.camera)
     }
 
     /// What a paired host takes from this device on Leto's own API: its
     /// camera, and its microphone when the host takes none inside a stream.
     /// Blocks for a few seconds at most.
     pub fn return_offer(&self, id: &HostId) -> Result<ReturnOffer, Error> {
-        Ok(self.leto_api(id)?.offer())
+        match self.leto_api(id) {
+            Ok(api) => Ok(api.offer()),
+            // A PC on one of the last ports has no room above it for that API.
+            Err(Error::Camera(CameraRefusal::NotTaken)) => Ok(ReturnOffer::default()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Asks a paired host to take the microphone of this device on Leto's
@@ -1109,7 +1114,7 @@ impl Client {
         outgoing: &[files::Outgoing],
         progress: &mut dyn FnMut(&files::Progress) -> bool,
     ) -> Result<Vec<String>, Error> {
-        if !self.leto_api(id)?.takes_files() {
+        if !self.return_offer(id)?.files {
             return Err(Error::Files(files::FilesRefusal::NotTaken));
         }
         self.leto_api_with(id, Some(FILES_PATIENCE))?.send_files(outgoing, progress)
