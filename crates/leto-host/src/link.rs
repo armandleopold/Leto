@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use leto_core::model::Pin;
+use leto_core::{invite::Invitation, model::Pin};
 use leto_system::pipe::{self, Connection, Listener};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -50,6 +50,10 @@ pub enum Ask {
     Forget { key: String },
     /// The stream of the device known as `key` ends.
     EndStream { key: String },
+    /// One device may pair by a QR code: see `desktop::Shared::invite`.
+    Invite,
+    /// The QR code is no longer shown, and no longer works.
+    Withdraw,
 }
 
 impl fmt::Debug for Ask {
@@ -72,6 +76,8 @@ impl fmt::Debug for Ask {
             Self::EndStream { key } => {
                 formatter.debug_struct("EndStream").field("key", key).finish()
             }
+            Self::Invite => formatter.write_str("Invite"),
+            Self::Withdraw => formatter.write_str("Withdraw"),
         }
     }
 }
@@ -106,6 +112,10 @@ pub struct Running {
     pub outcome: Option<Outcome>,
     /// The devices paired with it.
     pub devices: Vec<PairedDevice>,
+    /// Whether a device can pair by the QR code made last. A host of an
+    /// earlier version makes none.
+    #[serde(default)]
+    pub invites: bool,
 }
 
 impl Running {
@@ -120,6 +130,7 @@ impl Running {
             asking: host.asking(),
             outcome: host.outcome(),
             devices: host.devices(),
+            invites: host.invites(),
         }
     }
 }
@@ -128,6 +139,14 @@ impl Running {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {
     pub done: bool,
+}
+
+/// What a device pairs by, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Invited {
+    invitation: Option<Invitation>,
+    #[serde(default)]
+    why: String,
 }
 
 /// A host as it answers through the link, from its start.
@@ -186,6 +205,17 @@ impl Served {
             (Ask::EndStream { key }, Some(shared)) => {
                 shared.host().end_stream_of(&key);
                 done(true)
+            }
+            (Ask::Invite, Some(shared)) => to_line(&match shared.invite() {
+                Ok(invitation) => Invited { invitation: Some(invitation), why: String::new() },
+                Err(error) => Invited { invitation: None, why: error.to_string() },
+            }),
+            (Ask::Withdraw, Some(shared)) => {
+                shared.host().withdraw_invitation();
+                done(true)
+            }
+            (Ask::Invite, None) => {
+                to_line(&Invited { invitation: None, why: "the host is not running".to_owned() })
             }
             // Nothing to change before the host runs.
             (_, None) => done(false),
@@ -315,6 +345,25 @@ impl Link {
         self.ask::<Done>(&Ask::EndStream { key: key.to_owned() }).map(drop)
     }
 
+    /// Lets one device pair by the QR code that holds the answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`], and when the PC is on no network.
+    pub fn invite(&self) -> io::Result<Invitation> {
+        let Invited { invitation, why } = self.ask(&Ask::Invite)?;
+        invitation.ok_or_else(|| io::Error::other(why))
+    }
+
+    /// The QR code is no longer shown: it no longer works.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn withdraw_invitation(&self) -> io::Result<()> {
+        self.ask::<Done>(&Ask::Withdraw).map(drop)
+    }
+
     fn ask<T: DeserializeOwned>(&self, ask: &Ask) -> io::Result<T> {
         let mut connection = pipe::connect(&self.at)?;
         connection.set_patience(Some(PATIENCE))?;
@@ -342,6 +391,8 @@ mod tests {
             Ask::Forget { key: "ab12".to_owned() },
             Ask::EndStream { key: "ab12".to_owned() },
             Ask::Refuse { number: 4 },
+            Ask::Invite,
+            Ask::Withdraw,
         ];
         for ask in asks {
             let line = to_line(&ask);
@@ -365,6 +416,7 @@ mod tests {
                 name: "Salon".to_owned(),
                 streaming: true,
             }],
+            invites: true,
         });
         for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {
             assert_eq!(serde_json::from_str::<Status>(&to_line(&status)).expect("read"), status);

@@ -46,6 +46,7 @@ use leto_core::model::{DEFAULT_HOST_PORT, LETO_HOST_PORT};
 pub use leto_core::{
     engine::{self, StartStep},
     input,
+    invite::Invitation,
     model::{
         AppSummary, Encrypted, HostId, HostKind, HostSummary, Pin, Reachability, TunnelSummary,
         VoiceCoding, join_address, parse_address,
@@ -57,7 +58,7 @@ use moonlight_common::{
     high::std::MoonlightHost,
     http::{
         ClientIdentifier, ClientSecret, ServerIdentifier,
-        pair::{PairPin, PairingCryptoBackend},
+        pair::{HashAlgorithm, Invited, PairPin, PairingCryptoBackend},
         server_info::ApolloPermissions,
     },
     stream::{AesIv, AesKey},
@@ -136,6 +137,10 @@ pub enum Error {
     PairingBusy,
     #[error("the PC refused the pairing")]
     PairingFailed,
+    #[error("the QR code was used already, or is too old")]
+    InvitationOver,
+    #[error("a PC answered, but not the one that shows the QR code")]
+    OtherHost,
     #[error("this device is not paired with the PC")]
     NotPaired,
     #[error("Leto does not know this PC")]
@@ -226,6 +231,7 @@ impl From<ProtocolError> for Error {
             ProtocolError::PairingFailedWrongPin => Self::WrongPin,
             ProtocolError::PairingFailedAlreadyInProgress => Self::PairingBusy,
             ProtocolError::PairingFailed => Self::PairingFailed,
+            ProtocolError::PairingFailedOtherHost => Self::OtherHost,
             ProtocolError::Unauthenticated
             | ProtocolError::NotPaired
             | ProtocolError::StatusCode { code: 401, .. } => Self::NotPaired,
@@ -649,20 +655,98 @@ impl Client {
     /// Pairs with a host. Blocks until the person has typed `pin` on the
     /// host, which can take a while, or until the host gives up waiting.
     pub fn pair(&self, id: &HostId, pin: Pin) -> Result<HostSummary, Error> {
+        let handle = self.pair_by(id, pin, None)?;
+        self.paired(id, handle)
+    }
+
+    /// Finds the PC that shows the QR code this device read, wherever it
+    /// answers, and pairs with it: nobody types anything. A PC that shows
+    /// another certificate than the one of the code is never paired with.
+    pub fn join(&self, invitation: &Invitation) -> Result<HostSummary, Error> {
+        log::info!("read the QR code of {}", invitation.name);
+        let addresses = invitation
+            .addresses
+            .iter()
+            .map(|address| (address.to_string(), invitation.port))
+            .collect();
+        let mut other = false;
+        let mut found = None;
+        for answer in self.ask_every_way(addresses) {
+            match answer {
+                Ok(answer) if answer.summary.id.0.eq_ignore_ascii_case(&invitation.id) => {
+                    found = Some(self.record(answer));
+                    break;
+                }
+                // The same address on another network leads to another PC.
+                Ok(_) => other = true,
+                Err(error) => log::debug!("one address of the QR code: {error}"),
+            }
+        }
+        let summary = found.ok_or(if other { Error::OtherHost } else { Error::Offline })?;
+        if summary.paired && self.shown_by(&summary.id)? == Some(invitation.fingerprint) {
+            log::info!("{} knows this device already", self.for_log(&summary.id));
+            if let Some(entry) = self.lock().get_mut(&summary.id) {
+                entry.saved = true;
+            }
+            self.persist()?;
+            return Ok(summary);
+        }
+
+        let invited = Invited { secret: &invitation.secret, fingerprint: invitation.fingerprint };
+        let handle = self.pair_by(&summary.id, invitation.pin, Some(&invited))?;
+        self.paired(&summary.id, handle)
+    }
+
+    /// The SHA-256 of the certificate of a host this device is paired with.
+    fn shown_by(&self, id: &HostId) -> Result<Option<[u8; 32]>, Error> {
+        let certificate = self.lock().get(id).and_then(|entry| entry.certificate.clone());
+        let Some(certificate) = certificate else { return Ok(None) };
+        let mut sum = [0; 32];
+        RustCryptoBackend.hash(
+            HashAlgorithm::Sha256,
+            parse_pem(&certificate)?.contents(),
+            &mut sum,
+        )?;
+        Ok(Some(sum))
+    }
+
+    /// The exchange itself. The handle that paired is given back.
+    fn pair_by(
+        &self,
+        id: &HostId,
+        pin: Pin,
+        invited: Option<&Invited<'_>>,
+    ) -> Result<Arc<Host>, Error> {
         let handle = self.handle(id)?;
         log::info!("pairing with {}", self.for_log(id));
         let [a, b, c, d] = pin.digits();
         let pin = PairPin::new(a, b, c, d).expect("a Pin holds four digits below ten");
 
-        handle
-            .pair(&self.identifier, &self.secret, device_name(), pin, RustCryptoBackend)
-            .map_err(|error| match error {
-                // The first request waits for the PIN, so a timeout means
-                // nobody typed it.
-                ProtocolError::ConnectionTimeout => Error::PinTimeout,
-                other => Error::from(other),
-            })?;
+        let result = handle.pair(
+            &self.identifier,
+            &self.secret,
+            device_name(),
+            pin,
+            invited,
+            RustCryptoBackend,
+        );
+        result.map(|()| handle).map_err(|error| match (error, invited) {
+            // The first request waits for the PIN, so a timeout means nobody
+            // typed it.
+            (ProtocolError::ConnectionTimeout, None) => Error::PinTimeout,
+            // A code used already, too old, or not the last one made: Leto's
+            // own host says 503, and Apollo goes on as if a wrong PIN had
+            // been typed.
+            (
+                ProtocolError::StatusCode { code: 503, .. } | ProtocolError::PairingFailedWrongPin,
+                Some(_),
+            ) => Error::InvitationOver,
+            (error, _) => Error::from(error),
+        })
+    }
 
+    /// Keeps a host this device has just paired with, through `handle`.
+    fn paired(&self, id: &HostId, handle: Arc<Host>) -> Result<HostSummary, Error> {
         let (_, _, server) = handle.identity().ok_or(Error::PairingFailed)?;
         // A paired device is told the address of the PC's network card.
         let card = handle

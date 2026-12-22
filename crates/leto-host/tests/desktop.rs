@@ -15,10 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use leto_client::{Client, Counter, Ended, HostSummary, Pin, StreamSettings};
+use leto_client::{Client, Counter, Ended, Error, HostSummary, Pin, StreamSettings};
 use leto_core::{
     engine::{Codec, Codecs},
     input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
+    invite::Invitation,
 };
 use leto_host::{
     desktop::{self, Controlled, DESKTOP, Shared, Sharing},
@@ -930,4 +931,117 @@ fn an_app_set_up_while_the_pc_is_shared_is_listed() {
     fs::write(&file, r#"{ "apps": [ { "name": "Desktop" } ] }"#).unwrap();
     let again = Client::open(&settings.0).unwrap();
     assert_eq!(titles(&again), ["Desktop"]);
+}
+
+/// The invitation of `shared` as a device of these tests can use it: they
+/// share on this very computer only.
+fn invited_by(shared: &Shared) -> Invitation {
+    let mut invitation: Invitation = shared.invite().unwrap().to_string().parse().unwrap();
+    assert!(!invitation.addresses.is_empty());
+    invitation.addresses = vec!["127.0.0.1".parse().unwrap()];
+    invitation
+}
+
+#[test]
+fn a_device_that_reads_the_qr_code_pairs_without_anyone_typing_its_pin() {
+    let (folder, device) = (Folder::new("invite"), Folder::new("invite-device"));
+    let shared = share(&folder, free_port());
+    let client = Client::open(&device.0).unwrap();
+    assert!(!shared.host().invites());
+
+    let invitation = invited_by(&shared);
+    assert!(shared.host().invites());
+    let paired = client.join(&invitation).unwrap();
+
+    assert!(paired.paired);
+    assert_eq!(paired.id.0, shared.host().id());
+    assert!(shared.host().asking().is_none(), "nobody is asked for a PIN");
+    assert!(shared.host().outcome().unwrap().paired);
+    let devices = shared.host().devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].name, said_by_this_device());
+    assert!(!client.apps(&paired.id).unwrap().is_empty());
+
+    // Read again by the same device, it is the same PC: nothing to do.
+    assert!(!shared.host().invites());
+    assert!(client.join(&invitation).unwrap().paired);
+    assert_eq!(shared.host().devices().len(), 1);
+
+    // And it is kept, as any paired PC.
+    drop(client);
+    assert!(Client::open(&device.0).unwrap().hosts()[0].paired);
+}
+
+#[test]
+fn a_qr_code_works_once_and_no_longer_once_put_away_or_replaced() {
+    let (folder, first) = (Folder::new("once"), Folder::new("once-first"));
+    let second = Folder::new("once-second");
+    let shared = share(&folder, free_port());
+    let first = (Client::open(&first.0).unwrap(), first);
+    let second = (Client::open(&second.0).unwrap(), second);
+    let over = |result: Result<HostSummary, Error>| {
+        assert!(matches!(result, Err(Error::InvitationOver)), "{result:?}");
+    };
+
+    let used = invited_by(&shared);
+    first.0.join(&used).unwrap();
+    over(second.0.join(&used));
+
+    let replaced = invited_by(&shared);
+    let put_away = invited_by(&shared);
+    over(second.0.join(&replaced));
+    shared.host().withdraw_invitation();
+    over(second.0.join(&put_away));
+
+    // Too old.
+    let old = invited_by(&shared);
+    shared.host().invite(old.pin, &old.secret, Duration::ZERO);
+    over(second.0.join(&old));
+    assert_eq!(shared.host().devices().len(), 1);
+}
+
+#[test]
+fn a_qr_code_pairs_with_the_pc_that_shows_it_and_no_other() {
+    let (folder, device) = (Folder::new("other"), Folder::new("other-device"));
+    let shared = share(&folder, free_port());
+    let client = Client::open(&device.0).unwrap();
+
+    // The PC answers with another certificate than the one of the code: a
+    // machine that took its address, and its id. It gets no further.
+    let mut invitation = invited_by(&shared);
+    invitation.fingerprint[0] ^= 1;
+    let refused = client.join(&invitation);
+    assert!(matches!(refused, Err(Error::OtherHost)), "{refused:?}");
+    assert!(shared.host().devices().is_empty());
+
+    // Another PC altogether answers there.
+    let mut invitation = invited_by(&shared);
+    invitation.id = "7c9e6679-7425-40de-944b-e07fc1f90ae8".to_owned();
+    let refused = client.join(&invitation);
+    assert!(matches!(refused, Err(Error::OtherHost)), "{refused:?}");
+    assert!(shared.host().invites(), "it was not even asked");
+
+    // Nobody answers.
+    drop(shared);
+    let refused = client.join(&invitation);
+    assert!(matches!(refused, Err(Error::Offline)), "{refused:?}");
+}
+
+#[test]
+fn a_bad_proof_leaves_the_device_that_waits_for_its_pin_alone() {
+    let (folder, device) = (Folder::new("proof"), Folder::new("proof-device"));
+    let shared = share(&folder, free_port());
+    let waiting = ask_to_pair_as(shared.host(), "Pixel");
+    until(|| shared.host().asking().is_some(), "the device asks");
+    let number = shared.host().asking().unwrap().number;
+
+    let mut invitation = invited_by(&shared);
+    invitation.secret = "AAAAAAAAAAAAAAAAAAAAAA".to_owned();
+    let client = Client::open(&device.0).unwrap();
+    assert!(matches!(client.join(&invitation), Err(Error::InvitationOver)));
+
+    // The invitation is still good for the device that has the right one.
+    assert!(shared.host().invites());
+    assert_eq!(shared.host().asking().map(|asking| asking.number), Some(number));
+    drop(waiting);
 }

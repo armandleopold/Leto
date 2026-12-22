@@ -24,10 +24,13 @@ use egui::{
 };
 use leto_host::{
     apollo::{Apollo, Device, RIGHTS, Right},
-    pages::{Client, Error, Pages},
+    pages::{Client, Error, ONE_TIME_LASTS, Pages},
 };
 
-use super::card;
+use super::{
+    card,
+    invite::{Answer, Code, Host},
+};
 use crate::{
     settings::ClientIcon,
     theme,
@@ -43,6 +46,7 @@ enum Ask {
     Unpair(String),
     Disconnect(String),
     Pair { pin: String, name: String },
+    Invite(Sender<Answer>),
 }
 
 /// What Apollo's pages said last.
@@ -71,7 +75,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Session {
-    fn start(pages: Pages, ctx: egui::Context) -> Self {
+    fn start(pages: Pages, apollo: Apollo, ctx: egui::Context) -> Self {
         let (ask, asked) = mpsc::channel();
         let told = Arc::new(Mutex::new(Told::default()));
         thread::spawn({
@@ -97,6 +101,18 @@ impl Session {
                         Some(Ask::Pair { pin, name }) => {
                             pages.pair(&pin, &name).map(|was_awaited| paired = Some(was_awaited))
                         }
+                        Some(Ask::Invite(tell)) => match pages.invite(&apollo) {
+                            Ok(invitation) => {
+                                let _ = tell.send(Ok(invitation));
+                                Ok(())
+                            }
+                            Err(Error::SignedOut) => Err(Error::SignedOut),
+                            // Said where the QR code would be.
+                            Err(error) => {
+                                let _ = tell.send(Err(format!("{error}.")));
+                                Ok(())
+                            }
+                        },
                         None => Ok(()),
                     };
                     let asked_something = paired.is_some() || done.is_err();
@@ -198,6 +214,8 @@ pub struct Registered {
     /// The PIN a new device shows, and a name for it, as they are typed.
     pin: String,
     pin_name: String,
+    /// The QR code a device pairs by, on the page that pairs one.
+    code: Code,
 }
 
 impl Registered {
@@ -358,7 +376,7 @@ impl Registered {
                     }
                 }
                 Ask::Unpair(id) => told.clients.retain(|client| client.id != *id),
-                Ask::Disconnect(_) | Ask::Pair { .. } => {}
+                Ask::Disconnect(_) | Ask::Pair { .. } | Ask::Invite(_) => {}
             }
             drop(told);
             let _ = session.ask.send(ask);
@@ -367,12 +385,16 @@ impl Registered {
         gone
     }
 
-    /// The page that pairs one more device with Apollo, by the PIN the
-    /// device shows.
+    /// Called every frame. A code of Apollo's that left the screen cannot
+    /// be taken back: it ends by itself, within three minutes.
+    pub fn follow(&mut self, ctx: &egui::Context) {
+        self.code.follow(ctx);
+    }
+
+    /// The cards that pair one more device with Apollo: by the PIN the
+    /// device shows, and by the QR code this PC shows.
     pub fn pairing(&mut self, ui: &mut Ui, apollo: &Apollo) {
         self.tend();
-        widgets::title(ui, "Pair a device");
-        ui.add_space(8.0);
         card(ui, "Its PIN", |ui| {
             ui.add(
                 egui::Label::new(widgets::dim(
@@ -423,6 +445,20 @@ impl Registered {
             }
         });
         self.problem(ui);
+        // Only Apollo makes such a code, for whoever signed in.
+        let Some(session) = &self.session else { return };
+        let (heard, paired) = {
+            let told = lock(&session.told);
+            (told.heard, told.clients.iter().map(|client| client.id.clone()).collect())
+        };
+        // The devices there were before the code have to be known first.
+        if heard {
+            // Apollo does not say when a code was used: its new device does.
+            let host = Host { paired: &paired, invites: true, lasts: ONE_TIME_LASTS };
+            self.code.show(ui, &host, |told| {
+                let _ = session.ask.send(Ask::Invite(told));
+            });
+        }
     }
 
     /// Why the last thing asked of Apollo was not done, when it was not.
@@ -457,7 +493,7 @@ impl Registered {
             // at all.
             match Pages::sign_in(apollo, self.name.trim(), &self.password) {
                 Ok(pages) => {
-                    self.session = Some(Session::start(pages, ui.ctx().clone()));
+                    self.session = Some(Session::start(pages, apollo.clone(), ui.ctx().clone()));
                     self.refused = None;
                 }
                 Err(error) => {

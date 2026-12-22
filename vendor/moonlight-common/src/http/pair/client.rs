@@ -6,9 +6,9 @@ use crate::{
     http::{
         ClientIdentifier, ClientSecret, ServerIdentifier,
         pair::{
-            CHALLENGE_LENGTH, HashAlgorithm, PairPin, PairRequest, PairResponse,
-            PairingCryptoBackend, SALT_LENGTH, hash_algorithm_for_server,
-            phase1::{OfferedPin, PairPhase1Request},
+            CHALLENGE_LENGTH, HashAlgorithm, Invited, PairPin, PairRequest, PairResponse,
+            PairingCryptoBackend, SALT_LENGTH, apollo_proof, hash_algorithm_for_server, leto_proof,
+            phase1::{InvitedProof, OfferedPin, PairPhase1Request},
             phase2::PairPhase2Request,
             phase3::PairPhase3Request,
             phase4::PairPhase4Request,
@@ -68,6 +68,9 @@ pub struct ClientPairing<Crypto> {
     /// Leto: the PIN, given to a host that takes it (Leto's own host).
     pin: PairPin,
     offers_pin: bool,
+    /// Leto: the proof that the host invited this device, and the SHA-256
+    /// of the certificate the host then has to show.
+    invited: Option<(InvitedProof, [u8; 32])>,
 }
 
 #[derive(Debug)]
@@ -174,6 +177,7 @@ where
             crypto_backend: crypto_provider,
             pin,
             offers_pin: false,
+            invited: None,
         })
     }
 
@@ -182,6 +186,29 @@ where
     /// of typing its PIN. Never for another host: it travels in the clear.
     pub fn offer_pin(&mut self) {
         self.offers_pin = true;
+    }
+
+    /// Leto: pairs by an invitation of the host, Leto's own one or an Apollo.
+    /// The host proves to be the one that invited by its certificate.
+    pub fn be_invited(&mut self, invited: &Invited<'_>, by_leto: bool) -> Result<(), Error> {
+        let proof = if by_leto {
+            let certificate = self.client_identifier.to_pem().to_string();
+            InvitedProof::Leto(leto_proof(
+                &self.crypto_backend,
+                invited.secret,
+                &self.salt,
+                certificate.as_bytes(),
+            )?)
+        } else {
+            InvitedProof::Apollo(apollo_proof(
+                &self.crypto_backend,
+                &self.pin.to_string(),
+                &self.salt,
+                invited.secret,
+            )?)
+        };
+        self.invited = Some((proof, invited.fingerprint));
+        Ok(())
     }
 
     /// Handle the response after sending a request.
@@ -219,6 +246,20 @@ where
                     self.state = Some(State::Error);
                     return Err(Error::PairingFailed);
                 };
+
+                // Leto: another machine than the one that invited.
+                if let Some((_, fingerprint)) = &self.invited {
+                    let mut shown = [0u8; 32];
+                    self.crypto_backend.hash(
+                        HashAlgorithm::Sha256,
+                        server_certificate.contents(),
+                        &mut shown,
+                    )?;
+                    if shown != *fingerprint {
+                        self.state = Some(State::Error);
+                        return Err(Error::PairingFailedOtherHost);
+                    }
+                }
 
                 self.state = Some(State::SendPhase2 {
                     challenge,
@@ -429,6 +470,7 @@ where
                         device_name: self.device_name.clone(),
                         salt: self.salt,
                         offered_pin: self.offers_pin.then(|| OfferedPin(self.pin.to_string())),
+                        proof: self.invited.as_ref().map(|(proof, _)| proof.clone()),
                     }),
                 ))
             }
@@ -649,6 +691,7 @@ mod test {
                 client_certificate: Pem::from_str(PAIR_CLIENT_CERTIFICATE_PEM).unwrap(),
                 salt,
                 offered_pin: None,
+                proof: None,
             })),
         );
 

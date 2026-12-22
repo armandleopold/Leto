@@ -25,6 +25,8 @@ leto-system = { workspace = true }
 log = { workspace = true }
 # The name of this computer, which a shared PC is called by.
 gethostname = "1"
+# The addresses of this PC, for the QR code a device pairs by.
+if-addrs = "0.13"
 # A shared PC says on the network that it is there, as Sunshine and Apollo do.
 mdns-sd = "0.13"
 # The protocol of Sunshine and Apollo, host side: pairing arithmetic, the

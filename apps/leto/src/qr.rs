@@ -1,9 +1,11 @@
-//! Reading the QR code of a WireGuard file, as the WireGuard app and the
-//! servers that make such files show them: from the camera of this device,
-//! or from a picture of it.
+//! Reading a QR code, from the camera of this device or from a picture:
+//! the one of a WireGuard file, as the WireGuard app and the servers that
+//! make such files show them, and the one a PC shared by Leto shows to pair
+//! a device.
 //!
-//! Such a code holds the whole file, text as written: `[Interface]` with
-//! its private key, then `[Peer]`. What it holds never shows in a log.
+//! The first holds the whole file, text as written: `[Interface]` with its
+//! private key, then `[Peer]`. The second is in `leto_core::invite`. What
+//! either holds never shows in a log.
 
 use std::{
     path::Path,
@@ -11,16 +13,23 @@ use std::{
     thread,
 };
 
+use leto_core::invite::Invitation;
+
 /// Pictures wider or taller than this are halved until they are not: a QR
 /// code that fills a good part of the picture still reads, and a smaller
 /// picture reads sooner.
 const LARGEST_SIDE: usize = 1280;
+
+/// Said of a picture without a code.
+const NONE_FOUND: &str = "Leto found no QR code it could read in this picture.";
 
 /// What a look at a picture found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     /// The text of a WireGuard file.
     WireGuard(String),
+    /// What a PC shows to pair a device.
+    Invitation(Box<Invitation>),
     /// A QR code that holds something else.
     Other,
 }
@@ -113,7 +122,13 @@ fn read_once(grey: &Grey) -> Option<Found> {
         .map(|found| found.getText().to_owned())
     })
     .ok()??;
-    Some(if is_wireguard(&text) { Found::WireGuard(text) } else { Found::Other })
+    Some(if let Ok(invitation) = text.parse() {
+        Found::Invitation(Box::new(invitation))
+    } else if is_wireguard(&text) {
+        Found::WireGuard(text)
+    } else {
+        Found::Other
+    })
 }
 
 /// The text is a WireGuard file, as far as one can tell without trying it:
@@ -130,9 +145,9 @@ pub fn is_picture(path: &Path) -> bool {
     })
 }
 
-/// Reads the WireGuard file in the QR code of the picture at `path`, or
-/// says why it cannot, in words for the person.
-pub fn read_picture(path: &Path) -> Result<String, String> {
+/// Reads the QR code of the picture at `path`, if it shows one. Says why the
+/// picture itself cannot be read, in words for the person.
+pub fn read_picture(path: &Path) -> Result<Option<Found>, String> {
     let picture = image::ImageReader::open(path)
         .ok()
         .and_then(|reader| reader.with_guessed_format().ok())
@@ -141,7 +156,7 @@ pub fn read_picture(path: &Path) -> Result<String, String> {
     let picture = picture.to_luma8();
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     let grey = Grey { width, height, pixels: picture.into_raw() }.small_enough();
-    explain(read(&grey))
+    Ok(read(&grey))
 }
 
 /// The text of a WireGuard file found, or why there is none, in words for
@@ -149,8 +164,26 @@ pub fn read_picture(path: &Path) -> Result<String, String> {
 pub fn explain(found: Option<Found>) -> Result<String, String> {
     match found {
         Some(Found::WireGuard(text)) => Ok(text),
+        Some(Found::Invitation(_)) => {
+            Err("This QR code pairs a PC. Scan it from \u{201c}Add a PC\u{201d}.".to_owned())
+        }
         Some(Found::Other) => Err("This QR code holds no WireGuard file.".to_owned()),
-        None => Err("Leto found no QR code it could read in this picture.".to_owned()),
+        None => Err(NONE_FOUND.to_owned()),
+    }
+}
+
+/// The invitation of a PC found, or why there is none, in words for the
+/// person.
+pub fn invitation(found: Option<Found>) -> Result<Invitation, String> {
+    match found {
+        Some(Found::Invitation(invitation)) => Ok(*invitation),
+        Some(Found::WireGuard(_)) => Err("This QR code holds a WireGuard file. Scan it in the \
+                                          settings, under WireGuard tunnel."
+            .to_owned()),
+        Some(Found::Other) => Err("This QR code is not one of a PC. On the PC, in Leto, open \
+                                   \u{201c}Pair a device\u{201d}."
+            .to_owned()),
+        None => Err(NONE_FOUND.to_owned()),
     }
 }
 
@@ -323,6 +356,9 @@ mod tests {
                 .expect_err("another code is no file")
                 .contains("no WireGuard file")
         );
+        assert!(invitation(Some(Found::Other)).is_err_and(|why| why.contains("not one of a PC")));
+        let file = Some(Found::WireGuard(FILE.to_owned()));
+        assert!(invitation(file).is_err_and(|why| why.contains("WireGuard tunnel")));
         let blank = egui::ColorImage::new([640, 480], vec![egui::Color32::WHITE; 640 * 480]);
         assert_eq!(read(&Grey::of_colors(&blank)), None);
         assert!(explain(None).is_err());
@@ -350,7 +386,7 @@ mod tests {
         picture.save(&path).expect("the picture is written");
         assert!(is_picture(&path));
         assert!(!is_picture(&folder.join("wg0.conf")));
-        assert_eq!(read_picture(&path), Ok(FILE.to_owned()));
+        assert_eq!(read_picture(&path), Ok(Some(Found::WireGuard(FILE.to_owned()))));
 
         let text = folder.join("not-a-picture.png");
         std::fs::write(&text, "[Interface]").expect("the file is written");

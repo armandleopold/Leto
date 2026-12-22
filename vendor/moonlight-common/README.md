@@ -99,7 +99,14 @@ Each is marked with a comment that starts with `Leto:`.
   a later pairing went on with the earlier attempt's certificate, so its
   last step was refused ("The PC refused the pairing."). Tested against the
   stand-in host, which keeps attempts the same way.
-
+- `src/http/pair/mod.rs` (`Invited`, `apollo_proof`, `leto_proof`),
+  `src/http/pair/phase1.rs` (`InvitedProof`), `src/http/pair/client.rs`
+  (`be_invited`) and `src/high/std.rs` (`pair`): a pairing by the QR code a
+  host shows. The first request carries the proof that the device read the
+  code, as `otpauth` for Apollo's one-time PIN and as `letoinvite` for
+  Leto's own host, and the pairing stops when the host shows another
+  certificate than the one the code names. The step out of order above is
+  left out then toward Leto's own host.
 - `src/http/server_info.rs` (`leto_clipboard`) and `src/high/std.rs`
   (`shares_clipboard`): Leto's own host says with
   `<LetoClipboard>1</LetoClipboard>` in its `serverinfo` that it shares its

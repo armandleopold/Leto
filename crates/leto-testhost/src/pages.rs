@@ -22,7 +22,9 @@ use std::{
     time::Duration,
 };
 
+use leto_core::model::Pin;
 use leto_host::apollo::{Apollo, EVERY_RIGHT};
+use ring::rand::{SecureRandom, SystemRandom};
 use rustls::{
     ServerConfig, ServerConnection, StreamOwned,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer},
@@ -44,7 +46,11 @@ struct Kept {
     /// The PIN a device is showing, and the PINs and names that were typed.
     awaited: Mutex<Option<String>>,
     typed: Mutex<Vec<(String, String)>>,
+    /// Told of every one-time PIN that is made, with its passphrase.
+    one_time: Mutex<Option<OneTime>>,
 }
+
+type OneTime = Box<dyn Fn(Pin, &str) + Send>;
 
 /// Apollo's pages, for as long as it lives.
 pub struct ApolloPages {
@@ -77,6 +83,7 @@ impl ApolloPages {
             disconnected: Mutex::new(Vec::new()),
             awaited: Mutex::new(None),
             typed: Mutex::new(Vec::new()),
+            one_time: Mutex::new(None),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::spawn({
@@ -123,6 +130,13 @@ impl ApolloPages {
     /// A device is showing `pin` and waits for it to be typed here.
     pub fn await_pin(&self, pin: &str) {
         *lock(&self.kept.awaited) = Some(pin.to_owned());
+    }
+
+    /// Tells `to` of every one-time PIN that is asked for from now on, with
+    /// its passphrase: the host has to pair with it. Without it, there is
+    /// none.
+    pub fn give_one_time_pins_to(&self, to: impl Fn(Pin, &str) + Send + 'static) {
+        *lock(&self.kept.one_time) = Some(Box::new(to));
     }
 
     /// The PINs that were typed, each with the name given to its device.
@@ -290,6 +304,28 @@ fn answer(stream: TcpStream, tls: &Arc<ServerConfig>, kept: &Kept) -> io::Result
             let awaited = lock(&kept.awaited).take_if(|awaited| *awaited == pin).is_some();
             lock(&kept.typed).push((pin, name));
             (200, None, json!({ "status": awaited }).to_string())
+        }
+        ("POST", "/api/otp") => {
+            let passphrase = text("passphrase");
+            match &*lock(&kept.one_time) {
+                Some(to) if passphrase.len() >= 4 => {
+                    let mut random = [0; 4];
+                    SystemRandom::new()
+                        .fill(&mut random)
+                        .map_err(|_| io::Error::other("no random numbers"))?;
+                    let pin = Pin::from_bytes(random);
+                    to(pin, &passphrase);
+                    let said = json!({
+                        "otp": pin.to_string(),
+                        "ip": "127.0.0.1",
+                        "name": leto_host::server::HOST_NAME,
+                        "status": true,
+                        "message": "OTP created, effective within 3 minutes.",
+                    });
+                    (200, None, said.to_string())
+                }
+                _ => (400, None, refusal(400, "Passphrase too short!")),
+            }
         }
         _ => (404, None, refusal(404, "Not Found")),
     };

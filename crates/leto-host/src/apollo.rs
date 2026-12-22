@@ -157,6 +157,7 @@ impl Device {
 }
 
 /// An Apollo or a Sunshine installed on this PC.
+#[derive(Clone)]
 pub struct Apollo {
     folder: PathBuf,
     port: u16,
@@ -260,14 +261,26 @@ impl Apollo {
         Arc::clone(&self.tls)
     }
 
-    /// The devices Apollo is paired with, as its file says now: a device
-    /// paired or removed a moment ago is there, or gone.
-    pub fn devices(&self) -> Result<Vec<Device>, Error> {
+    /// What devices know this Apollo by.
+    pub fn id(&self) -> Result<String, Error> {
+        let root = self.root()?;
+        let id = root.get("uniqueid").and_then(Value::as_str).filter(|id| !id.is_empty());
+        id.map(str::to_owned).ok_or_else(|| Error::Unexpected(self.state.clone()))
+    }
+
+    /// What Apollo's file says now.
+    fn root(&self) -> Result<Value, Error> {
         let text =
             fs::read(&self.state).map_err(|error| Error::Unreadable(self.state.clone(), error))?;
         let unexpected = || Error::Unexpected(self.state.clone());
-        let tree: Value = serde_json::from_slice(&text).map_err(|_| unexpected())?;
-        let root = tree.get("root").ok_or_else(unexpected)?;
+        let mut tree: Value = serde_json::from_slice(&text).map_err(|_| unexpected())?;
+        tree.get_mut("root").map(Value::take).ok_or_else(unexpected)
+    }
+
+    /// The devices Apollo is paired with, as its file says now: a device
+    /// paired or removed a moment ago is there, or gone.
+    pub fn devices(&self) -> Result<Vec<Device>, Error> {
+        let root = self.root()?;
 
         let mut devices = Vec::new();
         let mut keep = |id: &str, name: &str, certificate: &str, permissions: u32| {

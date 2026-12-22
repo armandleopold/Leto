@@ -120,6 +120,61 @@ impl Debug for PairPin {
     }
 }
 
+/// Leto: an invitation of a host, read from the QR code it shows. The PIN
+/// comes with it.
+pub struct Invited<'a> {
+    /// The secret of the invitation, which works once.
+    pub secret: &'a str,
+    /// The SHA-256 of the host's certificate, DER encoded.
+    pub fingerprint: [u8; 32],
+}
+
+/// Leto: what Apollo takes instead of a PIN typed on the PC (`otpauth`, in
+/// `pair` of its `nvhttp.cpp`): the SHA-256 of the one-time PIN, the salt
+/// as it is written in the request, and the passphrase.
+pub fn apollo_proof<C>(
+    provider: &C,
+    pin: &str,
+    salt: &[u8],
+    passphrase: &str,
+) -> Result<String, Error>
+where
+    C: PairingCryptoBackend,
+{
+    let said = format!("{pin}{}{passphrase}", hex::encode_upper(salt));
+    let mut sum = [0u8; 32];
+    provider.hash(HashAlgorithm::Sha256, said.as_bytes(), &mut sum)?;
+    Ok(hex::encode_upper(sum))
+}
+
+/// Leto: what Leto's own host takes: the same idea, over the certificate of
+/// the device as well (the text it sends as `clientcert`). Whoever sits
+/// between the two cannot put a certificate of their own in its place.
+pub fn leto_proof<C>(
+    provider: &C,
+    secret: &str,
+    salt: &[u8],
+    client_certificate: &[u8],
+) -> Result<String, Error>
+where
+    C: PairingCryptoBackend,
+{
+    let mut inner = [0u8; 32];
+    let said = [
+        &b"leto-invite-1\0"[..],
+        secret.as_bytes(),
+        b"\0",
+        salt,
+        client_certificate,
+    ]
+    .concat();
+    provider.hash(HashAlgorithm::Sha256, &said, &mut inner)?;
+    let mut sum = [0u8; 32];
+    let said = [secret.as_bytes(), &inner[..]].concat();
+    provider.hash(HashAlgorithm::Sha256, &said, &mut sum)?;
+    Ok(hex::encode_upper(sum))
+}
+
 pub const SALT_LENGTH: usize = 16;
 pub const CHALLENGE_LENGTH: usize = 16;
 

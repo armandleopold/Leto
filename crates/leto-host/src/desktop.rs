@@ -27,6 +27,7 @@ use std::{
 use leto_core::{
     engine::{Codec, Codecs},
     input::Input,
+    invite::Invitation,
 };
 use leto_media::{Colours, Played, ScreenStream, Wanted};
 use leto_system::{hands::Hands, pads::Pads};
@@ -34,6 +35,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::apps;
 use crate::files::FilesTo;
+use crate::invite;
 use crate::server::{
     Card, Clipboard, Host, Options, Tune,
     source::{
@@ -422,6 +424,26 @@ impl Shared {
     /// stream.
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// Lets one device pair by the QR code that holds the answer, without
+    /// anyone typing a PIN: once, and for a few minutes. The code shown
+    /// before no longer works.
+    ///
+    /// # Errors
+    ///
+    /// When this PC is on no network.
+    pub fn invite(&self) -> io::Result<Invitation> {
+        let host = &self.host;
+        let invitation = invite::to(
+            host.id().to_owned(),
+            self.name.clone(),
+            host.port(),
+            host.fingerprint(),
+            invite::secrets()?,
+        )?;
+        host.invite(invitation.pin, &invitation.secret, invite::LASTS);
+        Ok(invitation)
     }
 
     /// The name devices see.
