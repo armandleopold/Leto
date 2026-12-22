@@ -75,7 +75,10 @@ if ($Step -eq "install") {
   $running = Start-Process "$folder\leto-cli.exe" -ArgumentList "bridge" -PassThru -WindowStyle Hidden
   $before = (Get-CimInstance Win32_Service -Filter "Name='Leto'").ProcessId
   Remove-Item "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Leto.lnk"
-  Assert ((Invoke-Patiently $Setup "/S /OPEN") -eq 0) "it updates"
+  # Run from where Leto puts the installers it fetches.
+  New-Item -ItemType Directory "$folder\update" -Force | Out-Null
+  Copy-Item $Setup "$folder\update\leto-setup.exe"
+  Assert ((Invoke-Patiently "$folder\update\leto-setup.exe" "/S /OPEN") -eq 0) "it updates"
   Assert $running.HasExited "the Leto that ran was ended"
   Assert-Installed
   Assert ((Get-CimInstance Win32_Service -Filter "Name='Leto'").ProcessId -ne $before) "the service started again"

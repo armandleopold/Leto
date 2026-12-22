@@ -11,7 +11,8 @@
 ; It ends with 0 when it is done, 1 when the person gave up and 2 when it
 ; failed. A driver that Windows refuses is no failure: Leto works without
 ; it, and install.log, beside leto.exe, says why. Leto started from
-; C:\Program Files\Leto may run it: it is ended like any other there.
+; C:\Program Files\Leto may run it, from the folder "update" there, which is
+; left alone: Leto is ended like any other there, and this installer not.
 ;
 ; What takes more than copying files, Leto does itself: see
 ; apps/leto/src/modes.rs.
@@ -375,6 +376,8 @@ Section "Uninstall"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\install.log"
   RMDir /r "$INSTDIR\dist"
+  ; Where Leto keeps the installers it fetches to update itself.
+  RMDir /r "$INSTDIR\update"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "${LISTED}"

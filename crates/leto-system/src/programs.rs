@@ -7,7 +7,9 @@
 use std::{io, path::Path};
 
 /// Ends every program that runs from `folder` or a folder in it, but this
-/// one, and waits until their files are free. Returns how many there were.
+/// one and the one that started it, and waits until their files are free:
+/// an installer that Leto fetched for itself runs from there too. Returns
+/// how many there were.
 ///
 /// # Errors
 ///
@@ -65,8 +67,12 @@ mod windows {
     pub fn end_all_in(folder: &Path) -> io::Result<usize> {
         let folder = folder.to_string_lossy();
         let mut ended = 0;
-        for id in all()? {
-            if id == std::process::id()
+        let all = all()?;
+        let own = std::process::id();
+        let asked_by = all.iter().find(|(id, _)| *id == own).map(|(_, parent)| *parent);
+        for (id, _) in all {
+            if id == own
+                || Some(id) == asked_by
                 || !path(id).is_some_and(|path| super::is_in(&path, &folder))
             {
                 continue;
@@ -77,8 +83,8 @@ mod windows {
         Ok(ended)
     }
 
-    /// Every program that runs, by its number.
-    fn all() -> io::Result<Vec<u32>> {
+    /// Every program that runs, by its number, with the one that started it.
+    fn all() -> io::Result<Vec<(u32, u32)>> {
         // SAFETY: a list of the programs, closed below.
         let list = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if list == INVALID_HANDLE_VALUE {
@@ -91,7 +97,7 @@ mod windows {
         // SAFETY: the list, and room for one entry of the size it says.
         let mut more = unsafe { Process32FirstW(list.0, &raw mut entry) };
         while more != 0 {
-            all.push(entry.th32ProcessID);
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID));
             // SAFETY: as above.
             more = unsafe { Process32NextW(list.0, &raw mut entry) };
         }
