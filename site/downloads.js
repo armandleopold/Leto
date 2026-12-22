@@ -24,18 +24,44 @@
     return isNaN(d) ? iso : d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   }
 
-  function guess() {
-    var ua = navigator.userAgent;
-    if (/Windows/.test(ua)) return "Windows";
-    if (/Mac OS X/.test(ua) && !/iPhone|iPad/.test(ua)) return "macOS";
-    if (/Android/.test(ua)) return "Android";
-    if (/Linux/.test(ua)) return "Linux";
-    return null;
+  // Windows on Arm calls itself x64 in the user agent, so that is asked for
+  // apart: Edge and Chrome say the processor when asked. Firefox has no such
+  // question, and a browser built for x64 may not know: there, the name of
+  // the graphics tells, since Adreno only comes with Snapdragon.
+  function onArm() {
+    var data = navigator.userAgentData;
+    var asked = data && data.getHighEntropyValues
+      ? data.getHighEntropyValues(["architecture"]).catch(function () { return {}; })
+      : Promise.resolve({});
+    return asked.then(function (said) {
+      return said.architecture === "arm" || /Adreno|Snapdragon|Qualcomm/i.test(graphics());
+    });
   }
 
-  function show(release) {
+  function graphics() {
+    try {
+      var gl = document.createElement("canvas").getContext("webgl");
+      var info = gl.getExtension("WEBGL_debug_renderer_info");
+      return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function guess() {
+    var ua = navigator.userAgent;
+    if (/Windows/.test(ua)) {
+      return onArm().then(function (arm) { return arm ? "Windows on Arm" : "Windows"; });
+    }
+    var mine = null;
+    if (/Mac OS X/.test(ua) && !/iPhone|iPad/.test(ua)) mine = "macOS";
+    else if (/Android/.test(ua)) mine = "Android";
+    else if (/Linux/.test(ua)) mine = "Linux";
+    return Promise.resolve(mine);
+  }
+
+  function show(release, mine) {
     var list = document.querySelector("[data-release-list]");
-    var mine = guess();
     var shown = 0;
     platforms.forEach(function (p) {
       var file = (release.files || []).filter(function (f) {
@@ -72,6 +98,8 @@
 
   fetch("downloads/version.json", { cache: "no-cache" })
     .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (release) { if (release) show(release); })
+    .then(function (release) {
+      if (release) return guess().then(function (mine) { show(release, mine); });
+    })
     .catch(function () {});
 })();
