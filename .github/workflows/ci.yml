@@ -78,6 +78,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          # What fails here is seldom the build, which is the long part.
+          cache-on-failure: true
       - name: Install NSIS
         run: choco install nsis --yes --no-progress
       - name: Build Leto
@@ -94,7 +97,9 @@ jobs:
       - name: Install, update and look
         shell: pwsh
         run: ./installer/try.ps1 -Setup out/leto-setup.exe -Step install
+      # Each tells something of its own, whatever came before.
       - name: Stream a screen Leto makes, and plug gamepads
+        if: ${{ !cancelled() }}
         run: |
           cargo test --locked --package leto-system --lib -- --nocapture virtual_screen pads
           cargo test --locked --package leto-media --lib -- --nocapture the_screen_of_this_pc
@@ -102,6 +107,7 @@ jobs:
           LETO_TRY_DRIVERS: "1"
           LETO_HOST_VIRTUAL_SCREEN: "1"
       - name: Take it away
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: ./installer/try.ps1 -Setup out/leto-setup.exe -Step uninstall
 

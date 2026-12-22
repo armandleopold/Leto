@@ -86,7 +86,7 @@ if ($Step -eq "install") {
   # A runner may show no desktop to open it on: said, not held to it.
   Select-String -Path "$folder\install.log" -Pattern "Opening Leto" | Write-Host
   Get-CimInstance Win32_Process -Filter "Name='leto.exe'" |
-    ForEach-Object { "$($_.ProcessId) $($_.CommandLine) $((Invoke-CimMethod $_ GetOwner).User)" } | Write-Host
+    ForEach-Object { "$($_.ProcessId) $($_.CommandLine) $((Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User)" } | Write-Host
 
   # What was turned off stays off.
   Assert ((Invoke-Patiently "$folder\leto.exe" "--uninstall-service") -eq 0) "the service goes on its own"
