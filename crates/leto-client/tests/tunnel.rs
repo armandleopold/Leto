@@ -33,6 +33,10 @@ use leto_tunnel::{Config, Relay, Tunnel};
 const PC: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const LAPTOP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 2);
 
+/// Local addresses these tests need: they open five doors, one after the
+/// other, and a few more may come.
+const DOORS: u8 = 10;
+
 /// Thirty-two bytes of 1, and of 2, as WireGuard files write keys.
 const HOME_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 const LAPTOP_KEY: &str = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
@@ -147,11 +151,16 @@ impl Home {
         let turn = turn();
         // The PC is on this machine, at the ports of a real one, and so is
         // the door that leads to it: each needs a local address of its own.
-        assert!(
-            UdpSocket::bind((Ipv4Addr::new(127, 77, 0, 1), 0)).is_ok(),
-            "this machine has no local address 127.77.0.1 for the tunnel's door: \
-             on macOS, add it with `sudo ifconfig lo0 alias 127.77.0.1`"
-        );
+        // Every door these tests open takes the next address, and one that
+        // finds none falls back on the PC's own, where its port is taken.
+        for number in 1..=DOORS {
+            let address = Ipv4Addr::new(127, 77, 0, number);
+            assert!(
+                UdpSocket::bind((address, 0)).is_ok(),
+                "this machine has no local address {address} for a door of the tunnel: \
+                 on macOS, add it with `sudo ifconfig lo0 alias {address}`"
+            );
+        }
         let port = free_port();
         let host = FakeHost::start_with(Options { port, real_ports: true, ..options });
         let file = format!(
