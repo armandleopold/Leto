@@ -6,6 +6,12 @@
 //! size the device asked for. A screen of another shape is fitted inside,
 //! with black around it.
 //!
+//! Pictures of ten bits are laid out the same way, as P010: two bytes for
+//! each number, whose ten highest bits count. A screen in HDR comes as
+//! light itself, and is written as BT.2100 says: in the colours of BT.2020
+//! and the steps of SMPTE ST 2084, which reach 10,000 candelas a square
+//! metre.
+//!
 //! Sunshine converts the same way (`display_vram.cpp`, read for this and
 //! not copied). A colour serves two pixels across, and is put where the
 //! left one is, as H.264 and H.265 say unless told otherwise: it is taken
@@ -27,7 +33,8 @@ use windows::{
             ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
         },
         Dxgi::Common::{
-            DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM,
+            DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_R8_UNORM,
+            DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM,
             DXGI_SAMPLE_DESC,
         },
     },
@@ -35,7 +42,7 @@ use windows::{
 };
 
 use crate::{
-    screen::{Colours, fitted},
+    screen::{Colours, Depth, fitted},
     straight::{bytes, compile},
 };
 
@@ -57,7 +64,14 @@ Corner main(uint number : SV_VertexID) {
 
 /// What both programs are told: a row of numbers for brightness and one
 /// for each colour (see `Colours::rows`), then how far apart two pixels of
-/// brightness are across the screen.
+/// brightness are across the screen, and how bright the white of an
+/// ordinary picture is among those of HDR, or 0 for one made of light.
+///
+/// `light` is what a pixel read from the screen stands for, which colours
+/// are mixed as, and `written` how that is written: both change nothing of
+/// an ordinary screen. `level` is a number as the picture keeps it.
+///
+/// `HDR` and `TEN` say which pictures are made, before these lines.
 const NUMBERS: &str = r"
 Texture2D<float4> screen : register(t0);
 SamplerState between : register(s0);
@@ -67,13 +81,43 @@ cbuffer numbers : register(b0) {
     float4 towards_red;
     float4 apart;
 };
+#if HDR
+static const float3x3 to_2020 = {
+    0.6274039, 0.3292830, 0.0433131,
+    0.0690973, 0.9195404, 0.0113623,
+    0.0163914, 0.0880133, 0.8955953
+};
+float3 light(float3 seen) {
+    if (apart.y > 0.0) {
+        float3 low = seen / 12.92;
+        float3 high = pow(max(seen + 0.055, 0.0) / 1.055, 2.4);
+        seen = apart.y * (seen <= 0.04045 ? low : high);
+    }
+    // 1 is 80 candelas, counted here from 0 to 10,000.
+    return saturate(mul(to_2020, seen) * (80.0 / 10000.0));
+}
+float3 written(float3 shown) {
+    float3 grown = pow(max(shown, 0.0), 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * grown) / (1.0 + 18.6875 * grown), 78.84375);
+}
+#else
+float3 light(float3 seen) { return seen; }
+float3 written(float3 shown) { return shown; }
+#endif
+#if TEN
+float level(float value) {
+    return floor(saturate(value) * 1023.0 + 0.5) * (64.0 / 65535.0);
+}
+#else
+float level(float value) { return value; }
+#endif
 ";
 
 /// The brightness of each pixel.
 const BRIGHTNESS: &str = r"
 float main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
-    float3 pixel = screen.Sample(between, place).rgb;
-    return dot(pixel, bright.rgb) + bright.a;
+    float3 pixel = written(light(screen.Sample(between, place).rgb));
+    return level(dot(pixel, bright.rgb) + bright.a);
 }
 ";
 
@@ -83,12 +127,12 @@ float main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
 /// half of each of its neighbours.
 const COLOUR: &str = r"
 float2 main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
-    float3 right = screen.Sample(between, place).rgb;
-    float3 left = screen.Sample(between, place - float2(apart.x, 0.0)).rgb;
-    float3 pixel = (left + right) * 0.5;
+    float3 right = light(screen.Sample(between, place).rgb);
+    float3 left = light(screen.Sample(between, place - float2(apart.x, 0.0)).rgb);
+    float3 pixel = written((left + right) * 0.5);
     return float2(
-        dot(pixel, towards_blue.rgb) + towards_blue.a,
-        dot(pixel, towards_red.rgb) + towards_red.a
+        level(dot(pixel, towards_blue.rgb) + towards_blue.a),
+        level(dot(pixel, towards_red.rgb) + towards_red.a)
     );
 }
 ";
@@ -110,7 +154,7 @@ float3 pixel(int2 at) {
     float2 place = (float2(at) + 0.5 - area.xy) * area.zw;
     float3 seen = screen.SampleLevel(between, place, 0).rgb;
     bool inside = all(place > 0.0) && all(place < 1.0);
-    return inside ? seen : float3(0.0, 0.0, 0.0);
+    return written(light(inside ? seen : float3(0.0, 0.0, 0.0)));
 }
 ";
 
@@ -121,14 +165,14 @@ float main(float4 at : SV_Position) : SV_Target {
     int2 here = int2(at.xy);
     int2 size = int2(whole.xy);
     if (here.y < size.y) {
-        return dot(pixel(here), bright.rgb) + bright.a;
+        return level(dot(pixel(here), bright.rgb) + bright.a);
     }
     int across = size.x >> 1;
     bool second = here.x >= across;
     int column = second ? here.x - across : here.x;
     float3 seen = pixel(int2(column * 2 + 1, here.y - size.y));
     float4 row = second ? towards_red : towards_blue;
-    return dot(seen, row.rgb) + row.a;
+    return level(dot(seen, row.rgb) + row.a);
 }
 ";
 
@@ -140,11 +184,17 @@ float2 main(float4 at : SV_Position) : SV_Target {
     int row = here.y < down ? here.y * 2 : (here.y - down) * 2 + 1;
     float3 seen = pixel(int2(here.x * 2, row));
     return float2(
-        dot(seen, towards_blue.rgb) + towards_blue.a,
-        dot(seen, towards_red.rgb) + towards_red.a
+        level(dot(seen, towards_blue.rgb) + towards_blue.a),
+        level(dot(seen, towards_red.rgb) + towards_red.a)
     );
 }
 ";
+
+/// How bright the white of an ordinary picture is on a screen in HDR,
+/// where 1 is 80 candelas a square metre: 200, which is what Windows shows
+/// it at unless told otherwise. A program that fills a screen in HDR may
+/// have Windows hand over such a picture.
+const WHITE: f32 = 2.5;
 
 /// What the programs are told, as the card keeps it: sixteen numbers.
 type Numbers = [f32; 16];
@@ -160,6 +210,14 @@ pub struct Target {
     colour: ID3D11RenderTargetView,
 }
 
+/// The kind of picture an encoder takes numbers of `depth` in.
+pub const fn kept_as(depth: Depth) -> DXGI_FORMAT {
+    match depth {
+        Depth::Eight => DXGI_FORMAT_NV12,
+        Depth::Ten | Depth::Hdr => DXGI_FORMAT_P010,
+    }
+}
+
 /// What turns pictures of the screen into pictures for an encoder.
 pub struct Converter {
     device: ID3D11Device,
@@ -171,12 +229,14 @@ pub struct Converter {
     plain: ID3D11RasterizerState,
     numbers: ID3D11Buffer,
     colours: Colours,
+    depth: Depth,
     size: (u32, u32),
     /// Where the screen goes in a picture with a colour for every pixel,
     /// for its programs. `None` for ordinary pictures.
     places: Option<ID3D11Buffer>,
-    /// The size of the screen the numbers were last written for.
-    told_for: Option<(u32, u32)>,
+    /// The size of the screen the numbers were last written for, and
+    /// whether it was made of light.
+    told_for: Option<((u32, u32), bool)>,
     /// Where pictures are read back to memory, for an encoder that does
     /// not work on the card.
     read: Option<ID3D11Texture2D>,
@@ -184,12 +244,13 @@ pub struct Converter {
 
 impl Converter {
     /// A converter to pictures of `size`, which is even both ways, written
-    /// as `colours` says. With `full`, each pixel has its own colour, and
+    /// as `colours` and `depth` say. With `full`, each pixel has its own colour, and
     /// the pictures made are twice as high.
     pub fn new(
         device: &ID3D11Device,
         size: (u32, u32),
         colours: Colours,
+        depth: Depth,
         full: bool,
     ) -> windows::core::Result<Self> {
         // SAFETY: plain calls into the device and what it gives, with
@@ -197,7 +258,7 @@ impl Converter {
         unsafe {
             // A card that cannot draw into such a picture has no way to an
             // encoder here.
-            let can = device.CheckFormatSupport(DXGI_FORMAT_NV12).unwrap_or(0);
+            let can = device.CheckFormatSupport(kept_as(depth)).unwrap_or(0);
             if can & D3D11_FORMAT_SUPPORT_RENDER_TARGET.0 as u32 == 0 {
                 return Err(windows::core::Error::new(
                     windows::Win32::Foundation::E_NOTIMPL,
@@ -206,13 +267,18 @@ impl Converter {
             }
             let commands = device.GetImmediateContext()?;
             let corners = compile(CORNERS, s!("vs_4_0"))?;
+            let numbers = format!(
+                "#define HDR {}\n#define TEN {}\n{NUMBERS}",
+                u32::from(depth == Depth::Hdr),
+                u32::from(depth != Depth::Eight)
+            );
             let (brightness, colour) = if full {
                 (
-                    format!("{NUMBERS}{FULL}{FULL_BRIGHTNESS}"),
-                    format!("{NUMBERS}{FULL}{FULL_COLOUR}"),
+                    format!("{numbers}{FULL}{FULL_BRIGHTNESS}"),
+                    format!("{numbers}{FULL}{FULL_COLOUR}"),
                 )
             } else {
-                (format!("{NUMBERS}{BRIGHTNESS}"), format!("{NUMBERS}{COLOUR}"))
+                (format!("{numbers}{BRIGHTNESS}"), format!("{numbers}{COLOUR}"))
             };
             let brightness = compile(&brightness, s!("ps_4_0"))?;
             let colour = compile(&colour, s!("ps_4_0"))?;
@@ -273,7 +339,8 @@ impl Converter {
                 between: between.ok_or_else(none)?,
                 plain: plain.ok_or_else(none)?,
                 numbers: numbers.ok_or_else(none)?,
-                colours,
+                colours: if depth == Depth::Hdr { colours.hdr() } else { colours },
+                depth,
                 size,
                 places,
                 told_for: None,
@@ -295,7 +362,7 @@ impl Converter {
             Height: height,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
+            Format: kept_as(self.depth),
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
@@ -309,7 +376,7 @@ impl Converter {
             let mut texture = None;
             self.device.CreateTexture2D(&wanted, None, Some(&mut texture))?;
             let texture = texture.ok_or_else(none)?;
-            // One byte of brightness a pixel, then two of colour for each
+            // One number of brightness a pixel, then two of colour for each
             // square of four: each plane is drawn into as a picture of its
             // own.
             let plane = |format: DXGI_FORMAT| {
@@ -324,8 +391,12 @@ impl Converter {
                 self.device.CreateRenderTargetView(&texture, Some(&drawn), Some(&mut view))?;
                 view.ok_or_else(none)
             };
-            let brightness = plane(DXGI_FORMAT_R8_UNORM)?;
-            let colour = plane(DXGI_FORMAT_R8G8_UNORM)?;
+            let (one, two) = match self.depth {
+                Depth::Eight => (DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM),
+                Depth::Ten | Depth::Hdr => (DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM),
+            };
+            let brightness = plane(one)?;
+            let colour = plane(two)?;
             Ok(Target { texture, brightness, colour })
         }
     }
@@ -333,9 +404,7 @@ impl Converter {
     /// Makes `target` black: what a stream starts with when the screen
     /// gives no picture of itself.
     pub fn blacken(&mut self, target: &Target) {
-        let rows = self.colours.rows();
-        let black = [rows[0][3], 0.0, 0.0, 1.0];
-        let grey = [rows[1][3], rows[2][3], 0.0, 1.0];
+        let [black, grey] = self.nothing();
         if let Some(places) = &self.places {
             // The rows below the brightness are colours, and a plane is
             // cleared whole: the programs draw it instead, with a screen
@@ -343,7 +412,7 @@ impl Converter {
             // SAFETY: as in `draw`, with nothing to read the screen from,
             // which the card reads as black.
             unsafe {
-                let told = self.numbers_for(self.size.0);
+                let told = self.numbers_for(self.size.0, true);
                 let nowhere = self.places_for((self.size.0, 0, 1, 1));
                 let commands = &self.commands;
                 commands.UpdateSubresource(&self.numbers, 0, None, told.as_ptr().cast(), 0, 0);
@@ -362,34 +431,34 @@ impl Converter {
     }
 
     /// Draws the screen in `screen`, which is `shown` pixels across and
-    /// down, into `target`.
+    /// down, into `target`. `light` says that its numbers grow as light
+    /// does, as those of a screen in HDR.
     pub fn draw(
         &mut self,
         screen: &ID3D11ShaderResourceView,
         shown: (u32, u32),
+        light: bool,
         target: &Target,
     ) -> windows::core::Result<()> {
         let (left, top, width, height) = fitted(shown, self.size);
         let whole = (left, top, width, height) == (0, 0, self.size.0, self.size.1);
-        let rows = self.colours.rows();
         // SAFETY: plain calls into the card's commands, with what the same
         // device made. All that drawing needs is said each time: the
         // encoder shares these commands.
         unsafe {
             let commands = &self.commands;
-            if self.told_for != Some(shown) {
-                let told = self.numbers_for(width);
+            if self.told_for != Some((shown, light)) {
+                let told = self.numbers_for(width, light);
                 commands.UpdateSubresource(&self.numbers, 0, None, told.as_ptr().cast(), 0, 0);
                 if let Some(places) = &self.places {
                     let told = self.places_for((left, top, width, height));
                     commands.UpdateSubresource(places, 0, None, told.as_ptr().cast(), 0, 0);
                 }
-                self.told_for = Some(shown);
+                self.told_for = Some((shown, light));
             }
             if !whole && self.places.is_none() {
                 // Black around the screen: no brightness, and no colour.
-                let black = [rows[0][3], 0.0, 0.0, 1.0];
-                let grey = [rows[1][3], rows[2][3], 0.0, 1.0];
+                let [black, grey] = self.nothing();
                 commands.ClearRenderTargetView(&target.brightness, &black);
                 commands.ClearRenderTargetView(&target.colour, &grey);
             }
@@ -398,15 +467,25 @@ impl Converter {
         Ok(())
     }
 
+    /// What each plane is cleared with where there is no screen: black, and
+    /// no colour.
+    fn nothing(&self) -> [[f32; 4]; 2] {
+        // Ten bits are the highest of sixteen.
+        let kept = if self.depth == Depth::Eight { 1.0 } else { 1023.0 * 64.0 / 65535.0 };
+        let [bright, blue, red] = self.colours.rows(self.depth.bits()).map(|row| row[3] * kept);
+        [[bright, 0.0, 0.0, 1.0], [blue, red, 0.0, 1.0]]
+    }
+
     /// What the programs are told for a screen `width` pixels across in
-    /// the picture.
-    fn numbers_for(&self, width: u32) -> Numbers {
-        let rows = self.colours.rows();
+    /// the picture, made of `light` or not.
+    fn numbers_for(&self, width: u32, light: bool) -> Numbers {
+        let rows = self.colours.rows(self.depth.bits());
         let mut told: Numbers = [0.0; 16];
         told[..4].copy_from_slice(&rows[0]);
         told[4..8].copy_from_slice(&rows[1]);
         told[8..12].copy_from_slice(&rows[2]);
         told[12] = 1.0 / width as f32;
+        told[13] = if light { 0.0 } else { WHITE };
         told
     }
 
@@ -487,7 +566,8 @@ impl Converter {
     /// rows of colours, with nothing between them. This waits for the card.
     pub fn read(&mut self, target: &Target, planes: &mut Vec<u8>) -> windows::core::Result<()> {
         let made = self.made();
-        let (width, height) = (made.0 as usize, made.1 as usize);
+        let each = if self.depth == Depth::Eight { 1 } else { 2 };
+        let (width, height) = (made.0 as usize * each, made.1 as usize);
         // SAFETY: the picture is copied to a texture memory reads, of the
         // same size and kind, and its rows are read while it is mapped,
         // none past what the card says a row and the picture hold.
@@ -498,7 +578,7 @@ impl Converter {
                     Height: made.1,
                     MipLevels: 1,
                     ArraySize: 1,
-                    Format: DXGI_FORMAT_NV12,
+                    Format: kept_as(self.depth),
                     SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                     Usage: D3D11_USAGE_STAGING,
                     BindFlags: 0,

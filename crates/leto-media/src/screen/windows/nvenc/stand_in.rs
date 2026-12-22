@@ -60,6 +60,8 @@ pub struct Plan {
     pub cabac: bool,
     /// It takes another rate while it encodes.
     pub rates: bool,
+    /// Its pictures can have ten bits for each number.
+    pub ten: bool,
     /// It says when a picture is encoded.
     pub signals: bool,
     /// The picture, counted from none, it never says is encoded.
@@ -79,6 +81,7 @@ impl Plan {
         room: true,
         cabac: true,
         rates: true,
+        ten: true,
         signals: true,
         late: None,
         empty: None,
@@ -141,6 +144,8 @@ struct Session {
     started: bool,
     signals: bool,
     size: (u32, u32),
+    /// The kind of picture it encodes.
+    kind: api::NV_ENC_BUFFER_FORMAT,
     /// The signal it was given, or nothing.
     event: *mut c_void,
     /// It has a place for encoded pictures.
@@ -169,6 +174,7 @@ impl Session {
             started: false,
             signals: false,
             size: (0, 0),
+            kind: api::NV_ENC_BUFFER_FORMAT_NV12,
             event: ptr::null_mut(),
             output: false,
             shown: Vec::new(),
@@ -557,6 +563,7 @@ unsafe extern "C" fn can(
             api::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE => i32::from(plan.room),
             api::NV_ENC_CAPS_SUPPORT_CABAC => i32::from(plan.cabac),
             api::NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE => i32::from(plan.rates),
+            api::NV_ENC_CAPS_SUPPORT_10BIT_ENCODE => i32::from(plan.ten),
             api::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT => i32::from(plan.signals),
             other => {
                 told.wrong.push(format!("asked whether it can do {other}, which it knows not"));
@@ -677,6 +684,28 @@ unsafe extern "C" fn start(
             config.gopLength != api::NVENC_INFINITE_GOPLENGTH || config.frameIntervalP == 1,
             "no whole picture ever, and pictures that wait for later ones"
         );
+        // SAFETY: the settings of the codec it is started for, which are
+        // plain numbers.
+        let (more, given) = unsafe {
+            let of = &config.encodeCodecConfig;
+            if asked.encodeGUID == super::HEVC {
+                (of.hevcConfig.pixelBitDepthMinus8(), of.hevcConfig.pixelBitDepthMinus8())
+            } else if asked.encodeGUID == super::AV1 {
+                (of.av1Config.pixelBitDepthMinus8(), of.av1Config.inputPixelBitDepthMinus8())
+            } else {
+                (0, 0)
+            }
+        };
+        hold!(
+            told,
+            more == given && (more == 0 || (more == 2 && plan.ten)),
+            "pictures of {more} bits more than eight, given with {given}"
+        );
+        session.kind = if more == 2 {
+            api::NV_ENC_BUFFER_FORMAT_YUV420_10BIT
+        } else {
+            api::NV_ENC_BUFFER_FORMAT_NV12
+        };
         session.started = true;
         session.codec = asked.encodeGUID;
         session.signals = asked.enableEncodeAsync == 1;
@@ -878,7 +907,7 @@ unsafe extern "C" fn shown(
         hold!(
             told,
             asked.resourceType == api::NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX
-                && asked.bufferFormat == api::NV_ENC_BUFFER_FORMAT_NV12
+                && asked.bufferFormat == session.kind
                 && asked.bufferUsage == api::NV_ENC_INPUT_IMAGE
                 && asked.subResourceIndex == 0
                 && asked.pitch == 0,
@@ -942,7 +971,7 @@ unsafe extern "C" fn mapped(
         );
         session.mapped.push(at);
         asked.mappedResource = ptr::without_provenance_mut(MAPPED + at);
-        asked.mappedBufferFmt = api::NV_ENC_BUFFER_FORMAT_NV12;
+        asked.mappedBufferFmt = session.kind;
         Ok(())
     })
 }
@@ -977,7 +1006,7 @@ unsafe extern "C" fn encode(
         hold!(told, session.mapped.contains(&at), "a picture given that is not mapped");
         hold!(
             told,
-            asked.bufferFmt == api::NV_ENC_BUFFER_FORMAT_NV12
+            asked.bufferFmt == session.kind
                 && asked.pictureStruct == api::NV_ENC_PIC_STRUCT_FRAME
                 && (asked.inputWidth, asked.inputHeight) == session.size,
             "a picture given that is not a whole frame of brightness and colours, of the size of \

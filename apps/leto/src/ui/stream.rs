@@ -1278,7 +1278,8 @@ fn statistics_lines(
             Some(false) => ", 4:2:0",
             None => "",
         };
-        let video = format!("{width} × {height}, {fps} per second, {codec}{colours}");
+        let hdr = if counts.hdr { ", HDR" } else { "" };
+        let video = format!("{width} × {height}, {fps} per second, {codec}{colours}{hdr}");
         lines.push(("Video", video));
     }
     let decoder = match counts.on_graphics_card {
@@ -2613,6 +2614,9 @@ pub(super) mod tests {
         let full = Counts { full_colour: Some(true), ..counts };
         let lines = statistics_lines(&statistics, Some(full), None);
         assert_eq!(lines[0].1, "2560 × 1440, 144 per second, H.265, 4:4:4");
+        let hdr = Counts { hdr: true, ..full };
+        let lines = statistics_lines(&statistics, Some(hdr), None);
+        assert_eq!(lines[0].1, "2560 × 1440, 144 per second, H.265, 4:4:4, HDR");
         // One that does not know who decodes says that.
         let unknown = Counts { on_graphics_card: None, ..counts };
         let lines = statistics_lines(&statistics, Some(unknown), None);

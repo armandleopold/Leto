@@ -22,6 +22,8 @@ pub struct Counts {
     /// Every pixel comes with its own colour, or four share one, once a
     /// picture told.
     pub full_colour: Option<bool>,
+    /// The last picture was in HDR.
+    pub hdr: bool,
     /// The pictures stay on the graphics card until they are drawn.
     pub kept_on_card: bool,
     /// The graphics card shows the pictures itself, straight on the

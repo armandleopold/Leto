@@ -266,8 +266,12 @@ fn hear(
 fn in_h264(request: Request) -> Request {
     match request {
         Request::Play { host, app, attempt, screen, choices } => {
-            let choices =
-                Choices { codecs: Codecs::of(Codec::H264), full_colour: false, ..choices };
+            let choices = Choices {
+                codecs: Codecs::of(Codec::H264),
+                full_colour: false,
+                hdr: Codecs::NONE,
+                ..choices
+            };
             Request::Play { host, app, attempt, screen, choices }
         }
         other => other,

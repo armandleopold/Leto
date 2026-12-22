@@ -41,6 +41,10 @@ fn default_scale() -> u32 {
 /// pixels: neither lets Leto put the colours back in their place.
 pub const FULL_COLOUR: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
 
+/// Whether Leto shows HDR here. On Windows only so far: elsewhere it neither
+/// decodes such pictures nor asks the screen for them.
+pub const HDR: bool = cfg!(windows);
+
 /// A screen as a PC makes one when the window does not know its own.
 const PLAIN: ScreenMode = ScreenMode { width: 1920, height: 1080, refresh_hz: 60 };
 
@@ -69,6 +73,8 @@ pub struct Settings {
     /// other setting, and that was nobody's choice.
     #[serde(rename = "every_pixel_its_colour")]
     pub full_colour: bool,
+    /// While the screen of the window shows HDR, the PC is asked for it too.
+    pub hdr: bool,
     /// A stream fills the screen as soon as it connects.
     pub full_screen: bool,
     /// The window waits for the screen before it shows a picture, so none
@@ -301,6 +307,7 @@ impl Default for Settings {
             bitrate_kbps: None,
             adaptive_bitrate: true,
             full_colour: true,
+            hdr: true,
             full_screen: true,
             vsync: true,
             virtual_display: true,
@@ -370,20 +377,30 @@ impl Settings {
 
     /// The screen a stream is made for, from `native`, this screen when the
     /// window knows it, and what the PC is told besides, for a device that
-    /// decodes `decodable`.
+    /// decodes `decodable`. `shows_hdr` when that screen shows HDR now.
     pub fn stream(
         &self,
         native: Option<ScreenMode>,
         decodable: Decodable,
+        shows_hdr: bool,
     ) -> (Option<ScreenMode>, Choices) {
+        let codecs = self.codecs(decodable);
+        // Only the graphics card decodes it. Which of them it decodes with
+        // ten bits is for the backend to say.
+        let hdr = if self.hdr && shows_hdr && self.decoder.hardware() {
+            codecs.shared_with(decodable.hardware).without(Codec::H264)
+        } else {
+            Codecs::NONE
+        };
         let choices = Choices {
             bitrate_kbps: self.bitrate_kbps,
             virtual_display: self.virtual_display,
             optimize_games: self.optimize_games,
             sound_on_pc: !self.mute_pc,
-            codecs: self.codecs(decodable),
+            codecs,
             adaptive_bitrate: self.adaptive_bitrate,
             full_colour: self.full_colour && FULL_COLOUR,
+            hdr,
             // The engine finds out. A browser says what it knows itself.
             link: None,
         };
@@ -558,10 +575,10 @@ mod tests {
     #[test]
     fn by_default_a_stream_is_just_like_this_screen() {
         let usual = Choices { full_colour: true, ..Choices::default() };
-        let (screen, choices) = Settings::default().stream(Some(NATIVE), Decodable::SOFTWARE);
+        let (screen, choices) = Settings::default().stream(Some(NATIVE), Decodable::SOFTWARE, true);
         assert_eq!(screen, Some(NATIVE));
         assert_eq!(choices, usual);
-        let plain = Settings::default().stream(None, Decodable::SOFTWARE);
+        let plain = Settings::default().stream(None, Decodable::SOFTWARE, false);
         assert_eq!(plain, (None, usual));
     }
 
@@ -622,7 +639,7 @@ mod tests {
             optimize_games: false,
             ..Settings::default()
         };
-        let (_, choices) = chosen.stream(None, DEVICE);
+        let (_, choices) = chosen.stream(None, DEVICE, false);
         assert_eq!(
             choices,
             Choices {
@@ -633,22 +650,39 @@ mod tests {
                 codecs: Codecs::of(Codec::H265).with(Codec::H264),
                 adaptive_bitrate: false,
                 full_colour: true,
+                hdr: Codecs::NONE,
                 link: None,
             }
         );
         // Following the network is what someone who chose nothing gets, and
         // someone whose settings are older than it.
-        assert!(Settings::default().stream(None, DEVICE).1.adaptive_bitrate);
+        assert!(Settings::default().stream(None, DEVICE, false).1.adaptive_bitrate);
         assert!(Settings::from_saved(r#"{"bitrate_kbps":40000}"#).adaptive_bitrate);
     }
 
     #[test]
     fn every_pixel_has_its_colour_unless_the_person_says_otherwise() {
-        assert!(Settings::default().stream(None, DEVICE).1.full_colour);
+        assert!(Settings::default().stream(None, DEVICE, false).1.full_colour);
         // Written by a Leto that had it off for everyone.
         assert!(Settings::from_saved(r#"{"full_colour":false}"#).full_colour);
         let off = Settings { full_colour: false, ..Settings::default() };
         assert!(!Settings::from_saved(&off.to_saved()).full_colour);
+    }
+
+    #[test]
+    fn hdr_is_asked_for_only_while_the_screen_shows_it() {
+        let hdr = |settings: &Settings, shows| settings.stream(None, DEVICE, shows).1.hdr;
+        let usual = Settings::default();
+        assert_eq!(hdr(&usual, true), Codecs::of(Codec::H265));
+        assert_eq!(hdr(&usual, false), Codecs::NONE);
+        let off = Settings { hdr: false, ..Settings::default() };
+        assert_eq!(hdr(&off, true), Codecs::NONE);
+        assert!(!Settings::from_saved(&off.to_saved()).hdr);
+        // The processor decodes none, and H.264 has none.
+        let software = Settings { decoder: Decoder::Software, ..Settings::default() };
+        assert_eq!(hdr(&software, true), Codecs::NONE);
+        let h264 = Settings { codec: Some(Codec::H264), ..Settings::default() };
+        assert_eq!(hdr(&h264, true), Codecs::NONE);
     }
 
     #[test]

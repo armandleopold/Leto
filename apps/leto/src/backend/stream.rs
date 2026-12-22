@@ -297,6 +297,8 @@ pub struct Screen {
     straight: Option<[usize; 2]>,
     /// Every pixel comes with its own colour, as the log was told.
     full: Option<bool>,
+    /// The pictures are in HDR, as the log was told.
+    hdr: bool,
     /// What the log was last told of the pictures, and when.
     told: Option<(Instant, Counts)>,
 }
@@ -353,6 +355,7 @@ impl Screen {
             kept: None,
             straight: None,
             full: None,
+            hdr: false,
             told: None,
         }
     }
@@ -372,13 +375,15 @@ impl Screen {
 
 impl VideoSink for Screen {
     fn setup(&mut self, setup: VideoSetup) {
-        let VideoSetup { codec, width, height, fps, full_colour } = setup;
+        let VideoSetup { codec, width, height, fps, full_colour, ten_bits } = setup;
         log::info!("the stream is {width} by {height} at {fps} fps, in {}", codec.name());
         self.outlet.count(|counts| {
             counts.sent = Some([width, height, fps]);
             counts.codec = Some(codec);
         });
-        let made = if full_colour {
+        let made = if ten_bits {
+            VideoDecoder::for_ten_bits(codec, width, height, fps, full_colour)
+        } else if full_colour {
             VideoDecoder::for_full_colour(codec, width, height, fps, self.hardware)
         } else {
             VideoDecoder::for_stream(codec, width, height, fps, self.hardware)
@@ -435,6 +440,15 @@ impl VideoSink for Screen {
                 }
             );
             self.outlet.count(|counts| counts.kept_on_card = kept);
+        }
+        decoder.in_hdr(frame.hdr);
+        if self.hdr != frame.hdr {
+            self.hdr = frame.hdr;
+            log::info!(
+                "the pictures are {}",
+                if frame.hdr { "in HDR" } else { "no longer in HDR" }
+            );
+            self.outlet.count(|counts| counts.hdr = frame.hdr);
         }
         let start = Instant::now();
         let decoded = if seen {
@@ -699,6 +713,7 @@ mod tests {
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
             full_colour,
+            hdr: Codecs::NONE,
         };
         let session = client.play(&paired.id, 1, settings, screen, sound.audio(), |_| {}).unwrap();
 
@@ -786,6 +801,7 @@ mod tests {
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
             full_colour: false,
+            hdr: Codecs::NONE,
         };
         let session = client.play(&paired.id, 1, settings, screen, sound.audio(), |_| {}).unwrap();
         assert!(next_picture(&outlet, Duration::from_secs(10)).is_some(), "no picture arrived");
@@ -887,6 +903,7 @@ mod tests {
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
             full_colour: false,
+            hdr: Codecs::NONE,
         };
         let session = client.play(&paired.id, 1, settings, screen, sound.audio(), |_| {}).unwrap();
         assert!(next_picture(&outlet, Duration::from_secs(10)).is_some(), "no picture arrived");

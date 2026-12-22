@@ -52,6 +52,9 @@ pub struct Asked {
     /// A colour for every pixel, laid out in pictures twice as high as
     /// `leto_media::full` says. A source that cannot sends ordinary ones.
     pub full_colour: bool,
+    /// Pictures of ten bits for each number, and in HDR while the source
+    /// shows it. A source that cannot sends ordinary ones.
+    pub hdr: bool,
 }
 
 /// One encoded picture.
@@ -65,6 +68,8 @@ pub struct Picture<'a> {
     /// How long the PC took over it, from the moment the screen changed to
     /// the encoded picture: clients show it. `None` where nobody measured.
     pub took: Option<Duration>,
+    /// The picture is in HDR: the client is told each time this changes.
+    pub hdr: bool,
 }
 
 /// What the client of a stream is doing, for a source that shows it.
@@ -106,6 +111,13 @@ pub trait Screen: fmt::Debug + Send + Sync {
     /// picture left ends as a lost one, for the device to ask again. Nothing
     /// keeps those of [`Options::encodes`](super::Options::encodes).
     fn encodes(&self) -> Option<Codecs> {
+        None
+    }
+
+    /// Those of them to offer in HDR now, where that can change. Nothing
+    /// keeps those of
+    /// [`Options::encodes_in_hdr`](super::Options::encodes_in_hdr).
+    fn encodes_in_hdr(&self) -> Option<Codecs> {
         None
     }
 }
@@ -178,14 +190,16 @@ impl Clipboard for KeptText {
 
 /// The test card: a sun that passes behind a moon, colour bars, and what
 /// the client does with its keyboard, mouse, gamepad, microphone and
-/// camera. It is H.264 whatever was asked.
+/// camera. It is H.264 whatever was asked, and says it is in HDR when that
+/// was asked: enough to see what a client makes of it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Card;
 
 impl Screen for Card {
     fn open(&self, asked: Asked) -> Option<Box<dyn Pictures>> {
-        let Asked { width, height, fps, bitrate_kbps, full_colour, .. } = asked;
-        let card = TestCard::new(width, height, fps, bitrate_kbps, full_colour)?;
+        let Asked { width, height, fps, bitrate_kbps, full_colour, hdr, .. } = asked;
+        let mut card = TestCard::new(width, height, fps, bitrate_kbps, full_colour)?;
+        card.in_hdr = hdr;
         Some(Box::new(card))
     }
 }

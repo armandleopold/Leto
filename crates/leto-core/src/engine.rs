@@ -321,6 +321,11 @@ pub struct Choices {
     /// Every pixel comes with its own colour (4:4:4), from a PC that sends
     /// that in a way every graphics card decodes: Leto's own host.
     pub full_colour: bool,
+    /// The codecs this device takes in HDR, with ten bits for each number:
+    /// those it decodes that way, while its screen shows HDR. A PC that
+    /// encodes one of them so is asked for it, and any other sends
+    /// ordinary pictures.
+    pub hdr: Codecs,
     /// The network the shell itself is on, when it knows and the engine
     /// does not: a browser on a phone, whose engine runs on another
     /// computer. `None`: the engine finds out.
@@ -337,6 +342,7 @@ impl Default for Choices {
             codecs: Codecs::default(),
             adaptive_bitrate: true,
             full_colour: false,
+            hdr: Codecs::NONE,
             link: None,
         }
     }
@@ -478,6 +484,12 @@ impl Codecs {
     #[must_use]
     pub const fn and(self, others: Self) -> Self {
         Self(self.0 | others.0)
+    }
+
+    /// The codecs that are in both.
+    #[must_use]
+    pub const fn shared_with(self, others: Self) -> Self {
+        Self(self.0 & others.0)
     }
 
     pub const fn contains(self, codec: Codec) -> bool {
@@ -746,6 +758,7 @@ mod tests {
                     codecs: Codecs::of(Codec::H265).with(Codec::H264),
                     adaptive_bitrate: false,
                     full_colour: true,
+                    hdr: Codecs::of(Codec::H265),
                     link: Some(Link { kind: LinkKind::Cellular, speed_kbps: Some(10_000) }),
                 },
             },

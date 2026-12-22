@@ -53,7 +53,7 @@ pub use leto_core::{
     },
 };
 use leto_core::{
-    engine::{Link, LinkKind},
+    engine::{Codecs, Link, LinkKind},
     model::{DEFAULT_HOST_PORT, LETO_HOST_PORT},
 };
 use moonlight_common::{
@@ -984,13 +984,16 @@ impl Client {
             }
         }
 
-        let mut protocol = settings.to_protocol();
+        let offered = handle.server_codec_mode_support()?;
+        let hdr = settings.in_hdr_from(offered);
+        if hdr != Codecs::NONE {
+            log::info!("asking {} for HDR, in one of {hdr:?}", self.for_log(id));
+        } else if settings.hdr != Codecs::NONE {
+            log::info!("{} encodes no HDR this device decodes", self.for_log(id));
+        }
+        let mut protocol = settings.to_protocol(hdr);
         protocol
-            .adjust_for_server(
-                handle.version()?,
-                &handle.gfe_version()?,
-                handle.server_codec_mode_support()?,
-            )
+            .adjust_for_server(handle.version()?, &handle.gfe_version()?, offered)
             .map_err(|error| Error::Unsupported(error.to_string()))?;
         if self.lock().get(id).is_some_and(|entry| entry.door.is_some()) {
             protocol.packet_size = TUNNEL_PACKET;

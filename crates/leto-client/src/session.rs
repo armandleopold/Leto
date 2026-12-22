@@ -42,8 +42,9 @@ use moonlight_common::{
         },
         std::MoonlightStream,
         video::{
-            ColorRange, ColorSpace, DecodeResult, FrameType, VideoDecodeUnit, VideoDecoder,
-            VideoFormat, VideoFormats, VideoSetup as ProtocolVideoSetup,
+            ColorRange, ColorSpace, DecodeResult, FrameType, ServerCodecModeSupport,
+            SunshineHdrMetadata, VideoDecodeUnit, VideoDecoder, VideoFormat, VideoFormats,
+            VideoSetup as ProtocolVideoSetup,
         },
     },
 };
@@ -87,6 +88,11 @@ pub struct StreamSettings {
     /// the others ignore the question, and [`VideoSetup::full_colour`] says
     /// what the host answered.
     pub full_colour: bool,
+    /// Of `codecs`, those this device takes in HDR. A host that encodes one
+    /// of them in HDR is asked for that, before any other codec: Leto's own
+    /// host does, and so do Sunshine and Apollo. [`VideoFrame::hdr`] says
+    /// whether a picture is.
+    pub hdr: Codecs,
 }
 
 impl Default for StreamSettings {
@@ -103,6 +109,7 @@ impl Default for StreamSettings {
             sound_on_pc: false,
             codecs: Codecs::default(),
             full_colour: false,
+            hdr: Codecs::NONE,
         }
     }
 }
@@ -142,6 +149,7 @@ impl StreamSettings {
         settings.optimize_games = choices.optimize_games;
         settings.sound_on_pc = choices.sound_on_pc;
         settings.codecs = choices.codecs;
+        settings.hdr = choices.hdr.shared_with(choices.codecs);
         settings
     }
 
@@ -163,7 +171,24 @@ impl StreamSettings {
         parameters
     }
 
-    pub(crate) fn to_protocol(self) -> MoonlightStreamSettings {
+    /// Of the codecs this device takes in HDR, those a host that encodes
+    /// what `offered` says makes that way.
+    pub(crate) fn in_hdr_from(self, offered: ServerCodecModeSupport) -> Codecs {
+        let mut made = Codecs::NONE;
+        for (codec, bit) in [
+            (Codec::H265, ServerCodecModeSupport::HEVC_MAIN10),
+            (Codec::Av1, ServerCodecModeSupport::AV1_MAIN10),
+        ] {
+            if offered.contains(bit) {
+                made = made.with(codec);
+            }
+        }
+        self.hdr.shared_with(self.codecs).shared_with(made)
+    }
+
+    /// What the protocol is told, with `hdr` the codecs to ask for in HDR.
+    /// None of them asks for ordinary pictures.
+    pub(crate) fn to_protocol(self, hdr: Codecs) -> MoonlightStreamSettings {
         MoonlightStreamSettings {
             width: self.width,
             height: self.height,
@@ -178,8 +203,8 @@ impl StreamSettings {
             streaming_remotely: StreamingConfig::Auto,
             // Let the host set the game's resolution to the stream's.
             sops: self.optimize_games,
-            hdr: false,
-            supported_video_formats: video_formats(self.codecs),
+            hdr: hdr != Codecs::NONE,
+            supported_video_formats: video_formats(self.codecs, hdr),
             // What a software decoder converts to the screen's colours.
             color_space: ColorSpace::Rec601,
             color_range: ColorRange::Limited,
@@ -214,12 +239,27 @@ pub struct VideoSetup {
     /// high as `height`. One that cannot in this codec and this size sends
     /// ordinary pictures all the same: their height tells.
     pub full_colour: bool,
+    /// The pictures have ten bits for each number. Each says whether it is
+    /// in HDR: [`VideoFrame::hdr`].
+    pub ten_bits: bool,
 }
 
 /// What the protocol is told this device decodes: 8-bit pictures of the
 /// codecs it has, which every PC can make. H.264 always.
-fn video_formats(codecs: Codecs) -> VideoFormats {
+///
+/// With any codec to ask for in HDR, those alone, in ten bits: the PC would
+/// otherwise pick another that is better and has no HDR.
+fn video_formats(codecs: Codecs, hdr: Codecs) -> VideoFormats {
     let mut formats = VideoFormats::H264;
+    if hdr != Codecs::NONE {
+        if hdr.contains(Codec::H265) {
+            formats |= VideoFormats::H265_MAIN10;
+        }
+        if hdr.contains(Codec::Av1) {
+            formats |= VideoFormats::AV1_MAIN10;
+        }
+        return formats;
+    }
     if codecs.contains(Codec::H265) {
         formats |= VideoFormats::H265;
     }
@@ -261,6 +301,10 @@ pub struct VideoFrame<'a> {
     /// turn. A sink that falls behind can skip showing this one: a newer
     /// one would replace it before anyone saw it.
     pub waiting: usize,
+    /// It is in HDR: its numbers are the light of BT.2020 as the PQ curve
+    /// writes it. The host says so beside the pictures, so the first ones
+    /// after a change may come a moment before it is known.
+    pub hdr: bool,
 }
 
 /// What a [`VideoSink`] made of a picture.
@@ -372,6 +416,7 @@ impl Session {
         let clock = leto_system::clock::fine();
         let control = Arc::new(Control::default());
         let leaving = Arc::new(AtomicBool::new(false));
+        let hdr = Arc::new(AtomicBool::new(false));
         let input_allowed = input_allowed(config.apollo_permissions.as_ref());
         let sideways_wheel = config.version.is_sunshine_like();
         // Asked for, and the handshake only succeeds when the host agrees.
@@ -390,9 +435,11 @@ impl Session {
                 formats,
                 waiting: 0,
                 full_colour,
+                ten_bits: false,
+                hdr: Arc::clone(&hdr),
             },
             AudioAdapter { sink: audio },
-            Listener { ended: Some(Box::new(ended)), leaving: Arc::clone(&leaving) },
+            Listener { ended: Some(Box::new(ended)), leaving: Arc::clone(&leaving), hdr },
             Arc::new(moonlight_common::crypto::rustcrypto::RustCryptoBackend),
         )?;
         let stream = Arc::new(stream);
@@ -741,16 +788,22 @@ struct VideoAdapter<S> {
     waiting: usize,
     /// The host was asked for a colour for every pixel, and knows how.
     full_colour: bool,
+    /// The pictures have ten bits for each number.
+    ten_bits: bool,
+    /// The host's screen shows HDR now, as it last said.
+    hdr: Arc<AtomicBool>,
 }
 
 impl<S: VideoSink> VideoDecoder for VideoAdapter<S> {
     fn setup(&mut self, setup: ProtocolVideoSetup) -> i32 {
+        self.ten_bits = setup.format.contained_in(VideoFormats::MASK_10BIT);
         self.sink.setup(VideoSetup {
             codec: codec(setup.format),
             width: setup.width,
             height: setup.height,
             fps: setup.redraw_rate,
             full_colour: self.full_colour,
+            ten_bits: self.ten_bits,
         });
         0
     }
@@ -787,6 +840,9 @@ impl<S: VideoSink> VideoDecoder for VideoAdapter<S> {
             data: &self.scratch,
             host_latency: unit.frame_processing_latency,
             waiting: self.waiting,
+            // A host may say it of its screen while it sends ordinary
+            // pictures.
+            hdr: self.ten_bits && self.hdr.load(Ordering::SeqCst),
         };
         match self.sink.frame(frame) {
             Decoded::Ok => DecodeResult::Ok,
@@ -844,9 +900,16 @@ type EndedCallback = Box<dyn FnOnce(Ended) + Send>;
 struct Listener {
     ended: Option<EndedCallback>,
     leaving: Arc<AtomicBool>,
+    /// Where the pictures are told whether they are in HDR.
+    hdr: Arc<AtomicBool>,
 }
 
 impl ConnectionListener for Listener {
+    fn set_hdr_mode(&mut self, enabled: bool, _: Option<SunshineHdrMetadata>) {
+        self.hdr.store(enabled, Ordering::SeqCst);
+        log::info!("the PC's screen {} HDR", if enabled { "shows" } else { "shows no" });
+    }
+
     fn connection_terminated(&mut self, error_code: i32) {
         // Called for every ending, also the one this side asked for.
         if self.leaving.load(Ordering::SeqCst) {
@@ -877,6 +940,8 @@ pub struct Tally {
     pub frames_orphaned: u64,
     /// The most pictures that were ever waiting behind one.
     pub most_waiting: usize,
+    /// The last picture was in HDR.
+    pub hdr: bool,
     last_number: Option<u32>,
     pub audio_setup: Option<AudioSetup>,
     pub audio_packets: u64,
@@ -919,6 +984,7 @@ impl VideoSink for CountingSink {
             tally.frames += 1;
             tally.keyframes += u64::from(frame.keyframe);
             tally.video_bytes += frame.data.len() as u64;
+            tally.hdr = frame.hdr;
             tally.most_waiting = tally.most_waiting.max(frame.waiting);
             if let Some(last) = tally.last_number {
                 let missing = u64::from(frame.number.saturating_sub(last + 1));
@@ -1027,19 +1093,51 @@ mod tests {
         assert_eq!((settings.width, settings.height, settings.fps), (2560, 1440, 144));
         assert_eq!(settings.bitrate_kbps, 35_000);
         assert!(!settings.virtual_display);
-        let protocol = settings.to_protocol();
+        let protocol = settings.to_protocol(Codecs::NONE);
         assert!(!protocol.sops);
         assert!(protocol.local_audio_play_mode);
         assert_eq!(protocol.supported_video_formats, VideoFormats::AV1_MAIN8 | VideoFormats::H264);
         // H.264 is offered whatever else is: every PC makes it.
         let none = Choices { codecs: Codecs::NONE, ..Choices::default() };
         assert_eq!(
-            StreamSettings::chosen(None, none).to_protocol().supported_video_formats,
+            StreamSettings::chosen(None, none).to_protocol(Codecs::NONE).supported_video_formats,
             VideoFormats::H264
         );
         // Within what a stream can be given.
         let greedy = Choices { bitrate_kbps: Some(900_000), ..Choices::default() };
         assert_eq!(StreamSettings::chosen(None, greedy).bitrate_kbps, BITRATES_KBPS.1);
+    }
+
+    #[test]
+    fn hdr_is_asked_only_in_a_codec_both_sides_have_it_in() {
+        use ServerCodecModeSupport as Offered;
+        let every = Codecs::of(Codec::Av1).with(Codec::H265).with(Codec::H264);
+        let both = Codecs::of(Codec::Av1).with(Codec::H265);
+        let eight = Offered::H264 | Offered::HEVC | Offered::AV1_MAIN8;
+        let ordinary = VideoFormats::H264 | VideoFormats::H265 | VideoFormats::AV1_MAIN8;
+        let h265 = VideoFormats::H264 | VideoFormats::H265_MAIN10;
+        for (takes, offered, asked) in [
+            (both, eight, ordinary),
+            (Codecs::NONE, eight | Offered::HEVC_MAIN10, ordinary),
+            // AV1 without HDR would be picked first: it is left out.
+            (both, eight | Offered::HEVC_MAIN10, h265),
+            (Codecs::of(Codec::H265), eight | Offered::HEVC_MAIN10 | Offered::AV1_MAIN10, h265),
+            (Codecs::of(Codec::H265), eight | Offered::AV1_MAIN10, ordinary),
+            (
+                both,
+                eight | Offered::HEVC_MAIN10 | Offered::AV1_MAIN10,
+                h265 | VideoFormats::AV1_MAIN10,
+            ),
+        ] {
+            let choices = Choices { codecs: every, hdr: takes, ..Choices::default() };
+            let settings = StreamSettings::chosen(None, choices);
+            let protocol = settings.to_protocol(settings.in_hdr_from(offered));
+            assert_eq!(protocol.supported_video_formats, asked, "{takes:?} from {offered:?}");
+            assert_eq!(protocol.hdr, asked != ordinary);
+        }
+        // Never in a codec the person left out.
+        let choices = Choices { codecs: Codecs::of(Codec::H264), hdr: both, ..Choices::default() };
+        assert_eq!(StreamSettings::chosen(None, choices).hdr, Codecs::NONE);
     }
 
     #[test]

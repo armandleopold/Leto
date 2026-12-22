@@ -152,6 +152,11 @@ mod desktop {
         Some(ScreenMode { width, height, refresh_hz: 60 })
     }
 
+    /// Whether the screen the window is on shows HDR now. Only Windows says.
+    pub fn shows_hdr() -> bool {
+        leto_system::hdr::of_active_window()
+    }
+
     /// Has the window drawn as fast as its screen shows, rather than at the
     /// 60 pictures a second Android leaves an app it was told nothing of:
     /// a Pixel's own screen shows 120. Cheap to call every frame.
@@ -604,6 +609,11 @@ mod page {
     /// A browser tells what a key types, and nothing of its layout.
     pub fn printed_letter(_place: leto_core::input::Key) -> Option<char> {
         None
+    }
+
+    /// A browser is not asked.
+    pub fn shows_hdr() -> bool {
+        false
     }
 
     /// The screen of this device, lying down: a PC makes a screen for a

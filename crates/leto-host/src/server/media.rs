@@ -222,6 +222,8 @@ pub(crate) struct TestCard {
     data: Vec<u8>,
     /// When the picture before this one was due.
     due: Option<Instant>,
+    /// What it says of its pictures: they are ordinary ones all the same.
+    pub in_hdr: bool,
 }
 
 impl Pictures for TestCard {
@@ -232,8 +234,9 @@ impl Pictures for TestCard {
             Some(due) => pace(due, interval),
             None => Instant::now(),
         });
+        let hdr = self.in_hdr;
         let frame = self.draw(keyframe, watching.hands, watching.camera)?;
-        Some(Picture { keyframe: frame.keyframe, data: frame.data, took: None })
+        Some(Picture { keyframe: frame.keyframe, data: frame.data, took: None, hdr })
     }
 }
 
@@ -332,6 +335,7 @@ impl TestCard {
             number: 0,
             data: Vec::new(),
             due: None,
+            in_hdr: false,
         })
     }
 

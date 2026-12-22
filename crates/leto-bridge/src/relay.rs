@@ -186,6 +186,7 @@ impl VideoSink for Pictures {
                     height: 0,
                     fps: 0,
                     full_colour: false,
+                    ten_bits: false,
                 });
                 outbox.say(&Down::Pictures(VideoFormat {
                     codec: codec.clone(),
@@ -284,12 +285,18 @@ mod tests {
     /// A picture that builds on the ones before.
     const DELTA: &[u8] = &[0, 0, 0, 1, 0x41, 0x9A];
 
-    const SETUP: VideoSetup =
-        VideoSetup { codec: Codec::H264, width: 1920, height: 1080, fps: 60, full_colour: false };
+    const SETUP: VideoSetup = VideoSetup {
+        codec: Codec::H264,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        full_colour: false,
+        ten_bits: false,
+    };
 
     fn frame(number: u32, data: &[u8]) -> VideoFrame<'_> {
         let keyframe = avc_codec(data).is_some();
-        VideoFrame { number, keyframe, data, host_latency: None, waiting: 0 }
+        VideoFrame { number, keyframe, data, host_latency: None, waiting: 0, hdr: false }
     }
 
     fn texts(queue: &Parcels) -> Vec<Down> {

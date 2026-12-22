@@ -46,20 +46,36 @@ pub fn decodable() -> Decodable {
     Decodable { hardware: found.hardware, any: found.any.and(Decodable::SOFTWARE.any) }
 }
 
+/// Those of them it decodes on the graphics card with ten bits for each
+/// number, for HDR. Only Windows is asked: elsewhere Leto shows no HDR yet.
+pub fn decodable_in_ten_bits() -> Codecs {
+    #[cfg(windows)]
+    return windows::decodable_in_ten_bits();
+    #[cfg(not(windows))]
+    Codecs::NONE
+}
+
 /// Whether pictures of `width` by `height` in full colour decode here, in
 /// whichever of `codecs` a PC picks. On the graphics card, unless the
 /// person keeps to the processor: each is as much work as a picture twice
-/// as high, and a card has a largest one.
-pub fn decodes_full_colour(codecs: Codecs, width: u32, height: u32, hardware: bool) -> bool {
+/// as high, and a card has a largest one. With `ten`, those of ten bits
+/// for each number.
+pub fn decodes_full_colour(
+    codecs: Codecs,
+    width: u32,
+    height: u32,
+    hardware: bool,
+    ten: bool,
+) -> bool {
     // H.264 goes with every other codec, for a PC that has none of them:
     // the host then says whether it fits.
     let better: Vec<_> = codecs.best_first().filter(|codec| *codec != Codec::H264).collect();
     let picked = if better.is_empty() { &[Codec::H264][..] } else { &better };
     let fits = picked.iter().all(|codec| full_colour_fits(*codec, width, height));
     #[cfg(windows)]
-    let fits = fits && (!hardware || windows::takes(codecs, width, height * 2));
+    let fits = fits && (!hardware || windows::takes(codecs, width, height * 2, ten));
     #[cfg(not(windows))]
-    let _ = hardware;
+    let _ = (hardware, ten);
     fits
 }
 
@@ -120,7 +136,16 @@ impl VideoDecoder {
         fps: u32,
         hardware: bool,
     ) -> Result<Self, Error> {
-        let decoder = Self::system(codec, width, height, fps, hardware).or_else(|error| {
+        Self::begin(codec, (width, height, fps), hardware, false)
+    }
+
+    fn begin(
+        codec: Codec,
+        (width, height, fps): (u32, u32, u32),
+        hardware: bool,
+        ten: bool,
+    ) -> Result<Self, Error> {
+        let decoder = Self::system(codec, width, height, fps, hardware, ten).or_else(|error| {
             if codec == Codec::H264 {
                 if let Some(error) = error {
                     log::info!("H.264 is decoded by OpenH264: {error}");
@@ -150,14 +175,53 @@ impl VideoDecoder {
         fps: u32,
         hardware: bool,
     ) -> Result<Self, Error> {
-        let mut decoder = Self::for_stream(codec, width, height * 2, fps, hardware)?;
+        let decoder = Self::for_stream(codec, width, height * 2, fps, hardware)?;
+        Ok(decoder.unfolding(width, height))
+    }
+
+    /// The same for a stream of ten bits for each number, on the graphics
+    /// card: [`decodable_in_ten_bits`] says whether there is one. With
+    /// `full_colour`, as [`Self::for_full_colour`]. Its pictures are in HDR
+    /// from when [`Self::in_hdr`] says so.
+    pub fn for_ten_bits(
+        codec: Codec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        full_colour: bool,
+    ) -> Result<Self, Error> {
+        let rows = if full_colour { height * 2 } else { height };
+        let decoder = Self::begin(codec, (width, rows, fps), true, true)?;
+        Ok(if full_colour { decoder.unfolding(width, height) } else { decoder })
+    }
+
+    /// Whether pictures of ten bits are in HDR from now on, as the PC says
+    /// when its screen starts or stops showing it.
+    pub fn in_hdr(&mut self, hdr: bool) {
+        match &mut self.by {
+            By::OpenH264(_) => {
+                let _ = hdr;
+            }
+            #[cfg(windows)]
+            By::Windows(decoder) => decoder.in_hdr(hdr),
+            #[cfg(target_os = "android")]
+            By::Android(_) => {
+                let _ = hdr;
+            }
+        }
+    }
+
+    /// Takes pictures twice as high as this for those with a colour for
+    /// every pixel.
+    fn unfolding(mut self, width: u32, height: u32) -> Self {
+        let decoder = &mut self;
         let full = (width as usize, height as usize);
         decoder.full = Some(full);
         #[cfg(windows)]
         if let By::Windows(decoder) = &mut decoder.by {
             decoder.unfold(full);
         }
-        Ok(decoder)
+        self
     }
 
     /// Windows' own decoder, when it is worth having: for H.264 only on the
@@ -170,6 +234,7 @@ impl VideoDecoder {
         height: u32,
         fps: u32,
         hardware: bool,
+        ten: bool,
     ) -> Result<Self, Option<Error>> {
         let found = windows::decodable();
         let worth = if codec == Codec::H264 {
@@ -180,7 +245,8 @@ impl VideoDecoder {
         if !worth {
             return Err(None);
         }
-        let decoder = windows::Decoder::new(codec, width, height, fps, hardware).map_err(Some)?;
+        let decoder =
+            windows::Decoder::new(codec, width, height, fps, hardware, ten).map_err(Some)?;
         Ok(Self::by(codec, By::Windows(decoder)))
     }
 
@@ -193,8 +259,9 @@ impl VideoDecoder {
         height: u32,
         fps: u32,
         hardware: bool,
+        ten: bool,
     ) -> Result<Self, Option<Error>> {
-        if !hardware || !android::decodable().hardware.contains(codec) {
+        if ten || !hardware || !android::decodable().hardware.contains(codec) {
             return Err(None);
         }
         let decoder = android::Decoder::new(codec, width, height, fps).map_err(Some)?;
@@ -208,6 +275,7 @@ impl VideoDecoder {
         _height: u32,
         _fps: u32,
         _hardware: bool,
+        _ten: bool,
     ) -> Result<Self, Option<Error>> {
         Err(None)
     }

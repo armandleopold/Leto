@@ -61,6 +61,8 @@ windows = { version = "0.62", features = [
     # The settings of an encoder are given as the values scripts pass around.
     "Win32_System_Ole",
     "Win32_System_Variant",
+    # A screen in HDR is handed only to a program that knows of large text.
+    "Win32_UI_HiDpi",
     # How large the pane is that pictures are drawn straight on.
     "Win32_UI_WindowsAndMessaging",
 ] }
