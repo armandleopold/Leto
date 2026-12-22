@@ -7,6 +7,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::{
+        Arc, Mutex,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
@@ -15,10 +16,11 @@ use std::{
 };
 
 use leto_client::{
-    Client, Counter, Decoded, Encrypted, Ended, Error, HostKind, HostSummary, Permission, Session,
-    StreamSettings, Tally, VideoFrame, VideoSetup, VideoSink,
-    engine::{Codec, Codecs},
+    AudioSetup, AudioSink, Client, Counter, Decoded, Encrypted, Ended, Error, HostKind,
+    HostSummary, Permission, Session, StreamSettings, Tally, VideoFrame, VideoSetup, VideoSink,
+    engine::{Codec, Codecs, SoundLayout},
 };
+use leto_media::SoundDecoder;
 use leto_testhost::{CLIENT_MISSED_WITHIN, FakeHost, Options, permission};
 
 /// A small picture, so the tests spend their time on the protocol.
@@ -30,6 +32,7 @@ const SMALL: StreamSettings = StreamSettings {
     virtual_display: false,
     optimize_games: true,
     sound_on_pc: false,
+    sound: SoundLayout::Stereo,
     codecs: Codecs::of(Codec::H264),
     full_colour: false,
 };
@@ -582,6 +585,68 @@ fn a_host_that_knows_nothing_of_microphones_streams_as_before() {
     assert!(!report.microphone);
     assert_eq!(report.microphone_packets, 0);
     assert!(host.heard().is_empty());
+}
+
+/// Surround sound arrives on the speakers it was made for: with a small bit
+/// rate in pairs, and from 15 Mbit/s on with a stream for each speaker.
+#[test]
+fn surround_sound_reaches_every_speaker_in_both_qualities() {
+    type Heard = (Option<AudioSetup>, Option<SoundDecoder>, Vec<f32>, u32);
+    struct Ears(Arc<Mutex<Heard>>);
+    impl AudioSink for Ears {
+        fn setup(&mut self, setup: AudioSetup) {
+            let decoder = SoundDecoder::new(
+                setup.sample_rate,
+                setup.channels as usize,
+                setup.streams as usize,
+                setup.coupled_streams as usize,
+                &setup.mapping,
+            );
+            let loudest = vec![0.0; setup.channels as usize];
+            *self.0.lock().unwrap() = (Some(setup), Some(decoder.expect("a decoder")), loudest, 0);
+        }
+
+        fn packet(&mut self, opus: &[u8]) {
+            let (_, decoder, loudest, packets) = &mut *self.0.lock().unwrap();
+            let samples = decoder.as_mut().unwrap().decode(opus).expect("it decodes");
+            for moment in samples.chunks_exact(loudest.len()) {
+                loudest.iter_mut().zip(moment).for_each(|(most, now)| *most = most.max(now.abs()));
+            }
+            *packets += 1;
+        }
+    }
+
+    for (layout, bitrate_kbps, streams) in [
+        (SoundLayout::Surround51, SMALL.bitrate_kbps, 4),
+        (SoundLayout::Surround51, 20_000, 6),
+        (SoundLayout::Surround71, SMALL.bitrate_kbps, 5),
+        (SoundLayout::Surround71, 20_000, 8),
+    ] {
+        let settings = StreamSettings { sound: layout, bitrate_kbps, ..SMALL };
+        let test = Settings::new();
+        let host = FakeHost::start();
+        let client = test.open();
+        let paired = pair(&client, &host);
+        let ears = Arc::new(Mutex::new((None, None, Vec::new(), 0)));
+        let pictures = Counter::default().video();
+        let session =
+            client.play(&paired.id, 1, settings, pictures, Ears(ears.clone()), |_| {}).unwrap();
+        // The melody goes round all speakers in less than two seconds.
+        wait_for("two seconds of sound", || ears.lock().unwrap().3 >= 400);
+        let report = host.stream_report().expect("a stream");
+        assert_eq!((report.sound.layout, report.sound.high), (layout, streams > 5));
+        drop(session);
+        let (setup, _, loudest, _) = &*ears.lock().unwrap();
+        let setup = setup.expect("the sound was set up");
+        assert_eq!((setup.layout(), setup.streams), (Some(layout), streams));
+        assert_eq!(setup.samples_per_packet, 240);
+        assert_eq!(loudest.len(), layout.channels());
+        for (speaker, loudest) in loudest.iter().enumerate() {
+            // The bass plays more softly than the notes, and all along.
+            let wanted = if speaker == 3 { 0.08..0.13 } else { 0.18..0.4 };
+            assert!(wanted.contains(loudest), "{layout:?}, speaker {speaker}: {loudest}");
+        }
+    }
 }
 
 /// Only Leto's own host sends a colour for every pixel in pictures twice as

@@ -1289,6 +1289,14 @@ fn statistics_lines(
         None => DECODER,
     };
     lines.push(("Decoder", decoder.to_owned()));
+    if let Some((layout, speakers)) = counts.sound {
+        let fewer = if speakers < layout.channels() {
+            format!(", mixed down to {speakers} here")
+        } else {
+            String::new()
+        };
+        lines.push(("Sound", format!("{}{fewer}", layout.name())));
+    }
     let Some(rates) = statistics.rates else {
         lines.push(("Arrived", "Counting…".to_owned()));
         return lines;
@@ -2001,6 +2009,7 @@ fn around(place: Rect, window: Rect) -> [Rect; 4] {
 pub(super) mod tests {
     use egui::pos2;
     use leto_core::{
+        engine::SoundLayout,
         input::{InputAllowed, Key as PcKey},
         model::{AppSummary, HostId, HostKind, HostSummary, Reachability},
     };
@@ -2613,6 +2622,13 @@ pub(super) mod tests {
         let full = Counts { full_colour: Some(true), ..counts };
         let lines = statistics_lines(&statistics, Some(full), None);
         assert_eq!(lines[0].1, "2560 × 1440, 144 per second, H.265, 4:4:4");
+        // The speakers, and that they are fewer here where they are.
+        let sound = |speakers| {
+            let sound = Some((SoundLayout::Surround51, speakers));
+            statistics_lines(&statistics, Some(Counts { sound, ..counts }), None)[2].clone()
+        };
+        assert_eq!(sound(8), ("Sound", "5.1 surround".to_owned()));
+        assert_eq!(sound(2), ("Sound", "5.1 surround, mixed down to 2 here".to_owned()));
         // One that does not know who decodes says that.
         let unknown = Counts { on_graphics_card: None, ..counts };
         let lines = statistics_lines(&statistics, Some(unknown), None);

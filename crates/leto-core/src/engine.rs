@@ -298,6 +298,52 @@ pub struct ScreenMode {
     pub refresh_hz: u32,
 }
 
+/// The speakers the sound of a stream is made for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SoundLayout {
+    /// Left and right.
+    #[default]
+    Stereo,
+    /// Front left and right, centre, bass, back left and right.
+    Surround51,
+    /// The same, then side left and right.
+    Surround71,
+}
+
+impl SoundLayout {
+    pub const ALL: [Self; 3] = [Self::Stereo, Self::Surround51, Self::Surround71];
+
+    pub const fn channels(self) -> usize {
+        match self {
+            Self::Stereo => 2,
+            Self::Surround51 => 6,
+            Self::Surround71 => 8,
+        }
+    }
+
+    /// The layout of a stream with `channels` channels, when it is one.
+    pub fn of_channels(channels: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|layout| layout.channels() == channels)
+    }
+
+    /// The largest layout an output with `channels` channels plays whole.
+    pub fn for_output(channels: usize) -> Self {
+        match channels {
+            8.. => Self::Surround71,
+            6 | 7 => Self::Surround51,
+            _ => Self::Stereo,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stereo => "Stereo",
+            Self::Surround51 => "5.1 surround",
+            Self::Surround71 => "7.1 surround",
+        }
+    }
+}
+
 /// What the person chose for their streams, besides the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -312,6 +358,9 @@ pub struct Choices {
     pub optimize_games: bool,
     /// The PC's own speakers keep playing. Otherwise only this device does.
     pub sound_on_pc: bool,
+    /// The speakers to ask the sound for. `None`: those of the output this
+    /// device plays on, where it knows, and stereo elsewhere.
+    pub sound: Option<SoundLayout>,
     /// The codecs this device decodes well enough for a stream. The PC
     /// picks the best of them it can encode: AV1, then H.265, then H.264.
     pub codecs: Codecs,
@@ -334,6 +383,7 @@ impl Default for Choices {
             virtual_display: true,
             optimize_games: true,
             sound_on_pc: false,
+            sound: None,
             codecs: Codecs::default(),
             adaptive_bitrate: true,
             full_colour: false,
@@ -743,6 +793,7 @@ mod tests {
                     virtual_display: false,
                     optimize_games: false,
                     sound_on_pc: true,
+                    sound: Some(SoundLayout::Surround71),
                     codecs: Codecs::of(Codec::H265).with(Codec::H264),
                     adaptive_bitrate: false,
                     full_colour: true,

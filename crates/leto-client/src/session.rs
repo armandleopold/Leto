@@ -18,7 +18,8 @@ use std::{
 
 use leto_core::{
     engine::{
-        BITRATES_KBPS, Choices, Codec, Codecs, ScreenMode, bitrate_for, full_colour_bitrate_for,
+        BITRATES_KBPS, Choices, Codec, Codecs, ScreenMode, SoundLayout, bitrate_for,
+        full_colour_bitrate_for,
     },
     input::{GamepadButtons, GamepadKind, Input, InputAllowed, MouseButton},
     model::Encrypted,
@@ -80,6 +81,9 @@ pub struct StreamSettings {
     pub optimize_games: bool,
     /// The host's own speakers keep playing too.
     pub sound_on_pc: bool,
+    /// The speakers to ask the sound for. A host that has no such sound
+    /// sends stereo: [`AudioSetup::channels`] says what comes.
+    pub sound: SoundLayout,
     /// The codecs the pictures may come in. H.264 always may: every host
     /// sends it.
     pub codecs: Codecs,
@@ -101,6 +105,7 @@ impl Default for StreamSettings {
             virtual_display: false,
             optimize_games: true,
             sound_on_pc: false,
+            sound: SoundLayout::Stereo,
             codecs: Codecs::default(),
             full_colour: false,
         }
@@ -141,6 +146,7 @@ impl StreamSettings {
         }
         settings.optimize_games = choices.optimize_games;
         settings.sound_on_pc = choices.sound_on_pc;
+        settings.sound = choices.sound.unwrap_or_default();
         settings.codecs = choices.codecs;
         settings
     }
@@ -184,7 +190,7 @@ impl StreamSettings {
             color_space: ColorSpace::Rec601,
             color_range: ColorRange::Limited,
             local_audio_play_mode: self.sound_on_pc,
-            audio_config: AudioConfig::STEREO,
+            audio_config: audio_config(self.sound),
             gamepads_attached: ActiveGamepads::empty(),
             gamepads_persist_after_disconnect: false,
             enable_mic: false,
@@ -227,6 +233,15 @@ fn video_formats(codecs: Codecs) -> VideoFormats {
         formats |= VideoFormats::AV1_MAIN8;
     }
     formats
+}
+
+/// What the protocol calls the speakers of `sound`.
+const fn audio_config(sound: SoundLayout) -> AudioConfig {
+    match sound {
+        SoundLayout::Stereo => AudioConfig::STEREO,
+        SoundLayout::Surround51 => AudioConfig::SURROUND_51,
+        SoundLayout::Surround71 => AudioConfig::SURROUND_71,
+    }
 }
 
 /// The codec of what the protocol agreed with the host.
@@ -293,6 +308,13 @@ pub struct AudioSetup {
     pub coupled_streams: u32,
     /// Which decoded channel goes to which speaker.
     pub mapping: [u8; 8],
+}
+
+impl AudioSetup {
+    /// The speakers the sound is for, when Leto knows them.
+    pub fn layout(&self) -> Option<SoundLayout> {
+        SoundLayout::of_channels(self.channels as usize)
+    }
 }
 
 /// Receives the sound packets of a stream, in order, on a thread of the
@@ -377,6 +399,7 @@ impl Session {
         // Asked for, and the handshake only succeeds when the host agrees.
         let microphone = config.foundation_enable_mic;
 
+        let asked = settings.audio_config;
         let formats = settings.supported_video_formats;
         let host: Option<IpAddr> = config.address.parse().ok();
         let stream = MoonlightStream::connect(
@@ -391,7 +414,7 @@ impl Session {
                 waiting: 0,
                 full_colour,
             },
-            AudioAdapter { sink: audio },
+            AudioAdapter { sink: audio, asked },
             Listener { ended: Some(Box::new(ended)), leaving: Arc::clone(&leaving) },
             Arc::new(moonlight_common::crypto::rustcrypto::RustCryptoBackend),
         )?;
@@ -809,6 +832,7 @@ impl<S: VideoSink> VideoDecoder for VideoAdapter<S> {
 
 struct AudioAdapter<S> {
     sink: S,
+    asked: AudioConfig,
 }
 
 impl<S: AudioSink> AudioDecoder for AudioAdapter<S> {
@@ -835,7 +859,7 @@ impl<S: AudioSink> AudioDecoder for AudioAdapter<S> {
     }
 
     fn config(&self) -> AudioConfig {
-        AudioConfig::STEREO
+        self.asked
     }
 }
 

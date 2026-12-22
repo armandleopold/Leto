@@ -16,7 +16,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use leto_client::{Client, Pin, StreamSettings};
 use leto_core::{
     brand,
-    engine::{Codec, Codecs, Decodable},
+    engine::{Codec, Codecs, Decodable, SoundLayout},
     platform::Platform,
 };
 use leto_protocol::ports::{DEFAULT_BASE_PORT, PortMap, Service, Transport};
@@ -132,6 +132,9 @@ enum Command {
         /// Leto itself sends.
         #[arg(long)]
         full_colour: bool,
+        /// The speakers to ask the sound for.
+        #[arg(long, value_enum, default_value_t = SoundChoice::Stereo)]
+        sound: SoundChoice,
         /// Decode on the processor, never on the graphics card.
         #[arg(long)]
         software: bool,
@@ -270,6 +273,7 @@ fn run(cli: &Cli) -> Result<String, String> {
             camera,
             codec,
             full_colour,
+            sound,
             software,
         } => {
             let codecs = codec.offered(leto_media::decodable(), !*software);
@@ -281,6 +285,7 @@ fn run(cli: &Cli) -> Result<String, String> {
                 virtual_display: *virtual_display,
                 codecs,
                 full_colour: *full_colour,
+                sound: sound.layout(),
                 ..StreamSettings::default()
             };
             let card = std::env::var_os("LETO_CAMERA").is_some_and(|camera| camera == "card");
@@ -305,6 +310,26 @@ fn run(cli: &Cli) -> Result<String, String> {
             // The bridge's own files go next to the engine's.
             let folder = settings_folder(cli)?.join("bridge");
             bridge::run(client(cli)?, folder, &asked, json)
+        }
+    }
+}
+
+/// The speakers `play` asks the sound for.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum SoundChoice {
+    Stereo,
+    #[value(name = "5.1")]
+    Surround51,
+    #[value(name = "7.1")]
+    Surround71,
+}
+
+impl SoundChoice {
+    const fn layout(self) -> SoundLayout {
+        match self {
+            Self::Stereo => SoundLayout::Stereo,
+            Self::Surround51 => SoundLayout::Surround51,
+            Self::Surround71 => SoundLayout::Surround71,
         }
     }
 }

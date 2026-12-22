@@ -4,8 +4,10 @@
 //! PC. Windows hands a program what a sound output plays, as it plays it
 //! ("loopback"), which is how Sunshine and Apollo capture it too. An output
 //! plays whatever it is built for: often 48 kHz, sometimes 44.1 kHz, two
-//! channels or eight. This brings it to two channels at 48 kHz, cuts it
-//! into packets and encodes each with Opus, at a steady size.
+//! channels or eight. This brings it to the speakers the device asked for at
+//! 48 kHz, cuts it into packets and encodes each with Opus, at a steady
+//! size. An output with fewer speakers than that is given up for one that
+//! has them, for as long as the stream lasts, where there is one (`sink`).
 //!
 //! An output that plays nothing hands nothing over, and a device that gets
 //! nothing cannot tell silence from a lost PC: silence is sent then. Sound
@@ -25,19 +27,14 @@ use std::{
     time::Duration,
 };
 
+use crate::{Error, SoundCoding, SoundEncoder, endpoints, sink, surround::arrange};
 use cpal::{
     ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig,
     traits::{DeviceTrait, StreamTrait},
 };
-use opus_rs::{Application, OpusEncoder};
-
-use crate::{Error, endpoints};
 
 /// The rate a device takes the sound of a PC at, in samples a second.
 pub const PLAYED_RATE: u32 = 48_000;
-
-/// No Opus packet is longer than this.
-const LARGEST_PACKET: usize = 1500;
 
 /// Pieces of sound that wait for whoever sends them, at most. More than that and
 /// nobody is taking them: the newest are dropped.
@@ -48,18 +45,21 @@ const WAITING: usize = 64;
 /// of a second at a time, not always on time.
 const QUIET_AFTER: Duration = Duration::from_millis(30);
 
-/// Brings what an output plays to two channels at 48 kHz, cut into pieces
-/// of the same length.
+/// Brings what an output plays to the channels of a stream at 48 kHz, cut
+/// into pieces of the same length.
 struct Mixer {
+    /// Channels captured, and channels wanted.
     channels: usize,
+    wanted: usize,
     /// How far the capture advances for each sample at 48 kHz.
     step: f64,
     /// Where the next sample at 48 kHz falls, counted in captured samples
     /// from `before`.
     position: f64,
-    /// The last captured moment of the call before, left and right.
-    before: [f32; 2],
-    /// Samples at 48 kHz, left and right in turn, that do not fill a piece
+    /// The last captured moment of the call before, and those of this one,
+    /// each with the channels wanted.
+    moments: Vec<f32>,
+    /// Samples at 48 kHz, the channels in turn, that do not fill a piece
     /// yet.
     waiting: Vec<f32>,
     /// Samples of each channel in one piece.
@@ -67,90 +67,54 @@ struct Mixer {
 }
 
 impl Mixer {
-    fn new(rate: u32, channels: usize, piece: usize) -> Self {
+    fn new(rate: u32, channels: usize, wanted: usize, piece: usize) -> Self {
         Self {
             channels: channels.max(1),
+            wanted,
             step: f64::from(rate.max(1)) / f64::from(PLAYED_RATE),
             position: 1.0,
-            before: [0.0; 2],
-            waiting: Vec::with_capacity(piece * 4),
+            moments: vec![0.0; wanted],
+            waiting: Vec::with_capacity(piece * wanted * 2),
             piece: piece.max(1),
-        }
-    }
-
-    /// Left and right of one captured moment. One channel goes to both
-    /// sides. Of more than two, in the order Windows keeps them (front left
-    /// and right, centre, bass, then the ones behind and beside), the centre
-    /// goes to both sides and the others to their own, softer. The bass
-    /// channel is left out, as every mix down to two does.
-    fn sides(&self, moment: &[f32]) -> [f32; 2] {
-        match moment {
-            [] => [0.0; 2],
-            [one] => [*one; 2],
-            [left, right] => [*left, *right],
-            [left, right, rest @ ..] => {
-                let (mut left, mut right) = (*left, *right);
-                for (index, sample) in rest.iter().enumerate() {
-                    match index {
-                        0 => {
-                            left += sample * 0.707;
-                            right += sample * 0.707;
-                        }
-                        1 => {}
-                        index if index % 2 == 0 => left += sample * 0.5,
-                        _ => right += sample * 0.5,
-                    }
-                }
-                [left, right]
-            }
         }
     }
 
     /// Takes what was captured since the last call, the samples of all
     /// channels interleaved, and hands `each` every piece it completes.
     fn push(&mut self, captured: &[f32], mut each: impl FnMut(&[f32])) {
-        let moments = captured.len() / self.channels;
-        let moment = |index: usize| {
-            self.sides(&captured[index * self.channels..(index + 1) * self.channels])
-        };
+        let wanted = self.wanted;
+        let count = captured.len() / self.channels;
+        self.moments.resize((count + 1) * wanted, 0.0);
+        let places = self.moments[wanted..].chunks_exact_mut(wanted);
+        for (moment, place) in captured.chunks_exact(self.channels).zip(places) {
+            arrange(moment, place);
+        }
 
         // As for a microphone: a sample at 48 kHz falls between two
         // captured ones and takes of each what its distance to them says.
-        let mut made = Vec::new();
-        let mut position = self.position;
-        while position <= moments as f64 {
-            let index = position.floor() as usize;
-            let between = (position - index as f64) as f32;
-            let earlier = if index == 0 { self.before } else { moment(index - 1) };
-            let later = if index < moments { moment(index) } else { earlier };
-            made.push(earlier[0] + (later[0] - earlier[0]) * between);
-            made.push(earlier[1] + (later[1] - earlier[1]) * between);
-            position += self.step;
+        while self.position <= count as f64 {
+            let index = self.position.floor() as usize;
+            let between = (self.position - index as f64) as f32;
+            let earlier = &self.moments[index * wanted..][..wanted];
+            let later = &self.moments[(index + 1).min(count) * wanted..][..wanted];
+            self.waiting.extend(
+                earlier
+                    .iter()
+                    .zip(later)
+                    .map(|(earlier, later)| earlier + (later - earlier) * between),
+            );
+            self.position += self.step;
         }
-        if moments > 0 {
-            self.before = moment(moments - 1);
-            position -= moments as f64;
-        }
-        self.position = position;
-        self.waiting.extend(made);
+        self.position -= count as f64;
+        self.moments.copy_within(count * wanted.., 0);
 
-        let length = self.piece * 2;
+        let length = self.piece * wanted;
         let whole = self.waiting.len() / length * length;
         for piece in self.waiting[..whole].chunks_exact(length) {
             each(piece);
         }
         self.waiting.drain(..whole);
     }
-}
-
-/// An Opus encoder for the sound of a PC: low delay and a steady size, as
-/// a host encodes it.
-fn encoder(bitrate: u32) -> Result<OpusEncoder, Error> {
-    let mut encoder = OpusEncoder::new(PLAYED_RATE as i32, 2, Application::RestrictedLowDelay)
-        .map_err(|error| Error::Speaker(error.to_owned()))?;
-    encoder.bitrate_bps = i32::try_from(bitrate).unwrap_or(i32::MAX);
-    encoder.use_cbr = true;
-    Ok(encoder)
 }
 
 /// What the output's thread works with.
@@ -181,28 +145,30 @@ pub struct Played {
     pieces: Receiver<Vec<f32>>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    /// The packet last given.
-    packet: Vec<u8>,
     /// Encodes the sound, and silence while the output plays nothing.
-    encoder: OpusEncoder,
+    encoder: SoundEncoder,
     silence: Vec<f32>,
     /// The last packet given was silence.
     was_quiet: bool,
     lasts: Duration,
+    /// The output with more speakers, while the PC plays on it.
+    _sink: Option<sink::Sink>,
 }
 
 impl Played {
     /// Starts capturing what the sound output named `name` plays, or the
-    /// system's default one, in packets that each last `lasts`, encoded at
-    /// `bitrate` bits a second.
-    pub fn open(name: Option<&str>, bitrate: u32, lasts: Duration) -> Result<Self, Error> {
+    /// system's default one, in packets encoded as `coding` says.
+    ///
+    /// With no name and more channels asked for than the default output
+    /// has, the PC plays on another that has them meanwhile, unless
+    /// `stays`: the PC's own speakers are to keep playing.
+    pub fn open(name: Option<&str>, coding: SoundCoding, stays: bool) -> Result<Self, Error> {
         if !cfg!(windows) {
             return Err(Error::Speaker("only Windows hands over what it plays for now".to_owned()));
         }
-        let piece = (u128::from(PLAYED_RATE) * lasts.as_micros() / 1_000_000) as usize;
-        if piece == 0 {
-            return Err(Error::Speaker("a packet of sound lasts no time at all".to_owned()));
-        }
+        let piece = SoundEncoder::SAMPLES;
+        let layout = coding.layout;
+        let sink = if name.is_none() && !stays { sink::with_speakers(layout) } else { None };
         let (send, pieces) = mpsc::sync_channel(WAITING);
         let (tell, told) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -214,7 +180,7 @@ impl Played {
             .spawn({
                 let stop = Arc::clone(&stop);
                 move || {
-                    let stream = match capture(name.as_deref(), piece, send) {
+                    let stream = match capture(name.as_deref(), layout.channels(), piece, send) {
                         Ok(stream) => stream,
                         Err(error) => {
                             let _ = tell.send(Err(error));
@@ -238,11 +204,11 @@ impl Played {
             pieces,
             stop,
             thread: Some(thread),
-            packet: Vec::new(),
-            encoder: encoder(bitrate)?,
-            silence: vec![0.0; piece * 2],
+            encoder: SoundEncoder::new(coding)?,
+            silence: vec![0.0; piece * layout.channels()],
             was_quiet: false,
-            lasts,
+            lasts: Duration::from_secs(piece as u64) / PLAYED_RATE,
+            _sink: sink,
         })
     }
 
@@ -259,18 +225,12 @@ impl Played {
             Err(RecvTimeoutError::Disconnected) => return None,
         };
         self.was_quiet = piece.is_none();
+        // One that is not encoded is a moment lost, and the next goes on.
         let sound = piece.as_deref().unwrap_or(&self.silence);
-        let samples = self.silence.len() / 2;
-        self.packet.resize(LARGEST_PACKET, 0);
-        let length = match self.encoder.encode(sound, samples, &mut self.packet) {
-            Ok(length) => length,
-            Err(error) => {
-                log::debug!("a moment of the PC's sound was not encoded: {error}");
-                self.encoder.encode(&self.silence, samples, &mut self.packet).ok()?
-            }
-        };
-        self.packet.truncate(length);
-        Some(&self.packet)
+        self.encoder
+            .encode(sound)
+            .inspect_err(|error| log::debug!("a moment of the PC's sound was not encoded: {error}"))
+            .ok()
     }
 }
 
@@ -284,9 +244,10 @@ impl Drop for Played {
     }
 }
 
-/// Starts capturing what an output plays.
+/// Starts capturing what an output plays, for a stream of `wanted` channels.
 fn capture(
     name: Option<&str>,
+    wanted: usize,
     piece: usize,
     pieces: SyncSender<Vec<f32>>,
 ) -> Result<cpal::Stream, Error> {
@@ -295,7 +256,8 @@ fn capture(
     // Windows hands it over in.
     let mixed = device.default_output_config().map_err(played_error)?;
     let (rate, channels) = (mixed.sample_rate(), usize::from(mixed.channels()));
-    let capture = Capture { mixer: Mixer::new(rate, channels, piece), samples: Vec::new(), pieces };
+    let mixer = Mixer::new(rate, channels, wanted, piece);
+    let capture = Capture { mixer, samples: Vec::new(), pieces };
     let config = mixed.config();
     let stream = match mixed.sample_format() {
         SampleFormat::F32 => build::<f32>(&device, config, capture),
@@ -307,7 +269,7 @@ fn capture(
     .map_err(played_error)?;
     stream.play().map_err(played_error)?;
     log::info!(
-        "what this PC plays is captured: {channels} channels as {} at {rate} Hz",
+        "what this PC plays is captured: {channels} channels as {} at {rate} Hz, sent as {wanted}",
         mixed.sample_format()
     );
     Ok(stream)
@@ -355,7 +317,7 @@ mod tests {
 
     #[test]
     fn two_channels_at_the_rate_of_a_device_pass_as_they_are() {
-        let mut mixer = Mixer::new(48_000, 2, 4);
+        let mut mixer = Mixer::new(48_000, 2, 2, 4);
         let captured: Vec<f32> = (0..20).map(|sample| sample as f32 / 100.0).collect();
         let pieces = pieces(&mut mixer, &captured);
         // Ten moments: two pieces of four, and two moments that wait.
@@ -372,13 +334,13 @@ mod tests {
 
     #[test]
     fn one_channel_goes_to_both_sides() {
-        let mut mixer = Mixer::new(48_000, 1, 2);
+        let mut mixer = Mixer::new(48_000, 1, 2, 2);
         assert_eq!(pieces(&mut mixer, &[0.25, -0.5]), [[0.25, 0.25, -0.5, -0.5]]);
     }
 
     #[test]
     fn eight_channels_are_mixed_to_two_without_the_bass() {
-        let mut mixer = Mixer::new(48_000, 8, 1);
+        let mut mixer = Mixer::new(48_000, 8, 2, 1);
         // Front left, front right, centre, bass, behind and beside.
         let moment = [0.1, 0.2, 0.1, 9.0, 0.2, 0.4, 0.2, 0.4];
         let pieces = pieces(&mut mixer, &moment);
@@ -393,7 +355,7 @@ mod tests {
         // parts, comes out as a second at 48 kHz, still climbing.
         let captured: Vec<f32> =
             (0..44_100).flat_map(|sample| [sample as f32 / 44_100.0; 2]).collect();
-        let mut mixer = Mixer::new(44_100, 2, 240);
+        let mut mixer = Mixer::new(44_100, 2, 2, 240);
         let mut made = Vec::new();
         let mut rest = &captured[..];
         for size in [882, 2, 1764, 440].iter().cycle() {
@@ -412,20 +374,17 @@ mod tests {
     }
 
     #[test]
-    fn the_packets_of_a_host_all_have_the_size_its_bit_rate_says() {
-        // 96 kbit/s in packets of 5 ms: 60 bytes each, sound or silence.
-        let mut encoder = encoder(96_000).expect("an encoder");
-        let mut packet = vec![0; LARGEST_PACKET];
-        let tone: Vec<f32> =
-            (0..240).flat_map(|sample| [(sample as f32 * 0.06).sin() * 0.4; 2]).collect();
-        for sound in [&tone[..], &[0.0; 480][..], &tone[..]] {
-            assert_eq!(encoder.encode(sound, 240, &mut packet).expect("a packet"), 60);
-        }
+    fn surround_sound_passes_as_it_is_and_two_channels_leave_the_rest_silent() {
+        let moments: Vec<f32> = (0..24).map(|sample| sample as f32 / 100.0).collect();
+        let mut mixer = Mixer::new(48_000, 6, 6, 4);
+        assert_eq!(pieces(&mut mixer, &moments), [moments]);
+        let mut mixer = Mixer::new(48_000, 2, 6, 1);
+        assert_eq!(pieces(&mut mixer, &[0.1, 0.2]), [[0.1, 0.2, 0.0, 0.0, 0.0, 0.0]]);
     }
 
     #[cfg(not(windows))]
     #[test]
     fn a_system_that_hands_nothing_over_says_so() {
-        assert!(Played::open(None, 96_000, Duration::from_millis(5)).is_err());
+        assert!(Played::open(None, SoundCoding::STEREO, false).is_err());
     }
 }

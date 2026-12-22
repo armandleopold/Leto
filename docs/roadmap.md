@@ -29,7 +29,7 @@ Progress:
 - Done: find PCs on the network or by address, pair with a PIN, list the apps
   and their covers, in the desktop app and on the command line.
 - Done: start an app, see its picture and hear its sound, leave, resume and
-  close it. H.264 in software and stereo sound for now.
+  close it. H.264 in software for now.
 - Done: play with the keyboard, the mouse and gamepads. Ctrl+Alt+Shift+Q
   leaves a stream, as in Moonlight, because every other key is the PC's.
 - Done: a stream feels like Moonlight's. It fills the screen as it
@@ -112,7 +112,10 @@ Progress:
   once against a real WireGuard server, on a Raspberry Pi, from the Windows
   app. See
   [architecture.md](architecture.md#through-a-wireguard-tunnel).
-- Later in this step: HDR, surround sound, decoding on the graphics card on
+- Done, but never heard on real surround speakers: 5.1 and 7.1 sound, from
+  Sunshine, Apollo and Leto's own host. See
+  [architecture.md](architecture.md#a-stream).
+- Later in this step: HDR, decoding on the graphics card on
   macOS and Linux, and H.265 and AV1 in the browser.
 
 What the web client does not do yet:

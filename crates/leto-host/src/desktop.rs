@@ -41,10 +41,7 @@ use crate::invite;
 use crate::received::{Received, Report};
 use crate::server::{
     Card, Clipboard, Host, Options, Tune,
-    source::{
-        Asked, Controls, Packets, Picture, Pictures, SOUND_BITRATE, SOUND_PACKET,
-        SOUND_PACKET_BYTES, Screen, Sound, Watching,
-    },
+    source::{Asked, Controls, Packets, Picture, Pictures, Screen, Sound, SoundAsked, Watching},
 };
 
 /// The port a PC shared by Leto itself answers on, with the others counted
@@ -181,13 +178,14 @@ impl Pictures for Shots {
     }
 }
 
-/// What this PC plays, on its default sound output.
+/// What this PC plays, on its default sound output, or on one with as many
+/// speakers as the device asked for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Speakers;
 
 impl Sound for Speakers {
-    fn open(&self) -> Option<Box<dyn Packets>> {
-        match Played::open(None, SOUND_BITRATE, SOUND_PACKET) {
+    fn open(&self, asked: SoundAsked) -> Option<Box<dyn Packets>> {
+        match Played::open(None, asked.coding, asked.on_pc) {
             Ok(played) => Some(Box::new(Listened(played))),
             Err(error) => {
                 log::warn!("{error}");
@@ -201,7 +199,7 @@ struct Listened(Played);
 
 impl Packets for Listened {
     fn next(&mut self) -> Option<&[u8]> {
-        self.0.wait().filter(|packet| packet.len() == SOUND_PACKET_BYTES)
+        self.0.wait()
     }
 }
 
@@ -411,6 +409,8 @@ impl Shared {
     pub fn start(folder: &Path, sharing: &Sharing) -> io::Result<Self> {
         // One left behind would pass for a screen of the PC's own.
         virtual_screen::clear();
+        // And the PC would stay silent on the output of a stream that broke.
+        leto_media::put_sound_output_back();
         let encodes = encodes();
         if encodes == Codecs::NONE {
             return Err(io::Error::new(

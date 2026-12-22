@@ -17,14 +17,14 @@ use std::{
 };
 
 use leto_client::{
-    AppSummary, CameraLink, CameraSettings, Client, Counter, Decoded, Encrypted, Ended, HostId,
-    Session, StreamSettings, VideoFrame, VideoSetup, VideoSink,
-    engine::{CameraOffer, Codec},
+    AppSummary, AudioSetup, AudioSink, CameraLink, CameraSettings, Client, Counter, Decoded,
+    Encrypted, Ended, HostId, Session, StreamSettings, VideoFrame, VideoSetup, VideoSink,
+    engine::{CameraOffer, Codec, SoundLayout},
     files,
 };
 use leto_media::{
-    CameraFeed, Carrier, Encoded, Feeding, Limits, Microphone, Picture, Sending, VideoDecoder,
-    VoiceCoding,
+    CameraFeed, Carrier, Encoded, Feeding, Limits, Microphone, Picture, Sending, SoundDecoder,
+    VideoDecoder, VoiceCoding,
 };
 use serde::Serialize;
 
@@ -93,6 +93,12 @@ struct Report {
     video_kbps: u64,
     sound_packets: u64,
     sound_kbps: u64,
+    /// The channels the sound came in, and how loud the loudest moment of
+    /// each was, from 0 to 1, in the order Windows keeps them.
+    sound_channels: usize,
+    sound_loudest: Vec<f32>,
+    /// Packets of sound that did not decode.
+    sound_undecodable: u64,
     /// What travelled encrypted between the PC and this device.
     encrypted: Encrypted,
     /// The PC takes the microphone of this device.
@@ -142,10 +148,12 @@ pub fn play(
         picture: Picture::default(),
         decoding: Arc::clone(&decoding),
     };
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let audio = Listener { counter: counter.audio(), decoder: None, heard: Arc::clone(&heard) };
     let (ended, endings) = mpsc::channel();
     let asked = Instant::now();
     let session = client
-        .play(&host.id, app.id, settings, video, counter.audio(), move |reason| {
+        .play(&host.id, app.id, settings, video, audio, move |reason| {
             let _ = ended.send(reason);
         })
         .map_err(|error| error.to_string())?;
@@ -191,6 +199,7 @@ pub fn play(
     let watched = connected.elapsed().as_secs_f64();
     let tally = counter.tally();
     let decoding = decoding.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let heard = heard.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // The microphone stops with the stream. Leaving a stream is letting go
     // of it.
     let voice = listening
@@ -223,6 +232,9 @@ pub fn play(
         video_kbps: kbps(tally.video_bytes),
         sound_packets: tally.audio_packets,
         sound_kbps: kbps(tally.audio_bytes),
+        sound_channels: heard.loudest.len(),
+        sound_loudest: heard.loudest,
+        sound_undecodable: heard.failed,
         encrypted,
         takes_microphone,
         microphone_frames: voice.as_ref().and_then(|voice| voice.as_ref().ok().copied()),
@@ -283,6 +295,11 @@ pub fn play(
             ),
         },
         format!("Sound  {} packets, {} kbit/s", report.sound_packets, report.sound_kbps),
+        format!(
+            "       {}, could not decode {}",
+            speakers(&report.sound_loudest),
+            report.sound_undecodable
+        ),
         format!("Secret {}", report.encrypted.summary()),
         match (&report.microphone_problem, report.microphone_frames, report.takes_microphone) {
             (Some(problem), _, _) => format!("Voice  not sent: {problem}"),
@@ -506,6 +523,75 @@ impl Drop for ToPc {
     }
 }
 
+/// What came of the sound: how loud each channel ever was.
+#[derive(Debug, Default, Clone)]
+struct Heard {
+    loudest: Vec<f32>,
+    failed: u64,
+}
+
+/// Counts the sound of a stream and decodes it, without playing it.
+struct Listener<S> {
+    counter: S,
+    decoder: Option<SoundDecoder>,
+    heard: Arc<Mutex<Heard>>,
+}
+
+impl<S: AudioSink> AudioSink for Listener<S> {
+    fn setup(&mut self, setup: AudioSetup) {
+        self.counter.setup(setup);
+        let channels = setup.channels as usize;
+        self.decoder = SoundDecoder::new(
+            setup.sample_rate,
+            channels,
+            setup.streams as usize,
+            setup.coupled_streams as usize,
+            &setup.mapping,
+        )
+        .inspect_err(|error| log::warn!("{error}"))
+        .ok();
+        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        *heard = Heard { loudest: vec![0.0; channels], failed: 0 };
+    }
+
+    fn packet(&mut self, opus: &[u8]) {
+        self.counter.packet(opus);
+        let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        match self.decoder.as_mut().map(|decoder| decoder.decode(opus)) {
+            Some(Ok(samples)) => {
+                let channels = heard.loudest.len().max(1);
+                for moment in samples.chunks_exact(channels) {
+                    for (loudest, sample) in heard.loudest.iter_mut().zip(moment) {
+                        *loudest = loudest.max(sample.abs());
+                    }
+                }
+            }
+            _ => heard.failed += 1,
+        }
+    }
+}
+
+/// How loud each speaker was, in words.
+fn speakers(loudest: &[f32]) -> String {
+    const NAMES: [&str; 8] = [
+        "front left",
+        "front right",
+        "centre",
+        "bass",
+        "back left",
+        "back right",
+        "side left",
+        "side right",
+    ];
+    let name = SoundLayout::of_channels(loudest.len()).map_or("no speakers", SoundLayout::name);
+    let each: Vec<String> = NAMES
+        .iter()
+        .zip(loudest)
+        .map(|(name, loudest)| format!("{name} {:.0}%", loudest * 100.0))
+        .collect();
+    format!("in {}, the loudest of each: {}", name.replace("Stereo", "stereo"), each.join(", "))
+}
+
 /// How decoding went.
 #[derive(Debug, Default, Clone)]
 struct Decoding {
@@ -616,6 +702,7 @@ mod tests {
             virtual_display: false,
             optimize_games: true,
             sound_on_pc: false,
+            sound: SoundLayout::Stereo,
             codecs: Codecs::of(Codec::H264),
             full_colour: false,
         },

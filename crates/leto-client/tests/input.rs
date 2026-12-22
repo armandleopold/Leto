@@ -13,7 +13,7 @@ use std::{
 
 use leto_client::{
     Client, Counter, InputError, Session, StreamSettings,
-    engine::{Codec, Codecs},
+    engine::{Codec, Codecs, SoundLayout},
     input::{
         GamepadButtons, GamepadKind, GamepadState, Input, InputAllowed, Key, Modifiers, MouseButton,
     },
@@ -29,6 +29,7 @@ const SMALL: StreamSettings = StreamSettings {
     virtual_display: false,
     optimize_games: true,
     sound_on_pc: false,
+    sound: SoundLayout::Stereo,
     codecs: Codecs::of(Codec::H264),
     full_colour: false,
 };

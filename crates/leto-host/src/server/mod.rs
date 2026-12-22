@@ -1705,6 +1705,7 @@ fn launch(
         encrypt_video: shared.options.encrypt_video,
         screen: Arc::clone(&shared.options.screen),
         sound: Arc::clone(&shared.options.sound),
+        sound_on_pc: query.get("localAudioPlayMode") == Some(&"1"),
         controls: shared.options.controls.clone(),
         microphone: shared.options.microphone,
         camera: shared.cameras.clone(),

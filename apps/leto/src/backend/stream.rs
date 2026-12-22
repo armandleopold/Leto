@@ -549,10 +549,11 @@ impl AudioSink for Sound {
     fn setup(&mut self, setup: AudioSetup) {
         self.outlet.sound_begins(Instant::now());
         self.lost = 0;
-        if setup.channels != 2 {
-            let problem = format!("Leto plays stereo only, and the PC sends {}", setup.channels);
-            return self.outlet.set_sound_problem(format!("{problem} channels."));
-        }
+        let Some(layout) = setup.layout() else {
+            let channels = setup.channels;
+            let problem = format!("Leto does not play the {channels} channels the PC sends.");
+            return self.outlet.set_sound_problem(problem);
+        };
         let decoder = SoundDecoder::new(
             setup.sample_rate,
             setup.channels as usize,
@@ -562,9 +563,16 @@ impl AudioSink for Sound {
         );
         // A stream without sound is still worth watching.
         match decoder.and_then(|decoder| {
-            Ok((decoder, Speaker::open(setup.sample_rate, self.speakers.as_deref())?))
+            Ok((
+                decoder,
+                Speaker::open(setup.sample_rate, layout.channels(), self.speakers.as_deref())?,
+            ))
         }) {
-            Ok(playing) => self.playing = Some(playing),
+            Ok((decoder, speaker)) => {
+                let speakers = speaker.speakers();
+                self.outlet.count(|counts| counts.sound = Some((layout, speakers)));
+                self.playing = Some((decoder, speaker));
+            }
             Err(error) => self.outlet.set_sound_problem(sentence(&error.to_string())),
         }
     }
@@ -606,7 +614,7 @@ mod tests {
 
     use leto_client::{
         Client, Counter, StreamSettings,
-        engine::{Codec, Codecs},
+        engine::{Codec, Codecs, SoundLayout},
     };
     use leto_testhost::FakeHost;
 
@@ -697,6 +705,7 @@ mod tests {
             virtual_display: false,
             optimize_games: true,
             sound_on_pc: false,
+            sound: SoundLayout::Stereo,
             codecs: Codecs::of(Codec::H264),
             full_colour,
         };
@@ -784,6 +793,7 @@ mod tests {
             virtual_display: false,
             optimize_games: true,
             sound_on_pc: false,
+            sound: SoundLayout::Stereo,
             codecs: Codecs::of(Codec::H264),
             full_colour: false,
         };
@@ -885,6 +895,7 @@ mod tests {
             virtual_display: false,
             optimize_games: true,
             sound_on_pc: false,
+            sound: SoundLayout::Stereo,
             codecs: Codecs::of(Codec::H264),
             full_colour: false,
         };
