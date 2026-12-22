@@ -496,6 +496,11 @@ struct Shared {
 }
 
 impl Shared {
+    /// The codecs offered now.
+    fn encodes(&self) -> Codecs {
+        self.options.screen.encodes().unwrap_or(self.options.encodes)
+    }
+
     /// The apps to list, read again: the PC's owner may have set up
     /// another since a device last asked.
     fn apps_now(&self) -> Vec<App> {
@@ -650,6 +655,11 @@ impl Host {
     /// The address a person would type to add this host.
     pub fn address(&self) -> String {
         format!("127.0.0.1:{}", self.shared.http_port)
+    }
+
+    /// The codecs devices are offered now.
+    pub fn encodes(&self) -> Codecs {
+        self.shared.encodes()
     }
 
     /// The port of the plain HTTP API, the one hosts announce.
@@ -1513,7 +1523,7 @@ fn respond(
                 shared.id,
                 shared.https_port,
                 shared.http_port,
-                codec_mode_support(shared.options.encodes),
+                codec_mode_support(shared.encodes()),
                 u8::from(authorized),
                 running.unwrap_or(0),
                 if running.is_some() { "SUNSHINE_SERVER_BUSY" } else { "SUNSHINE_SERVER_FREE" },
@@ -1651,7 +1661,7 @@ fn launch(
         controls: shared.options.controls.clone(),
         microphone: shared.options.microphone,
         camera: shared.cameras.clone(),
-        encodes: shared.options.encodes,
+        encodes: shared.encodes(),
         steered: shared.options.steered(),
         losing: Arc::clone(&shared.losing),
         waits_for_goodbye: shared.options.waits_for_goodbye,

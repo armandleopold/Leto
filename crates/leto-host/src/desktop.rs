@@ -91,6 +91,10 @@ impl Screen for Desktop {
             }
         }
     }
+
+    fn encodes(&self) -> Option<Codecs> {
+        Some(encodes())
+    }
 }
 
 /// The pictures of the screen, for one stream.
@@ -376,7 +380,6 @@ fn new_id() -> io::Result<String> {
 pub struct Shared {
     host: Host,
     name: String,
-    encodes: Codecs,
     /// Dropping it withdraws the announcement.
     _announced: Option<mdns_sd::ServiceDaemon>,
 }
@@ -426,7 +429,7 @@ impl Shared {
             sharing.name,
             host.port()
         );
-        Ok(Self { host, name: sharing.name.clone(), encodes, _announced: announced })
+        Ok(Self { host, name: sharing.name.clone(), _announced: announced })
     }
 
     /// The host that answers the devices: its PIN, its paired devices, its
@@ -460,9 +463,9 @@ impl Shared {
         &self.name
     }
 
-    /// The codecs devices are offered.
+    /// The codecs devices are offered now.
     pub fn encodes(&self) -> Codecs {
-        self.encodes
+        self.host.encodes()
     }
 }
 

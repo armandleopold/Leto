@@ -13,7 +13,10 @@ use std::{
     time::Duration,
 };
 
-use leto_core::{engine::Codec, input::Input};
+use leto_core::{
+    engine::{Codec, Codecs},
+    input::Input,
+};
 
 use super::media::{Hands, Melody, TestCard};
 use crate::camera::Seen;
@@ -94,6 +97,14 @@ pub trait Screen: fmt::Debug + Send + Sync {
     /// Starts the pictures of one stream. `None` when there is nothing to
     /// show, or no way to encode it as `asked`.
     fn open(&self, asked: Asked) -> Option<Box<dyn Pictures>>;
+
+    /// The codecs to offer now, where that can change: a codec whose
+    /// encoder failed is offered no more, and a stream in it that has no
+    /// picture left ends as a lost one, for the device to ask again. Nothing
+    /// keeps those of [`Options::encodes`](super::Options::encodes).
+    fn encodes(&self) -> Option<Codecs> {
+        None
+    }
 }
 
 /// The sound of one stream.
