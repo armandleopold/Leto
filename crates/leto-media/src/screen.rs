@@ -127,6 +127,10 @@ pub struct Wanted {
     pub bitrate_kbps: u32,
     pub codec: Codec,
     pub colours: Colours,
+    /// A colour for every pixel, in pictures twice as high as `height` (see
+    /// [`crate::full`]). Where the codec or the encoder takes none that
+    /// high, ordinary pictures are made instead.
+    pub full_colour: bool,
 }
 
 /// One picture of the screen, encoded.
@@ -276,6 +280,7 @@ mod tests {
             bitrate_kbps: 10_000,
             codec: Codec::H264,
             colours: Colours::default(),
+            full_colour: false,
         };
         assert!(ScreenStream::open(wanted).is_err());
     }

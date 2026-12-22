@@ -440,6 +440,38 @@ three times at most.
 
 The statistics show the rate, the most it may reach and the link.
 
+### A colour for every pixel
+
+A video carries a brightness for every pixel, but one colour for every four
+(4:2:0). Films do not show it. Small coloured text does: its edges blur.
+Codecs have a 4:4:4 form without that, but few graphics cards decode it, and
+Windows' own decoders may not either. So "Full colour (4:4:4)", off by
+default, does not depend on it.
+
+Leto's own host packs the picture in an ordinary 4:2:0 one twice as high
+(`leto_media::full`): the top half is the ordinary picture, and the bottom
+half holds the three colours out of four that it leaves out. Nothing is
+averaged or thrown away before the encoder, which still compresses all of it.
+Any encoder takes such a picture and any decoder gives it back, on the card
+as ever; the shader that draws it puts each colour back on its pixel.
+
+- The host says that it can (`<LetoFullColour>1</LetoFullColour>` in its
+  `serverinfo`), and a client asks with `letoFullColour=1` when it starts or
+  resumes an app. Sunshine and Apollo know nothing of it, and stream in 4:2:0
+  as before.
+- The client tells by the height of each picture whether it holds every
+  colour. A host that cannot after all, because its encoder refuses so high a
+  picture, sends ordinary ones, and nothing else changes.
+- It takes twice the pixels to encode and decode, so there is a limit to the
+  size (`leto_core::engine::full_colour_fits`), much lower in H.264 than in
+  H.265 and AV1. A client whose card does not decode that size does not ask.
+- An automatic bit rate is half as high again.
+- The browser and Android do not have it yet.
+
+The statistics say "4:4:4" or "4:2:0", after what the pictures hold and not
+what was asked. The stand-in host's test card has stripes one pixel wide in
+its top left corner: red and blue in 4:4:4, purple in 4:2:0.
+
 ### What goes first
 
 Input goes first, then sound, then pictures.
@@ -1387,7 +1419,7 @@ What it does not do yet:
   or for an administrator, unless Leto's service streams the PC: the last
   picture stays, and the screen is asked for again every second.
 - Make a screen for a device, start apps, take a microphone or a camera
-  (the companion still does, beside Apollo), HDR, 4:4:4, surround sound, or
+  (the companion still does, beside Apollo), HDR, surround sound, or
   more than the main screen.
 - Let a device do less than everything. Apollo grants what a device may
   see, hear and control one by one; here a paired device sees the screen,

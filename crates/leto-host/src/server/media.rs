@@ -13,6 +13,7 @@
 use std::time::{Duration, Instant};
 
 use leto_core::input::{GamepadButtons, Input};
+use leto_media::full;
 use openh264::{
     OpenH264API,
     encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, RateControlMode},
@@ -43,24 +44,30 @@ impl Yuv {
     }
 }
 
-/// A picture in the planar 4:2:0 layout: full-size luma, quarter-size chroma.
+/// A picture in three planes: full-size luma, and chroma at half its size
+/// each way (4:2:0), or as large when every pixel has its own (4:4:4).
 #[derive(Clone)]
 struct Planes {
     width: usize,
     height: usize,
+    /// How many pixels share a colour, each way: two, or one.
+    shared: usize,
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
 }
 
 impl Planes {
-    fn new(width: usize, height: usize, colour: Yuv) -> Self {
+    fn new(width: usize, height: usize, full: bool, colour: Yuv) -> Self {
+        let shared = if full { 1 } else { 2 };
+        let colours = width / shared * (height / shared);
         Self {
             width,
             height,
+            shared,
             y: vec![colour.0; width * height],
-            u: vec![colour.1; width * height / 4],
-            v: vec![colour.2; width * height / 4],
+            u: vec![colour.1; colours],
+            v: vec![colour.2; colours],
         }
     }
 
@@ -74,9 +81,11 @@ impl Planes {
         for row in top..bottom {
             self.y[row * self.width + left..row * self.width + right].fill(colour.0);
         }
-        let half = self.width / 2;
-        for row in top / 2..bottom.div_ceil(2).min(self.height / 2) {
-            let (from, to) = (row * half + left / 2, row * half + right.div_ceil(2).min(half));
+        let shared = self.shared;
+        let across = self.width / shared;
+        for row in top / shared..bottom.div_ceil(shared).min(self.height / shared) {
+            let from = row * across + left / shared;
+            let to = row * across + right.div_ceil(shared).min(across);
             self.u[from..to].fill(colour.1);
             self.v[from..to].fill(colour.2);
         }
@@ -110,7 +119,7 @@ impl YUVSource for Planes {
     }
 
     fn strides(&self) -> (usize, usize, usize) {
-        (self.width, self.width / 2, self.width / 2)
+        (self.width, self.width / self.shared, self.width / self.shared)
     }
 
     fn y(&self) -> &[u8] {
@@ -206,6 +215,9 @@ pub(crate) struct TestCard {
     fps: u32,
     background: Planes,
     canvas: Planes,
+    /// What is encoded of a canvas with a colour for every pixel: an
+    /// ordinary picture twice as high.
+    tall: Option<Planes>,
     number: u64,
     data: Vec<u8>,
     /// When the picture before this one was due.
@@ -242,10 +254,12 @@ pub(crate) fn pace(due: Instant, interval: Duration) -> Instant {
 
 impl TestCard {
     /// A card of `width` by `height`, rounded down to even numbers and to
-    /// what the encoder accepts.
-    pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32) -> Option<Self> {
+    /// what the encoder accepts. With `full`, every pixel has its own
+    /// colour, if the encoder accepts that: it is a picture twice as high.
+    pub fn new(width: u32, height: u32, fps: u32, bitrate_kbps: u32, full: bool) -> Option<Self> {
         let width = (width.clamp(64, MAX_WIDTH) & !1) as usize;
         let height = (height.clamp(64, MAX_HEIGHT) & !1) as usize;
+        let full = full && height * 2 <= MAX_HEIGHT as usize;
 
         // A host never skips a frame to save bits, and sends a keyframe only
         // at the start and when the client asks for one. Without rate control
@@ -268,7 +282,8 @@ impl TestCard {
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config).ok()?;
 
         let ground = Yuv::from_rgb(0x15, 0x13, 0x12);
-        let mut background = Planes::new(width, height, ground);
+        let mut background = Planes::new(width, height, full, ground);
+        let tall = full.then(|| Planes::new(width, height * 2, false, ground));
         // The classic bars: white, yellow, cyan, green, magenta, red, blue,
         // black, at three quarters of full brightness.
         let bars = [
@@ -294,11 +309,26 @@ impl TestCard {
             );
         }
 
+        // Stripes one pixel wide, red and blue, in the top left corner:
+        // purple where four pixels share a colour, and themselves where each
+        // has its own.
+        let (red, blue) = (Yuv::from_rgb(230, 40, 40), Yuv::from_rgb(40, 40, 230));
+        let unit = (height / 30).max(4);
+        for column in 0..unit * 4 {
+            let mut colour = if column % 2 == 0 { red } else { blue };
+            if background.shared > 1 {
+                colour.1 = red.1.midpoint(blue.1);
+                colour.2 = red.2.midpoint(blue.2);
+            }
+            background.rectangle(unit + column, unit * 4, 1, unit * 2, colour);
+        }
+
         Some(Self {
             encoder,
             fps: fps.max(1),
             canvas: background.clone(),
             background,
+            tall,
             number: 0,
             data: Vec::new(),
             due: None,
@@ -345,7 +375,19 @@ impl TestCard {
             self.encoder.force_intra_frame();
         }
         self.number += 1;
-        let encoded = self.encoder.encode(&self.canvas).ok()?;
+        let picture = match &mut self.tall {
+            Some(tall) => {
+                let canvas = &self.canvas;
+                let size = (canvas.width, canvas.height);
+                let into = [&mut tall.y, &mut tall.u, &mut tall.v];
+                if !full::pack(size, [&canvas.y, &canvas.u, &canvas.v], into) {
+                    return None;
+                }
+                &*tall
+            }
+            None => &self.canvas,
+        };
+        let encoded = self.encoder.encode(picture).ok()?;
         let kind = encoded.frame_type();
         if matches!(kind, FrameType::Skip | FrameType::Invalid) {
             return None;
@@ -383,7 +425,7 @@ impl TestCard {
 
         let frame = Yuv::from_rgb(0xF2, 0xED, 0xE4);
         self.canvas.rectangle(left - 2, top - 2, width + 4, height + 4, frame);
-        let half = card_width / 2;
+        let shared = self.canvas.shared;
         for row in 0..height {
             let from = row * seen.height / height * seen.width;
             for column in 0..width {
@@ -391,8 +433,9 @@ impl TestCard {
                 let Yuv(y, u, v) =
                     Yuv::from_rgb(seen.rgba[at], seen.rgba[at + 1], seen.rgba[at + 2]);
                 self.canvas.y[(top + row) * card_width + left + column] = y;
-                if row % 2 == 0 && column % 2 == 0 {
-                    let colour = (top + row) / 2 * half + (left + column) / 2;
+                if row % shared == 0 && column % shared == 0 {
+                    let colour =
+                        (top + row) / shared * (card_width / shared) + (left + column) / shared;
                     self.canvas.u[colour] = u;
                     self.canvas.v[colour] = v;
                 }
@@ -531,7 +574,7 @@ mod tests {
 
     #[test]
     fn the_card_starts_with_a_keyframe_and_makes_one_on_request() {
-        let mut card = TestCard::new(320, 180, 30, 2000).expect("the encoder starts");
+        let mut card = TestCard::new(320, 180, 30, 2000, false).expect("the encoder starts");
         let hands = Hands::default();
         assert!(card.draw(false, hands, None).expect("a first picture").keyframe);
         assert!(!card.draw(false, hands, None).expect("a second picture").keyframe);
@@ -543,7 +586,7 @@ mod tests {
         use openh264::decoder::Decoder;
 
         let (width, height, fps) = (640.0f32, 360.0f32, 30.0f32);
-        let mut card = TestCard::new(640, 360, 30, 2000).expect("the encoder starts");
+        let mut card = TestCard::new(640, 360, 30, 2000, false).expect("the encoder starts");
         let mut decoder = Decoder::new().expect("the decoder starts");
         let ground = i32::from(Yuv::from_rgb(0x15, 0x13, 0x12).0);
 
@@ -565,7 +608,8 @@ mod tests {
                     let away = |disc: (f32, f32)| {
                         (column as f32 - disc.0).hypot(row as f32 - disc.1) > height / 7.0 + 12.0
                     };
-                    if away(sun) && away(moon) {
+                    let stripes = (12..60).contains(&column) && (48..72).contains(&row);
+                    if away(sun) && away(moon) && !stripes {
                         let luma = i32::from(decoded.y()[row * stride + column]);
                         assert!((luma - ground).abs() <= 2, "{luma} at {column}, {row}");
                     }
@@ -576,7 +620,7 @@ mod tests {
 
     #[test]
     fn an_odd_size_is_rounded_down() {
-        let card = TestCard::new(321, 181, 30, 2000).expect("the encoder starts");
+        let card = TestCard::new(321, 181, 30, 2000, false).expect("the encoder starts");
         assert_eq!((card.canvas.width, card.canvas.height), (320, 180));
     }
 

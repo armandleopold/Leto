@@ -17,7 +17,9 @@ use std::{
 };
 
 use leto_core::{
-    engine::{BITRATES_KBPS, Choices, Codec, Codecs, ScreenMode, bitrate_for},
+    engine::{
+        BITRATES_KBPS, Choices, Codec, Codecs, ScreenMode, bitrate_for, full_colour_bitrate_for,
+    },
     input::{GamepadButtons, GamepadKind, Input, InputAllowed, MouseButton},
     model::Encrypted,
 };
@@ -81,6 +83,10 @@ pub struct StreamSettings {
     /// The codecs the pictures may come in. H.264 always may: every host
     /// sends it.
     pub codecs: Codecs,
+    /// Asks for a colour for every pixel. Only Leto's own host sends that;
+    /// the others ignore the question, and [`VideoSetup::full_colour`] says
+    /// what the host answered.
+    pub full_colour: bool,
 }
 
 impl Default for StreamSettings {
@@ -96,6 +102,7 @@ impl Default for StreamSettings {
             optimize_games: true,
             sound_on_pc: false,
             codecs: Codecs::default(),
+            full_colour: false,
         }
     }
 }
@@ -124,6 +131,11 @@ impl StreamSettings {
     pub fn chosen(screen: Option<ScreenMode>, choices: Choices) -> Self {
         let mut settings = screen.map_or_else(Self::default, Self::for_screen);
         settings.virtual_display &= choices.virtual_display;
+        settings.full_colour = choices.full_colour;
+        if settings.full_colour {
+            settings.bitrate_kbps =
+                full_colour_bitrate_for(settings.width, settings.height, settings.fps);
+        }
         if let Some(kbps) = choices.bitrate_kbps {
             settings.bitrate_kbps = kbps.clamp(BITRATES_KBPS.0, BITRATES_KBPS.1);
         }
@@ -143,6 +155,10 @@ impl StreamSettings {
             // on that screen: it multiplies the screen's size, and the
             // stream's with it, which only makes more pixels to decode.
             parameters.push_str("&virtualDisplay=1");
+        }
+        if self.full_colour {
+            // Leto's own host reads it, and the others leave it alone.
+            parameters.push_str("&letoFullColour=1");
         }
         parameters
     }
@@ -194,6 +210,10 @@ pub struct VideoSetup {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The host may send a colour for every pixel, in pictures twice as
+    /// high as `height`. One that cannot in this codec and this size sends
+    /// ordinary pictures all the same: their height tells.
+    pub full_colour: bool,
 }
 
 /// What the protocol is told this device decodes: 8-bit pictures of the
@@ -346,6 +366,7 @@ impl Session {
         audio: impl AudioSink,
         ended: impl FnOnce(Ended) + Send + 'static,
         steered: bool,
+        full_colour: bool,
     ) -> Result<Self, moonlight_common::error::Error> {
         // Before the first wait of the stream.
         let clock = leto_system::clock::fine();
@@ -368,6 +389,7 @@ impl Session {
                 scratch: Vec::new(),
                 formats,
                 waiting: 0,
+                full_colour,
             },
             AudioAdapter { sink: audio },
             Listener { ended: Some(Box::new(ended)), leaving: Arc::clone(&leaving) },
@@ -717,6 +739,8 @@ struct VideoAdapter<S> {
     formats: VideoFormats,
     /// Pictures waiting behind the next one.
     waiting: usize,
+    /// The host was asked for a colour for every pixel, and knows how.
+    full_colour: bool,
 }
 
 impl<S: VideoSink> VideoDecoder for VideoAdapter<S> {
@@ -726,6 +750,7 @@ impl<S: VideoSink> VideoDecoder for VideoAdapter<S> {
             width: setup.width,
             height: setup.height,
             fps: setup.redraw_rate,
+            full_colour: self.full_colour,
         });
         0
     }

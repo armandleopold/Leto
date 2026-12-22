@@ -957,6 +957,10 @@ impl Client {
         handle.update()?;
         let answered = asked.elapsed();
         let steered = handle.changes_bitrate()?;
+        let full_colour = settings.full_colour && handle.sends_full_colour()?;
+        if settings.full_colour && !full_colour {
+            log::info!("{} sends no full colour (4:4:4) this way", self.for_log(id));
+        }
         let running = handle.current_game()?;
         if running != 0 && running != app {
             return Err(Error::OtherAppRunning);
@@ -1040,7 +1044,8 @@ impl Client {
         };
         let ended = move |reason| ended(witness.confirm(reason));
         let connecting = Instant::now();
-        let session = Session::connect(config, protocol, video, audio, ended, steered)?;
+        let session =
+            Session::connect(config, protocol, video, audio, ended, steered, full_colour)?;
         log::info!(
             "the stream connected {} ms after it was asked for: the PC answered in {} ms, {} \
              the app in {} ms, and the stream opened in {} ms",

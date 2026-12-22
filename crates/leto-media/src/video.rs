@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use leto_core::engine::{Codec, Decodable};
+use leto_core::engine::{Codec, Codecs, Decodable, full_colour_fits};
 use openh264::{
     OpenH264API,
     decoder::{Decoder, DecoderConfig, Flush},
@@ -42,11 +42,25 @@ pub fn decodable() -> Decodable {
     #[cfg(target_os = "android")]
     let found = android::decodable();
     #[cfg(not(any(windows, target_os = "android")))]
-    let found = Decodable {
-        hardware: leto_core::engine::Codecs::NONE,
-        any: leto_core::engine::Codecs::NONE,
-    };
+    let found = Decodable { hardware: Codecs::NONE, any: Codecs::NONE };
     Decodable { hardware: found.hardware, any: found.any.and(Decodable::SOFTWARE.any) }
+}
+
+/// Whether pictures of `width` by `height` in full colour decode here, in
+/// whichever of `codecs` a PC picks. On the graphics card, unless the
+/// person keeps to the processor: each is as much work as a picture twice
+/// as high, and a card has a largest one.
+pub fn decodes_full_colour(codecs: Codecs, width: u32, height: u32, hardware: bool) -> bool {
+    // H.264 goes with every other codec, for a PC that has none of them:
+    // the host then says whether it fits.
+    let better: Vec<_> = codecs.best_first().filter(|codec| *codec != Codec::H264).collect();
+    let picked = if better.is_empty() { &[Codec::H264][..] } else { &better };
+    let fits = picked.iter().all(|codec| full_colour_fits(*codec, width, height));
+    #[cfg(windows)]
+    let fits = fits && (!hardware || windows::takes(codecs, width, height * 2));
+    #[cfg(not(windows))]
+    let _ = hardware;
+    fits
 }
 
 /// How many pictures in a row the system's decoder may fail before H.264
@@ -71,6 +85,11 @@ pub struct VideoDecoder {
     failures: u32,
     /// A picture on its way to pixels.
     planes: Planes,
+    /// The size of the pictures, when each pixel may come with its own
+    /// colour: those that are twice as high do.
+    full: Option<(usize, usize)>,
+    /// The last picture decoded into planes was one of those.
+    in_full: bool,
 }
 
 /// Who decodes.
@@ -117,6 +136,27 @@ impl VideoDecoder {
             codec.name(),
             if decoder.on_graphics_card() { "graphics card" } else { "processor" }
         );
+        Ok(decoder)
+    }
+
+    /// The same for a stream whose pixels each come with their own colour,
+    /// in pictures twice as high as `height` (see [`crate::full`]). A
+    /// picture that is not twice as high is an ordinary one: the PC could
+    /// not send the others.
+    pub fn for_full_colour(
+        codec: Codec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        hardware: bool,
+    ) -> Result<Self, Error> {
+        let mut decoder = Self::for_stream(codec, width, height * 2, fps, hardware)?;
+        let full = (width as usize, height as usize);
+        decoder.full = Some(full);
+        #[cfg(windows)]
+        if let By::Windows(decoder) = &mut decoder.by {
+            decoder.unfold(full);
+        }
         Ok(decoder)
     }
 
@@ -173,7 +213,7 @@ impl VideoDecoder {
     }
 
     fn by(codec: Codec, by: By) -> Self {
-        Self { codec, by, failures: 0, planes: Planes::default() }
+        Self { codec, by, failures: 0, planes: Planes::default(), full: None, in_full: false }
     }
 
     pub const fn codec(&self) -> Codec {
@@ -254,6 +294,11 @@ impl VideoDecoder {
         }
     }
 
+    /// Whether the last picture decoded came with a colour for every pixel.
+    pub const fn gives_full_colour(&self) -> bool {
+        self.in_full
+    }
+
     /// The pictures are decoded on the graphics card.
     pub fn on_graphics_card(&self) -> bool {
         match &self.by {
@@ -279,6 +324,10 @@ impl VideoDecoder {
             #[cfg(target_os = "android")]
             By::Android(decoder) => decoder.decode(data, Some(planes)),
         };
+        if let (Ok(true), Some((width, height))) = (&decoded, self.full) {
+            // One the graphics card showed itself says so already.
+            self.in_full = planes.unfold(width, height) || planes.full;
+        }
         self.count(decoded)
     }
 

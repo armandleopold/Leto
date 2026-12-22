@@ -73,6 +73,7 @@ impl Screen for Desktop {
             bitrate_kbps: asked.bitrate_kbps,
             codec: asked.codec,
             colours: Colours::from_csc_mode(asked.csc_mode),
+            full_colour: asked.full_colour,
         };
         match ScreenStream::open(wanted) {
             Ok(stream) => {
@@ -325,6 +326,7 @@ pub fn options(
         takes_pin: true,
         clipboard: Some(Arc::new(PcClipboard)),
         changes_bitrate: true,
+        full_colour: true,
     })
 }
 

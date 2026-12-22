@@ -6,7 +6,7 @@
 //! read is all defaults.
 
 use leto_core::{
-    engine::{Choices, Codec, Codecs, Decodable, ScreenMode, bitrate_for},
+    engine::{Choices, Codec, Codecs, Decodable, ScreenMode, bitrate_for, full_colour_bitrate_for},
     model::HostId,
 };
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,11 @@ fn default_scale() -> u32 {
     if cfg!(target_os = "android") && !leto_system::television::is_television() { 200 } else { 100 }
 }
 
+/// Whether a colour for every pixel can be shown here. A browser draws the
+/// pictures itself, and a phone's or a television's decoder hands over
+/// pixels: neither lets Leto put the colours back in their place.
+pub const FULL_COLOUR: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
+
 /// A screen as a PC makes one when the window does not know its own.
 const PLAIN: ScreenMode = ScreenMode { width: 1920, height: 1080, refresh_hz: 60 };
 
@@ -58,6 +63,9 @@ pub struct Settings {
     pub bitrate_kbps: Option<u32>,
     /// The bit rate follows the network, and never goes over the one above.
     pub adaptive_bitrate: bool,
+    /// Every pixel comes with its own colour (4:4:4), from a PC shared by
+    /// Leto itself.
+    pub full_colour: bool,
     /// A stream fills the screen as soon as it connects.
     pub full_screen: bool,
     /// The window waits for the screen before it shows a picture, so none
@@ -286,6 +294,7 @@ impl Default for Settings {
             frame_rate: None,
             bitrate_kbps: None,
             adaptive_bitrate: true,
+            full_colour: false,
             full_screen: true,
             vsync: true,
             virtual_display: true,
@@ -367,6 +376,7 @@ impl Settings {
             sound_on_pc: !self.mute_pc,
             codecs: self.codecs(decodable),
             adaptive_bitrate: self.adaptive_bitrate,
+            full_colour: self.full_colour && FULL_COLOUR,
             // The engine finds out. A browser says what it knows itself.
             link: None,
         };
@@ -431,7 +441,9 @@ impl Settings {
     /// kilobits per second.
     pub fn automatic_bitrate(&self, native: Option<ScreenMode>) -> u32 {
         let screen = self.screen(native).unwrap_or(PLAIN);
-        bitrate_for(screen.width, screen.height, screen.refresh_hz)
+        let bitrate =
+            if self.full_colour && FULL_COLOUR { full_colour_bitrate_for } else { bitrate_for };
+        bitrate(screen.width, screen.height, screen.refresh_hz)
     }
 
     /// What was saved, read back. Anything else is the defaults.
@@ -590,6 +602,7 @@ mod tests {
         let chosen = Settings {
             bitrate_kbps: Some(40_000),
             adaptive_bitrate: false,
+            full_colour: true,
             virtual_display: false,
             mute_pc: false,
             optimize_games: false,
@@ -605,6 +618,7 @@ mod tests {
                 sound_on_pc: true,
                 codecs: Codecs::of(Codec::H265).with(Codec::H264),
                 adaptive_bitrate: false,
+                full_colour: true,
                 link: None,
             }
         );
@@ -640,6 +654,8 @@ mod tests {
         assert_eq!(settings.automatic_bitrate(None), 20_000);
         let four_k = Settings { resolution: Some([3840, 2160]), frame_rate: Some(60), ..settings };
         assert_eq!(four_k.automatic_bitrate(Some(NATIVE)), 80_000);
+        let full = Settings { full_colour: true, ..four_k };
+        assert_eq!(full.automatic_bitrate(Some(NATIVE)), 120_000);
     }
 
     #[test]

@@ -93,8 +93,64 @@ float2 main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
 }
 ";
 
+/// What the two programs below share. They make a picture twice as high,
+/// with a colour for every pixel, laid out as `full.rs` says. `area` is
+/// where the screen goes in the picture: its left and its top, then one
+/// over its width and its height; `whole` is the size of the picture.
+///
+/// `pixel` is the screen at one pixel of the picture, black around the
+/// screen. At the screen's own size it is one of the screen's pixels, with
+/// nothing of its neighbours.
+const FULL: &str = r"
+cbuffer places : register(b1) {
+    float4 area;
+    float4 whole;
+};
+float3 pixel(int2 at) {
+    float2 place = (float2(at) + 0.5 - area.xy) * area.zw;
+    float3 seen = screen.SampleLevel(between, place, 0).rgb;
+    bool inside = all(place > 0.0) && all(place < 1.0);
+    return inside ? seen : float3(0.0, 0.0, 0.0);
+}
+";
+
+/// The brightness of each pixel, then, below, the colours of the odd
+/// columns: the first on the left, the second on the right.
+const FULL_BRIGHTNESS: &str = r"
+float main(float4 at : SV_Position) : SV_Target {
+    int2 here = int2(at.xy);
+    int2 size = int2(whole.xy);
+    if (here.y < size.y) {
+        return dot(pixel(here), bright.rgb) + bright.a;
+    }
+    int across = size.x >> 1;
+    bool second = here.x >= across;
+    int column = second ? here.x - across : here.x;
+    float3 seen = pixel(int2(column * 2 + 1, here.y - size.y));
+    float4 row = second ? towards_red : towards_blue;
+    return dot(seen, row.rgb) + row.a;
+}
+";
+
+/// The two colours of the even columns: the even rows, then the odd ones.
+const FULL_COLOUR: &str = r"
+float2 main(float4 at : SV_Position) : SV_Target {
+    int2 here = int2(at.xy);
+    int down = int(whole.y) >> 1;
+    int row = here.y < down ? here.y * 2 : (here.y - down) * 2 + 1;
+    float3 seen = pixel(int2(here.x * 2, row));
+    return float2(
+        dot(seen, towards_blue.rgb) + towards_blue.a,
+        dot(seen, towards_red.rgb) + towards_red.a
+    );
+}
+";
+
 /// What the programs are told, as the card keeps it: sixteen numbers.
 type Numbers = [f32; 16];
+
+/// What those that give every pixel its colour are told besides.
+type Places = [f32; 8];
 
 /// A picture of brightness and colours on the card, and how each of its
 /// planes is drawn into.
@@ -116,6 +172,9 @@ pub struct Converter {
     numbers: ID3D11Buffer,
     colours: Colours,
     size: (u32, u32),
+    /// Where the screen goes in a picture with a colour for every pixel,
+    /// for its programs. `None` for ordinary pictures.
+    places: Option<ID3D11Buffer>,
     /// The size of the screen the numbers were last written for.
     told_for: Option<(u32, u32)>,
     /// Where pictures are read back to memory, for an encoder that does
@@ -125,11 +184,13 @@ pub struct Converter {
 
 impl Converter {
     /// A converter to pictures of `size`, which is even both ways, written
-    /// as `colours` says.
+    /// as `colours` says. With `full`, each pixel has its own colour, and
+    /// the pictures made are twice as high.
     pub fn new(
         device: &ID3D11Device,
         size: (u32, u32),
         colours: Colours,
+        full: bool,
     ) -> windows::core::Result<Self> {
         // SAFETY: plain calls into the device and what it gives, with
         // descriptions made here in full.
@@ -145,8 +206,16 @@ impl Converter {
             }
             let commands = device.GetImmediateContext()?;
             let corners = compile(CORNERS, s!("vs_4_0"))?;
-            let brightness = compile(&format!("{NUMBERS}{BRIGHTNESS}"), s!("ps_4_0"))?;
-            let colour = compile(&format!("{NUMBERS}{COLOUR}"), s!("ps_4_0"))?;
+            let (brightness, colour) = if full {
+                (
+                    format!("{NUMBERS}{FULL}{FULL_BRIGHTNESS}"),
+                    format!("{NUMBERS}{FULL}{FULL_COLOUR}"),
+                )
+            } else {
+                (format!("{NUMBERS}{BRIGHTNESS}"), format!("{NUMBERS}{COLOUR}"))
+            };
+            let brightness = compile(&brightness, s!("ps_4_0"))?;
+            let colour = compile(&colour, s!("ps_4_0"))?;
             let mut vertex = None;
             device.CreateVertexShader(bytes(&corners), None, Some(&mut vertex))?;
             let mut bright = None;
@@ -188,6 +257,11 @@ impl Converter {
                 D3D11_SUBRESOURCE_DATA { pSysMem: first.as_ptr().cast(), ..Default::default() };
             let mut numbers = None;
             device.CreateBuffer(&buffer, Some(&first), Some(&mut numbers))?;
+            let mut places = None;
+            if full {
+                let buffer = D3D11_BUFFER_DESC { ByteWidth: size_of::<Places>() as u32, ..buffer };
+                device.CreateBuffer(&buffer, None, Some(&mut places))?;
+            }
 
             let none = windows::core::Error::empty;
             Ok(Self {
@@ -201,17 +275,24 @@ impl Converter {
                 numbers: numbers.ok_or_else(none)?,
                 colours,
                 size,
+                places,
                 told_for: None,
                 read: None,
             })
         }
     }
 
+    /// The size of the pictures an encoder is given.
+    pub fn made(&self) -> (u32, u32) {
+        (self.size.0, if self.places.is_some() { self.size.1 * 2 } else { self.size.1 })
+    }
+
     /// One more picture to draw into.
     pub fn target(&self) -> windows::core::Result<Target> {
+        let (width, height) = self.made();
         let wanted = D3D11_TEXTURE2D_DESC {
-            Width: self.size.0,
-            Height: self.size.1,
+            Width: width,
+            Height: height,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_NV12,
@@ -255,6 +336,23 @@ impl Converter {
         let rows = self.colours.rows();
         let black = [rows[0][3], 0.0, 0.0, 1.0];
         let grey = [rows[1][3], rows[2][3], 0.0, 1.0];
+        if let Some(places) = &self.places {
+            // The rows below the brightness are colours, and a plane is
+            // cleared whole: the programs draw it instead, with a screen
+            // that is nowhere in the picture.
+            // SAFETY: as in `draw`, with nothing to read the screen from,
+            // which the card reads as black.
+            unsafe {
+                let told = self.numbers_for(self.size.0);
+                let nowhere = self.places_for((self.size.0, 0, 1, 1));
+                let commands = &self.commands;
+                commands.UpdateSubresource(&self.numbers, 0, None, told.as_ptr().cast(), 0, 0);
+                commands.UpdateSubresource(places, 0, None, nowhere.as_ptr().cast(), 0, 0);
+                self.told_for = None;
+                self.draw_planes(None, target, (0, 0, self.size.0, self.size.1));
+            }
+            return;
+        }
         // SAFETY: plain calls into the card's commands, with views the same
         // device made.
         unsafe {
@@ -280,28 +378,83 @@ impl Converter {
         unsafe {
             let commands = &self.commands;
             if self.told_for != Some(shown) {
-                let mut told: Numbers = [0.0; 16];
-                told[..4].copy_from_slice(&rows[0]);
-                told[4..8].copy_from_slice(&rows[1]);
-                told[8..12].copy_from_slice(&rows[2]);
-                told[12] = 1.0 / width as f32;
+                let told = self.numbers_for(width);
                 commands.UpdateSubresource(&self.numbers, 0, None, told.as_ptr().cast(), 0, 0);
+                if let Some(places) = &self.places {
+                    let told = self.places_for((left, top, width, height));
+                    commands.UpdateSubresource(places, 0, None, told.as_ptr().cast(), 0, 0);
+                }
                 self.told_for = Some(shown);
             }
-            if !whole {
+            if !whole && self.places.is_none() {
                 // Black around the screen: no brightness, and no colour.
                 let black = [rows[0][3], 0.0, 0.0, 1.0];
                 let grey = [rows[1][3], rows[2][3], 0.0, 1.0];
                 commands.ClearRenderTargetView(&target.brightness, &black);
                 commands.ClearRenderTargetView(&target.colour, &grey);
             }
+            self.draw_planes(Some(screen), target, (left, top, width, height));
+        }
+        Ok(())
+    }
+
+    /// What the programs are told for a screen `width` pixels across in
+    /// the picture.
+    fn numbers_for(&self, width: u32) -> Numbers {
+        let rows = self.colours.rows();
+        let mut told: Numbers = [0.0; 16];
+        told[..4].copy_from_slice(&rows[0]);
+        told[4..8].copy_from_slice(&rows[1]);
+        told[8..12].copy_from_slice(&rows[2]);
+        told[12] = 1.0 / width as f32;
+        told
+    }
+
+    /// What those of a colour for every pixel are told besides, for a
+    /// screen at this left, top, width and height of the picture.
+    fn places_for(&self, (left, top, width, height): (u32, u32, u32, u32)) -> Places {
+        [
+            left as f32,
+            top as f32,
+            1.0 / width as f32,
+            1.0 / height as f32,
+            self.size.0 as f32,
+            self.size.1 as f32,
+            0.0,
+            0.0,
+        ]
+    }
+
+    /// Draws both planes of `target` from `screen`, whose place in the
+    /// picture is `(left, top, width, height)`.
+    ///
+    /// # Safety
+    ///
+    /// `screen` and `target` were made by the device of this converter.
+    unsafe fn draw_planes(
+        &self,
+        screen: Option<&ID3D11ShaderResourceView>,
+        target: &Target,
+        (left, top, width, height): (u32, u32, u32, u32),
+    ) {
+        // With a colour for every pixel, the programs find the place of the
+        // screen themselves, in a picture drawn whole.
+        let (left, top, width, height) = match self.made() {
+            (across, down) if self.places.is_some() => (0, 0, across, down),
+            _ => (left, top, width, height),
+        };
+        // SAFETY: plain calls into the card's commands, as the caller
+        // promises.
+        unsafe {
+            let commands = &self.commands;
             commands.RSSetState(&self.plain);
             commands.IASetInputLayout(None);
             commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             commands.VSSetShader(&self.corners, None);
-            commands.PSSetConstantBuffers(0, Some(&[Some(self.numbers.clone())]));
+            commands
+                .PSSetConstantBuffers(0, Some(&[Some(self.numbers.clone()), self.places.clone()]));
             commands.PSSetSamplers(0, Some(&[Some(self.between.clone())]));
-            commands.PSSetShaderResources(0, Some(&[Some(screen.clone())]));
+            commands.PSSetShaderResources(0, Some(&[screen.cloned()]));
 
             let part = |shrunk: u32| D3D11_VIEWPORT {
                 TopLeftX: (left / shrunk) as f32,
@@ -328,21 +481,21 @@ impl Converter {
             // The card starts on it now, not when it has more to do.
             commands.Flush();
         }
-        Ok(())
     }
 
     /// Reads `target` back into `planes`: its rows of brightness, then its
     /// rows of colours, with nothing between them. This waits for the card.
     pub fn read(&mut self, target: &Target, planes: &mut Vec<u8>) -> windows::core::Result<()> {
-        let (width, height) = (self.size.0 as usize, self.size.1 as usize);
+        let made = self.made();
+        let (width, height) = (made.0 as usize, made.1 as usize);
         // SAFETY: the picture is copied to a texture memory reads, of the
         // same size and kind, and its rows are read while it is mapped,
         // none past what the card says a row and the picture hold.
         unsafe {
             if self.read.is_none() {
                 let wanted = D3D11_TEXTURE2D_DESC {
-                    Width: self.size.0,
-                    Height: self.size.1,
+                    Width: made.0,
+                    Height: made.1,
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_NV12,

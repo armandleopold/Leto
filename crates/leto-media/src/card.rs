@@ -67,6 +67,52 @@ void main() {
 }
 ";
 
+/// The same for a picture with a colour for every pixel, laid out in planes
+/// twice as high as `full.rs` says: each colour is fetched from where it
+/// was put, and is that of its pixel alone. Between pixels, where the
+/// picture is drawn at another size than its own, it goes from one to the
+/// next as the brightness does.
+const FRAGMENT_OF_FULL: &str = r"
+uniform sampler2D luma;
+uniform sampler2D chroma;
+in vec2 place;
+out vec4 colour;
+vec2 colour_at(ivec2 at, ivec2 size) {
+    at = clamp(at, ivec2(0), size - 1);
+    int across = at.x / 2;
+    if (at.x % 2 == 1) {
+        int down = size.y + at.y;
+        return vec2(
+            texelFetch(luma, ivec2(across, down), 0).r,
+            texelFetch(luma, ivec2(size.x / 2 + across, down), 0).r
+        );
+    }
+    int down = at.y / 2 + (at.y % 2) * (size.y / 2);
+    return texelFetch(chroma, ivec2(across, down), 0).rg;
+}
+void main() {
+    ivec2 size = textureSize(luma, 0);
+    size.y /= 2;
+    vec2 spot = place * vec2(size);
+    // Not past the last row of brightness: colours start below it.
+    vec2 within = min(spot, vec2(size) - 0.5) / vec2(size.x, size.y * 2);
+    float y = 1.1641 * (texture(luma, within).r - 16.0 / 255.0);
+    vec2 corner = floor(spot - 0.5);
+    vec2 part = spot - 0.5 - corner;
+    ivec2 first = ivec2(corner);
+    vec2 above = mix(colour_at(first, size), colour_at(first + ivec2(1, 0), size), part.x);
+    vec2 below =
+        mix(colour_at(first + ivec2(0, 1), size), colour_at(first + ivec2(1, 1), size), part.x);
+    vec2 c = mix(above, below, part.y) - 128.0 / 255.0;
+    colour = vec4(
+        y + 1.5977 * c.y,
+        y - 0.3906 * c.x - 0.8125 * c.y,
+        y + 2.0156 * c.x,
+        1.0
+    );
+}
+";
+
 /// A picture that is pixels on the card already, drawn as it is.
 #[cfg(target_os = "android")]
 const FRAGMENT_OF_PIXELS: &str = r"#extension GL_OES_EGL_image_external_essl3 : require
@@ -97,12 +143,16 @@ void main() {
 /// What is on the graphics card to draw pictures with.
 pub struct Card {
     program: Program,
+    /// Draws a picture with a colour for every pixel.
+    of_full: Program,
+    /// The picture in the textures is one.
+    full: bool,
     corners: VertexArray,
     /// One byte of brightness a pixel.
     luma: Texture,
     /// Two bytes of colour for each square of four pixels.
     chroma: Texture,
-    /// Width and height of the picture the textures were made for.
+    /// Width and rows of brightness the textures were made for.
     size: Option<(usize, usize)>,
     /// Draws a picture that stayed on the card.
     #[cfg(windows)]
@@ -144,6 +194,7 @@ impl Card {
         } else {
             None
         };
+        let of_full = program(gl, FRAGMENT_OF_FULL)?;
         let program = program(gl, FRAGMENT)?;
         // SAFETY: plain calls into the context, which is current on this
         // thread, with names it gave.
@@ -152,9 +203,11 @@ impl Card {
             let corners = gl.create_vertex_array().map_err(|error| failed("no corners", error))?;
             let luma = texture(gl).map_err(|error| failed("no texture", error))?;
             let chroma = texture(gl).map_err(|error| failed("no texture", error))?;
-            gl.use_program(Some(program));
-            gl.uniform_1_i32(gl.get_uniform_location(program, "luma").as_ref(), 0);
-            gl.uniform_1_i32(gl.get_uniform_location(program, "chroma").as_ref(), 1);
+            for program in [program, of_full] {
+                gl.use_program(Some(program));
+                gl.uniform_1_i32(gl.get_uniform_location(program, "luma").as_ref(), 0);
+                gl.uniform_1_i32(gl.get_uniform_location(program, "chroma").as_ref(), 1);
+            }
             #[cfg(windows)]
             {
                 gl.use_program(Some(of_pixels));
@@ -168,6 +221,8 @@ impl Card {
             gl.use_program(None);
             Ok(Self {
                 program,
+                of_full,
+                full: false,
                 corners,
                 luma,
                 chroma,
@@ -209,7 +264,7 @@ impl Card {
         if let Some(kept) = &planes.kept {
             return self.show_kept(gl, kept);
         }
-        let (width, height) = (planes.width, planes.height);
+        let (width, height) = (planes.width, planes.luma_rows());
         let (colour_width, colour_height) = planes.chroma_size();
         let fits = width > 0
             && planes.stride >= width
@@ -273,6 +328,7 @@ impl Card {
             gl.bind_texture(glow::TEXTURE_2D, None);
         }
         self.size = Some((width, height));
+        self.full = planes.full;
         #[cfg(any(windows, target_os = "android"))]
         {
             self.stays = false;
@@ -396,7 +452,7 @@ impl Card {
         // SAFETY: plain calls into the context, current on this thread, with
         // names it gave.
         unsafe {
-            gl.use_program(Some(self.program));
+            gl.use_program(Some(if self.full { self.of_full } else { self.program }));
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.chroma));
             gl.active_texture(glow::TEXTURE0);
@@ -428,6 +484,7 @@ impl Card {
         // SAFETY: names the context gave, each deleted once.
         unsafe {
             gl.delete_program(self.program);
+            gl.delete_program(self.of_full);
             gl.delete_vertex_array(self.corners);
             gl.delete_texture(self.luma);
             gl.delete_texture(self.chroma);

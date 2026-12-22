@@ -1273,7 +1273,13 @@ fn statistics_lines(
     let mut lines = Vec::new();
     if let Some([width, height, fps]) = counts.sent {
         let codec = counts.codec.unwrap_or(Codec::H264).name();
-        lines.push(("Video", format!("{width} × {height}, {fps} per second, {codec}")));
+        let colours = match counts.full_colour {
+            Some(true) => ", 4:4:4",
+            Some(false) => ", 4:2:0",
+            None => "",
+        };
+        let video = format!("{width} × {height}, {fps} per second, {codec}{colours}");
+        lines.push(("Video", video));
     }
     let decoder = match counts.on_graphics_card {
         Some(true) if counts.straight => "On the graphics card, which shows them itself",
@@ -2604,6 +2610,9 @@ pub(super) mod tests {
         );
         // A backend that counts nothing says so.
         assert_eq!(statistics_lines(&statistics, None, None).len(), 1);
+        let full = Counts { full_colour: Some(true), ..counts };
+        let lines = statistics_lines(&statistics, Some(full), None);
+        assert_eq!(lines[0].1, "2560 × 1440, 144 per second, H.265, 4:4:4");
         // One that does not know who decodes says that.
         let unknown = Counts { on_graphics_card: None, ..counts };
         let lines = statistics_lines(&statistics, Some(unknown), None);

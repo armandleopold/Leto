@@ -19,6 +19,9 @@ pub struct Counts {
     /// them, where the backend knows.
     pub codec: Option<Codec>,
     pub on_graphics_card: Option<bool>,
+    /// Every pixel comes with its own colour, or four share one, once a
+    /// picture told.
+    pub full_colour: Option<bool>,
     /// The pictures stay on the graphics card until they are drawn.
     pub kept_on_card: bool,
     /// The graphics card shows the pictures itself, straight on the

@@ -128,6 +128,10 @@ enum Command {
         /// offered too in any case: every PC sends it.
         #[arg(long, value_enum, default_value_t = CodecChoice::Automatic)]
         codec: CodecChoice,
+        /// Ask for a colour for every pixel (4:4:4), which a PC shared by
+        /// Leto itself sends.
+        #[arg(long)]
+        full_colour: bool,
         /// Decode on the processor, never on the graphics card.
         #[arg(long)]
         software: bool,
@@ -265,6 +269,7 @@ fn run(cli: &Cli) -> Result<String, String> {
             microphone,
             camera,
             codec,
+            full_colour,
             software,
         } => {
             let codecs = codec.offered(leto_media::decodable(), !*software);
@@ -275,6 +280,7 @@ fn run(cli: &Cli) -> Result<String, String> {
                 bitrate_kbps: *bitrate,
                 virtual_display: *virtual_display,
                 codecs,
+                full_colour: *full_colour,
                 ..StreamSettings::default()
             };
             let card = std::env::var_os("LETO_CAMERA").is_some_and(|camera| camera == "card");

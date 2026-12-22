@@ -198,6 +198,12 @@ where
         self.server_info(|info| info.leto_bitrate)
     }
 
+    /// Leto: whether the host is Leto's own and sends a colour for every
+    /// pixel to a client that asks.
+    pub fn sends_full_colour(&self) -> Result<bool, Error> {
+        self.server_info(|info| info.leto_full_colour)
+    }
+
     pub fn host_name(&self) -> Result<String, Error> {
         self.server_info(|info| info.host_name.clone())
     }

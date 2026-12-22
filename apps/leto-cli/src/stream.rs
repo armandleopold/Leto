@@ -87,6 +87,8 @@ struct Report {
     /// nothing could, if nothing could.
     codec: Option<&'static str>,
     decoded_on_graphics_card: bool,
+    /// Every pixel came with its own colour (4:4:4).
+    full_colour: bool,
     decoder_problem: Option<String>,
     video_kbps: u64,
     sound_packets: u64,
@@ -216,6 +218,7 @@ pub fn play(
         pictures_undecodable: decoding.failed,
         codec: decoding.codec.map(Codec::name),
         decoded_on_graphics_card: decoding.on_graphics_card,
+        full_colour: decoding.full_colour,
         decoder_problem: decoding.problem.clone(),
         video_kbps: kbps(tally.video_bytes),
         sound_packets: tally.audio_packets,
@@ -269,11 +272,12 @@ pub fn play(
                 report.codec.unwrap_or("an unknown codec")
             ),
             None => format!(
-                "       in {}, decoded {} of them as {}x{} on the {}, could not decode {}",
+                "       in {}, decoded {} of them as {}x{}{} on the {}, could not decode {}",
                 report.codec.unwrap_or("an unknown codec"),
                 report.pictures_decoded,
                 report.decoded_width,
                 report.decoded_height,
+                if report.full_colour { " in 4:4:4" } else { "" },
                 if report.decoded_on_graphics_card { "graphics card" } else { "processor" },
                 report.pictures_undecodable
             ),
@@ -511,6 +515,7 @@ struct Decoding {
     height: usize,
     codec: Option<Codec>,
     on_graphics_card: bool,
+    full_colour: bool,
     /// Why there was no decoder.
     problem: Option<String>,
 }
@@ -529,8 +534,12 @@ struct Decoder<V> {
 
 impl<V: VideoSink> VideoSink for Decoder<V> {
     fn setup(&mut self, setup: VideoSetup) {
-        let VideoSetup { codec, width, height, fps } = setup;
-        let made = VideoDecoder::for_stream(codec, width, height, fps, self.hardware);
+        let VideoSetup { codec, width, height, fps, full_colour } = setup;
+        let made = if full_colour {
+            VideoDecoder::for_full_colour(codec, width, height, fps, self.hardware)
+        } else {
+            VideoDecoder::for_stream(codec, width, height, fps, self.hardware)
+        };
         let mut decoding = self.decoding.lock().unwrap_or_else(PoisonError::into_inner);
         decoding.codec = Some(codec);
         match made {
@@ -551,6 +560,7 @@ impl<V: VideoSink> VideoSink for Decoder<V> {
         };
         let outcome = decoder.decode(frame.data, &mut self.picture);
         let on_graphics_card = decoder.on_graphics_card();
+        let full_colour = decoder.gives_full_colour();
         self.counter.frame(frame);
         let mut decoding = self.decoding.lock().unwrap_or_else(PoisonError::into_inner);
         // A graphics card that fails H.264 hands it to the processor.
@@ -560,6 +570,7 @@ impl<V: VideoSink> VideoSink for Decoder<V> {
                 decoding.decoded += 1;
                 decoding.width = self.picture.width;
                 decoding.height = self.picture.height;
+                decoding.full_colour = full_colour;
                 Decoded::Ok
             }
             Ok(false) => Decoded::Ok,
@@ -606,6 +617,7 @@ mod tests {
             optimize_games: true,
             sound_on_pc: false,
             codecs: Codecs::of(Codec::H264),
+            full_colour: false,
         },
         hardware: true,
     };

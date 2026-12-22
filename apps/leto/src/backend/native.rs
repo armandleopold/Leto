@@ -11,7 +11,7 @@ use std::{
 };
 
 use leto_client::{
-    CameraSettings, Client, Service, Shell,
+    CameraSettings, Client, Service, Shell, StreamSettings,
     engine::{self, Decodable, ImageFile},
     input::Input,
     service::{explain, sentence},
@@ -837,9 +837,26 @@ impl Backend {
     }
 
     /// Starts `request` on a worker thread. The outcome arrives as events.
-    pub fn send(&self, request: Request) {
+    pub fn send(&self, mut request: Request) {
         let Ok(service) = &self.service else { return };
         let desk = service.shell();
+        if let Request::Play { screen, choices, .. } = &mut request
+            && choices.full_colour
+        {
+            // Better ordinary pictures than none.
+            let asked = StreamSettings::chosen(*screen, *choices);
+            let hardware = desk.hardware.load(Ordering::Relaxed);
+            choices.full_colour =
+                leto_media::decodes_full_colour(asked.codecs, asked.width, asked.height, hardware);
+            if !choices.full_colour {
+                log::info!(
+                    "a colour for every pixel (4:4:4) is not asked for: the graphics card here \
+                     does not decode {} by {} that way",
+                    asked.width,
+                    asked.height
+                );
+            }
+        }
         if matches!(request, Request::Play { .. }) {
             // A new stream leaves its pictures in a place of its own: what
             // an earlier one left is not for this one.

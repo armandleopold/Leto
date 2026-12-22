@@ -25,10 +25,10 @@ use windows::{
             Direct3D11::{
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0,
                 D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
-                D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
-                ID3D11VideoDevice,
+                D3D11_SDK_VERSION, D3D11_VIDEO_DECODER_DESC, D3D11CreateDevice, ID3D11Device,
+                ID3D11Multithread, ID3D11VideoDevice,
             },
-            Dxgi::IDXGIAdapter,
+            Dxgi::{Common::DXGI_FORMAT_NV12, IDXGIAdapter},
         },
         Media::MediaFoundation::{
             IMF2DBuffer2, IMFActivate, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFTransform,
@@ -134,6 +134,9 @@ pub struct Decoder {
     straight: Option<Straight>,
     /// The card did not show a picture there: none is asked of it again.
     shows_none: bool,
+    /// The size of the pictures, when those that are twice as high hold a
+    /// colour for every pixel.
+    full: Option<(usize, usize)>,
 }
 
 // SAFETY: every object in it was made in the multithreaded apartment, where
@@ -203,6 +206,7 @@ impl Decoder {
             pane: None,
             straight: None,
             shows_none: false,
+            full: None,
         };
         decoder.choose_output()?;
         // SAFETY: plain messages to the decoder, which is ready for them.
@@ -212,6 +216,17 @@ impl Decoder {
             let _ = decoder.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         }
         Ok(decoder)
+    }
+
+    /// Pictures twice as high as this size hold a colour for every pixel.
+    pub const fn unfold(&mut self, full: (usize, usize)) {
+        self.full = Some(full);
+    }
+
+    /// The size a picture is to be seen at, when it holds a colour for
+    /// every pixel.
+    fn unfolded(&self) -> Option<(usize, usize)> {
+        self.full.filter(|(width, height)| self.shown == (*width, height * 2))
     }
 
     pub fn on_graphics_card(&self) -> bool {
@@ -231,8 +246,11 @@ impl Decoder {
     }
 
     /// Whether the next picture stays on the graphics card.
-    pub const fn keeps(&self) -> bool {
-        self.keep && !self.keeps_none && self.card.is_some()
+    pub fn keeps(&self) -> bool {
+        // The card's video processor, which makes a picture that stays into
+        // pixels, knows nothing of a colour for every pixel: those are read
+        // back.
+        self.keep && !self.keeps_none && self.card.is_some() && self.unfolded().is_none()
     }
 
     /// Has the graphics card show the pictures it decodes itself, on
@@ -412,21 +430,26 @@ impl Decoder {
             return false;
         }
         let (Some((device, _)), Some(pane)) = (&self.card, self.pane) else { return false };
+        let (size, full) = match self.unfolded() {
+            Some(size) => (size, true),
+            None => (self.shown, false),
+        };
         let shown = match &mut self.straight {
-            Some(straight) => straight.show(device, sample, self.shown),
+            Some(straight) => straight.show(device, sample, size, full),
             None => Straight::new(device, pane.window, pane.torn).and_then(|mut straight| {
                 log::info!(
                     "the graphics card shows the pictures it decodes itself, with Direct3D 11{}",
                     if straight.tears() { ", without waiting for the screen" } else { "" }
                 );
-                let shown = straight.show(device, sample, self.shown);
+                let shown = straight.show(device, sample, size, full);
                 self.straight = Some(straight);
                 shown
             }),
         };
         match shown {
             Ok(()) => {
-                planes.show(self.shown.0, self.shown.1);
+                planes.show(size.0, size.1);
+                planes.full = full;
                 true
             }
             Err(error) => {
@@ -668,6 +691,33 @@ fn device() -> windows::core::Result<ID3D11Device> {
         )?;
     }
     device.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))
+}
+
+/// Whether the graphics card decodes pictures of `width` by `height` in
+/// each of `codecs` that it decodes at all.
+pub fn takes(codecs: Codecs, width: u32, height: u32) -> bool {
+    let hardware = decodable().hardware;
+    let asked = |video: &ID3D11VideoDevice, codec| {
+        let wanted = D3D11_VIDEO_DECODER_DESC {
+            Guid: profile(codec),
+            SampleWidth: width,
+            SampleHeight: height,
+            OutputFormat: DXGI_FORMAT_NV12,
+        };
+        // SAFETY: a plain question, with a description made here in full.
+        unsafe { video.GetVideoDecoderConfigCount(&wanted) }.is_ok_and(|ways| ways > 0)
+    };
+    let Ok(video) = device().and_then(|device| device.cast::<ID3D11VideoDevice>()) else {
+        return false;
+    };
+    let mut better = codecs
+        .best_first()
+        .filter(|codec| *codec != Codec::H264 && hardware.contains(*codec))
+        .peekable();
+    if better.peek().is_none() {
+        return hardware.contains(Codec::H264) && asked(&video, Codec::H264);
+    }
+    better.all(|codec| asked(&video, codec))
 }
 
 /// What the graphics card decodes.

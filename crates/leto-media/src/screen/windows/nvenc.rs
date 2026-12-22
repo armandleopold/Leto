@@ -537,6 +537,7 @@ fn trial(device: &ID3D11Device, codec: Codec) -> Result<(String, Duration), Erro
         bitrate_kbps: 10_000,
         codec,
         colours: Colours::default(),
+        full_colour: false,
     };
     let mut encoder = Encoder::new(device, &wanted)?;
     through(&mut encoder, device, &wanted)
@@ -1272,6 +1273,7 @@ mod tests {
         bitrate_kbps: 20_000,
         codec: Codec::H264,
         colours: Colours { standard: Standard::Rec709, full: false },
+        full_colour: false,
     };
 
     const ABLE: Able = Able { room: true, cabac: true, rates: true };
