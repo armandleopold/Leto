@@ -1163,7 +1163,8 @@ mod tests {
         let made = shown.own.as_ref().map(virtual_screen::Shown::name);
         println!("the screen Leto made: {made:?}");
         if std::env::var_os("LETO_HOST_VIRTUAL_SCREEN").is_some() {
-            assert!(made.is_some(), "Leto made no screen");
+            let why = || virtual_screen::show(Size { width: 640, height: 360, fps: 60 }, false);
+            assert!(made.is_some(), "Leto made no screen, and asked again: {:?}", why());
         }
         let mut decoder = VideoDecoder::new().expect("a decoder");
         let mut picture = Picture::default();
