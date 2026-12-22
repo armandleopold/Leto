@@ -35,7 +35,7 @@ use leto_media::{Colours, Played, ScreenStream, Wanted};
 use leto_system::{hands::Hands, pads::Pads, virtual_screen};
 use ring::rand::{SecureRandom, SystemRandom};
 
-use crate::apps;
+use crate::apps::{self, Starts};
 use crate::files::FilesTo;
 use crate::invite;
 use crate::received::{Received, Report};
@@ -271,8 +271,8 @@ pub struct Sharing {
     pub interface: String,
     /// Say on the network that this PC is there, as hosts do.
     pub announce: bool,
-    /// The apps offered, when they are not those of this PC
-    /// ([`apps::of_this_pc`]): what the tests offer.
+    /// The apps offered, when they are not those of Leto's own list
+    /// ([`Starts::kept_in`]): what the tests offer.
     pub apps: Option<Vec<apps::Offered>>,
     /// Where the files devices send go: the desktop of the person signed
     /// in, or the folder `LETO_HOST_FILES` names in the environment.
@@ -305,18 +305,16 @@ pub fn computer_name() -> String {
 
 /// The options of a host that is someone's PC: what it keeps is in
 /// `folder`, a paired device may do everything a host of Leto does, and
-/// only the device that asks is forgotten.
+/// only the device that asks is forgotten. It offers the apps of `starts`.
 pub fn options(
     folder: &Path,
     sharing: &Sharing,
+    starts: Arc<Starts>,
     encodes: Codecs,
     screen: Arc<dyn Screen>,
     sound: Arc<dyn Sound>,
     controls: Option<Arc<dyn Controls>>,
 ) -> io::Result<Options> {
-    // Those of this PC are read again each time a device asks for them.
-    let starts = sharing.apps.clone().map_or_else(apps::Starts::of_this_pc, apps::Starts::new);
-    let listed = starts.listed();
     Ok(Options {
         name: sharing.name.clone(),
         // Kept with the rest the first time: a host that was kept reports
@@ -326,7 +324,7 @@ pub fn options(
         port: sharing.port,
         real_ports: true,
         pin_patience: PIN_PATIENCE,
-        apps: listed,
+        apps: starts.listed(),
         encrypt_rtsp: true,
         encrypt_video: true,
         permissions: None,
@@ -344,10 +342,10 @@ pub fn options(
         screen,
         sound,
         controls,
-        starter: Some(Arc::new(starts)),
+        starter: Some(starts),
         store: Some(folder.to_owned()),
-        // No device wakes this PC through Leto's own host yet.
-        card: "00:00:00:00:00:00".to_owned(),
+        // This computer's own.
+        card: None,
         forgets_for_anyone: false,
         // Whoever asks to pair is the device the person holds now.
         keeps_attempts: false,
@@ -410,6 +408,8 @@ pub struct Shared {
     /// The folder of what the host keeps.
     folder: PathBuf,
     host: Host,
+    /// The apps of this PC, and their list.
+    apps: Arc<Starts>,
     name: String,
     /// Dropping it withdraws the announcement.
     _announced: Option<mdns_sd::ServiceDaemon>,
@@ -455,7 +455,19 @@ impl Shared {
         sound: Arc<dyn Sound>,
         controls: Option<Arc<dyn Controls>>,
     ) -> io::Result<Self> {
-        let host = Host::start(options(folder, sharing, encodes, screen, sound, controls)?)?;
+        let apps = Arc::new(match &sharing.apps {
+            Some(apps) => Starts::new(apps.clone()),
+            None => Starts::kept_in(folder)?,
+        });
+        let host = Host::start(options(
+            folder,
+            sharing,
+            Arc::clone(&apps),
+            encodes,
+            screen,
+            sound,
+            controls,
+        )?)?;
         let received = host.cameras().map(|cameras| Received::start(cameras, kept_cable(folder)));
         let announced = sharing.announce.then(|| announce(&sharing.name, host.port())).flatten();
         log::info!(
@@ -467,6 +479,7 @@ impl Shared {
             received,
             folder: folder.to_owned(),
             host,
+            apps,
             name: sharing.name.clone(),
             _announced: announced,
         })
@@ -476,6 +489,11 @@ impl Shared {
     /// stream.
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// The apps devices start on this PC, for their owner to change.
+    pub fn apps(&self) -> &Starts {
+        &self.apps
     }
 
     /// Lets one device pair by the QR code that holds the answer, without

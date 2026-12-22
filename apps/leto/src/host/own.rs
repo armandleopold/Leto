@@ -1,7 +1,8 @@
 //! This PC streamed by Leto itself, with no Apollo and no Sunshine: the
 //! card of "This PC" that turns it on and says how it goes, the window
-//! that asks for the code of a device that wants to pair, and the devices
-//! paired with it, for their cards on the first screen and their pages.
+//! that asks for the code of a device that wants to pair, the devices
+//! paired with it, for their cards on the first screen and their pages, and
+//! the apps they start: see `list`.
 //! See `leto_host::desktop`.
 //!
 //! The host runs in the app, or apart from it in Leto's service, which
@@ -15,6 +16,7 @@
 //! microphone to the apps of the PC.
 
 mod apart;
+mod list;
 
 use std::{
     collections::BTreeMap,
@@ -34,6 +36,7 @@ use egui::{
 };
 use leto_core::model::Pin;
 use leto_host::{
+    apps::Edit,
     desktop::{self, Shared, Sharing},
     invite::{LASTS, main_address},
     link::{Running, Status},
@@ -43,6 +46,7 @@ use leto_host::{
 use leto_system::pads;
 
 use self::apart::{Apart, Change, Changed, Changing, Seen, Service};
+use self::list::List;
 use super::{
     Preview, camera, card, doing, dot,
     invite::{Answer, Code, Host},
@@ -212,6 +216,36 @@ impl Hosting<'_> {
         match self {
             Self::Here(shared) => shared.host().withdraw_invitation(),
             Self::Apart(apart) => apart.withdraw_invitation(),
+        }
+    }
+
+    /// Changes an app of the list, or adds one, and says to `told` how it
+    /// went, as the three after it do.
+    fn put_app(&self, edit: Edit, told: Sender<Result<u32, String>>) {
+        match self {
+            Self::Here(shared) => drop(told.send(shared.apps().put(edit))),
+            Self::Apart(apart) => apart.put_app(edit, told),
+        }
+    }
+
+    fn remove_app(&self, id: u32, told: Sender<Result<(), String>>) {
+        match self {
+            Self::Here(shared) => drop(told.send(shared.apps().remove(id))),
+            Self::Apart(apart) => apart.remove_app(id, told),
+        }
+    }
+
+    fn take_apps(&self, told: Sender<Result<usize, String>>) {
+        match self {
+            Self::Here(shared) => drop(told.send(shared.apps().take_from_apollo())),
+            Self::Apart(apart) => apart.take_apps(told),
+        }
+    }
+
+    fn app_cover(&self, id: u32, told: Sender<Option<Vec<u8>>>) {
+        match self {
+            Self::Here(shared) => drop(told.send(shared.apps().cover(id))),
+            Self::Apart(apart) => apart.app_cover(id, told),
         }
     }
 }
@@ -405,6 +439,11 @@ pub struct Own {
     /// The sound output chosen for a device's microphone, as last told to
     /// the host.
     cable: Option<Option<String>>,
+    /// The apps devices start on this PC, as their owner changes them.
+    apps: List,
+    /// The handle of Leto's window, which the one that chooses a file
+    /// opens over.
+    handle: Option<isize>,
 }
 
 impl Default for Own {
@@ -422,6 +461,8 @@ impl Default for Own {
             code: Code::default(),
             camera: None,
             cable: None,
+            apps: List::default(),
+            handle: None,
         }
     }
 }
@@ -439,6 +480,7 @@ impl Own {
         window: Option<isize>,
         ctx: &egui::Context,
     ) {
+        self.handle = window;
         self.service.look(false);
         if self.code.follow(ctx)
             && let Some(hosting) = hosting(&self.state)
@@ -504,6 +546,24 @@ impl Own {
         self.window = Window::default();
         self.camera = None;
         self.cable = None;
+        self.apps.forget();
+    }
+
+    /// Whether the page of an app is open, over the screen of this PC.
+    pub fn edits_app(&self) -> bool {
+        self.apps.editing() && hosting(&self.state).is_some_and(|hosting| hosting.now().is_some())
+    }
+
+    /// Closes the page of an app. Returns whether one was open.
+    pub fn leave_app(&mut self) -> bool {
+        self.apps.close()
+    }
+
+    /// The page of an app, while it is open.
+    pub fn show_app(&mut self, ui: &mut Ui) {
+        let Some(hosting) = hosting(&self.state) else { return };
+        let Some(now) = hosting.now() else { return };
+        self.apps.page(ui, &hosting, &now, self.handle);
     }
 
     fn start(&mut self) {
@@ -678,11 +738,13 @@ impl Own {
         self.show_sent(ui)
     }
 
-    /// The cards of the camera and the microphone a device sends. Returns
+    /// The cards of the apps a device starts, and of the camera and the
+    /// microphone it sends. Returns
     /// whether the person asked to choose where the microphone plays.
     fn show_sent(&mut self, ui: &mut Ui) -> bool {
         let Some(hosting) = hosting(&self.state) else { return false };
         let Some(now) = hosting.now() else { return false };
+        self.apps.show(ui, &hosting, &now);
         let Some(report) = &now.received else { return false };
         let named = |sends: fn(&PairedDevice) -> bool| {
             now.devices.iter().find(|device| sends(device)).map(|device| device.name.as_str())

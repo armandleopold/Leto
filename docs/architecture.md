@@ -41,7 +41,7 @@ crates/
   leto-return/    The part of the return channel that is Leto's own: the packets of the camera and the API it is asked on. No networking
   leto-update/    Leto kept up to date from its releases on GitHub: finds the latest, checks its file and puts it in place
   leto-bridge/    Lets browsers use the client engine: serves the web client and relays streams to it
-  leto-host/      The host side: Leto's own host (pairing kept between launches, apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), that host run apart from the app by Leto's service and the link the app reaches it through (`service`, `link`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
+  leto-host/      The host side: Leto's own host (pairing kept between launches, its own list of apps, the stream of a screen and its sound), that host with the screen of the PC and what it plays (`desktop`), that host run apart from the app by Leto's service and the link the app reaches it through (`service`, `link`), and the companion of an Apollo (what that Apollo knows, read and never written, its own pages asked to change what a device may do, Leto's API and the receiver of the camera)
   leto-testhost/  A stand-in for a Sunshine or Apollo host, for tests and for trying a client: Leto's own host with a test card for a screen
 xtask/            Project automation, run with `cargo xtask`
 assets/brand/     Logo, icons and colours
@@ -1124,8 +1124,8 @@ What it does not do, and what was tried:
 
 A PC that sleeps or is off can be woken by its network card, which still
 listens for a "magic packet": six bytes of `0xFF`, then the card's address
-sixteen times (Wake-on-LAN, `leto_client::wake`). Sunshine and Apollo tell
-that address only to a device they paired with, over HTTPS, and zeros to
+sixteen times (Wake-on-LAN, `leto_client::wake`). Sunshine, Apollo and
+Leto's own host tell that address only to a device they paired with, over HTTPS, and zeros to
 anyone else, so `leto-client` learns it when pairing and again each time it
 reaches the paired PC, and keeps it in `client.json` as `card`. A PC added
 but never paired cannot be woken.
@@ -1442,8 +1442,9 @@ a few times a second, through a named pipe (`leto_host::link`,
 each a line of JSON. Only the person who set the service up, the system and
 the administrators may open the pipe, and only from this PC. Through it the
 app sees a device ask, types its code with a name, and renames, unpairs and
-ends the stream of the devices, as with its own host. The code goes through
-it, and into no log. The app has to be open for a new device to pair. A Leto
+ends the stream of the devices, as with its own host. It also adds, changes
+and removes the apps that host offers, covers included. A pairing code goes
+through it, and into no log. The app has to be open for a new device to pair. A Leto
 opened on another account of the PC is told that the service is another
 account's. When the service runs another copy of Leto than the app, a
 button brings it to the app's copy. A PC streamed by the app alone, as

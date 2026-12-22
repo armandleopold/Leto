@@ -246,8 +246,10 @@ pub(crate) mod system {
     /// later one that starts with the same number.
     const SPOKEN: (u8, u8) = (0, 2);
 
-    /// How long Windows may take to show a screen that was made.
-    const SHOWN_WITHIN: Duration = Duration::from_millis(1_500);
+    /// How long Windows may take to show a screen that was made: a fraction
+    /// of a second as a rule, more on a busy PC. Giving up leaves a PC with
+    /// no screen of its own a black stream, so it is given time.
+    const SHOWN_WITHIN: Duration = Duration::from_secs(5);
 
     #[derive(Clone, Copy)]
     #[repr(C)]

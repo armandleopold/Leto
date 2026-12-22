@@ -127,7 +127,10 @@ try all of that: `leto-cli add 127.0.0.1:48089`, `leto-cli pair
 127.0.0.1:48089 --pin 1234`, type 1234 in the window, then `leto-cli play
 127.0.0.1:48089 Desktop`. Give `leto-cli` its own `--settings` folder: the
 app holds the usual one. What the host keeps is in the `host` folder next
-to the settings. That host takes the files a device drops on its
+to the settings, its list of apps with it (`apps.json`,
+`leto_host::apps`): the first start takes over the list of the Apollo or
+Sunshine it finds, and never reads it again unless asked to on "This PC".
+Remove `apps.json` there to try that first start again. That host takes the files a device drops on its
 stream (`leto_host::files`) and puts them on the desktop of the person
 signed in, or in the folder `LETO_HOST_FILES` names in the app's
 environment: `leto-cli send 127.0.0.1:48089 <files>` sends some. On this host a device that asks to pair ends the request

@@ -134,7 +134,7 @@ pub enum Filming {
 }
 
 /// Turns the bytes of an image file into pixels, scaled down for the grid.
-fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
+pub(crate) fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
     let image = image::load_from_memory(bytes).ok()?.into_rgba8();
     let image = if image.width() > COVER_WIDTH {
         let height = u64::from(image.height()) * u64::from(COVER_WIDTH) / u64::from(image.width());

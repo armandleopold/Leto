@@ -37,6 +37,28 @@ pub fn towards(address: IpAddr) -> Link {
     }
 }
 
+/// The address of a network card of this computer, which is what wakes the
+/// computer: the card called `name`, or number `index` on Windows. `None`
+/// for one that has none, as a tunnel, and where it is not asked yet.
+pub fn card(name: &str, index: Option<u32>) -> Option<[u8; 6]> {
+    #[cfg(windows)]
+    let card = {
+        let _ = name;
+        windows::card(index?)
+    };
+    #[cfg(target_os = "linux")]
+    let card = {
+        let _ = index;
+        linux::card(name)
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let card: Option<[u8; 6]> = {
+        let _ = (name, index);
+        None
+    };
+    card.filter(|card| card.iter().any(|byte| *byte != 0))
+}
+
 /// Of several cards that are connected, the one a stream most likely goes
 /// through: a cable before Wi-Fi before a mobile network, and the fastest
 /// of those.
@@ -154,6 +176,15 @@ pub(crate) mod windows {
         link
     }
 
+    pub fn card(index: u32) -> Option<[u8; 6]> {
+        let mut row = MIB_IF_ROW2 { InterfaceIndex: index, ..MIB_IF_ROW2::default() };
+        // SAFETY: a row that names its card by number, for Windows to fill.
+        if unsafe { GetIfEntry2(&mut row) } != NO_ERROR || row.PhysicalAddressLength != 6 {
+            return None;
+        }
+        row.PhysicalAddress.first_chunk().copied()
+    }
+
     /// Whether a row is a card one can touch, of a kind known here.
     fn real(row: &MIB_IF_ROW2) -> bool {
         // The first bit says that it is hardware.
@@ -211,6 +242,17 @@ mod linux {
                 })
                 .map(|card| said(&card)),
         )
+    }
+
+    pub fn card(name: &str) -> Option<[u8; 6]> {
+        address(&read(&Path::new("/sys/class/net").join(name).join("address"))?)
+    }
+
+    /// The address of a card, read as Linux writes it.
+    pub fn address(text: &str) -> Option<[u8; 6]> {
+        let bytes: Option<Vec<u8>> =
+            text.split(':').map(|byte| u8::from_str_radix(byte, 16).ok()).collect();
+        bytes?.try_into().ok()
     }
 
     fn read(file: &Path) -> Option<String> {
@@ -358,6 +400,17 @@ mod tests {
         for address in ["127.0.0.1", "192.168.1.20", "1.1.1.1", "2606:4700::1111"] {
             println!("{address}: {:?}", towards(address.parse().expect("an address")));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_address_of_a_card_is_read() {
+        assert_eq!(linux::address("bc:24:11:0a:0b:ff"), Some([0xbc, 0x24, 0x11, 0x0a, 0x0b, 0xff]));
+        assert_eq!(linux::address(""), None);
+        // An InfiniBand card has more.
+        assert_eq!(linux::address("00:01:02:03:04:05:06:07"), None);
+        // The loopback has zeros, which wake nothing.
+        assert_eq!(card("lo", None), None);
     }
 
     #[cfg(target_os = "linux")]

@@ -1,38 +1,43 @@
 //! The apps a PC shared by Leto itself offers, with their covers, and what
 //! starting one runs on the PC.
 //!
-//! When an Apollo or a Sunshine is installed on the PC, Leto offers the
-//! apps its owner set up there, with the same covers, from its `apps.json`
-//! and its `assets` folder: the same PC looks the same through either. It
-//! never writes there. Without one, it offers what a fresh Apollo offers:
-//! the desktop, and Steam in Big Picture.
+//! The list is Leto's own, kept in the folder of its host (`kept`), and its
+//! owner changes it in the app: [`Starts::put`] and [`Starts::remove`]. The
+//! first time, it is the one of the Apollo or the Sunshine installed on the
+//! PC, with the same covers, read from its `apps.json` and its `assets`
+//! folder and never written there: Apollo can then go, and nothing is lost.
+//! What is set up in Apollo after that is taken when its owner asks
+//! ([`Starts::take_from_apollo`]). Without an Apollo, Leto offers what a
+//! fresh one offers: the desktop, and Steam in Big Picture.
 //!
-//! Starting an app runs what `apps.json` says, the way Sunshine runs it: the
-//! `do` of each preparation, waited for, then what is `detached`, left to
-//! run, then `cmd`, ended with the app. Closing it ends `cmd` and runs the
-//! `undo` of each preparation, the last one first. Everything runs as the
-//! person signed in to the PC ([`leto_system::run`]).
+//! Starting an app runs what its owner set up, the way Sunshine runs it:
+//! the `run` of each preparation, waited for, then what is `detached`, left
+//! to run, then `command`, ended with the app. Closing it ends `command`
+//! and runs the `undo` of each preparation, the last one first. Everything
+//! runs as the person signed in to the PC ([`leto_system::run`]). An app
+//! that is changed while it runs is closed as it started.
 //!
 //! What Apollo has and this leaves out for now: its "Virtual Display" app
 //! and an app's own `virtual-display` (a screen made for the device), the
 //! end of the stream when `cmd` ends by itself, commands run as an
 //! administrator (`elevated`), and the commands of every app
 //! (`global_prep_cmd`). See `docs/roadmap.md`.
-//!
-//! The apps of the PC are read again each time a device lists them
-//! ([`Starts::of_this_pc`]), so an app set up while Leto runs is seen
-//! without starting it again. An app that runs is closed as it started.
+
+mod kept;
 
 use std::{
     collections::HashMap,
-    fmt, fs,
+    fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use leto_system::run::{self, Running};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::server::{App, Starter};
 
@@ -44,6 +49,15 @@ pub const DESKTOP: u32 = 1;
 const DESKTOP_COVER: &[u8] = include_bytes!("../assets/covers/desktop.png");
 const STEAM_COVER: &[u8] = include_bytes!("../assets/covers/steam.png");
 const BOX_COVER: &[u8] = include_bytes!("../assets/covers/box.png");
+
+/// The longest name of an app, in letters.
+pub const LONGEST_TITLE: usize = 80;
+
+/// The largest cover an app is given, in bytes.
+pub const LARGEST_COVER: usize = 4 * 1024 * 1024;
+
+/// The most apps a list holds.
+const MOST: usize = 1000;
 
 /// How long a preparation may take before the next one runs anyway.
 const PREPARATION_PATIENCE: Duration = Duration::from_secs(15);
@@ -59,22 +73,28 @@ pub struct Offered {
 }
 
 /// What starting an app runs on the PC. Nothing, for the desktop.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Runs {
     /// What is run first, waited for, and what puts it back once the app
     /// closes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preparations: Vec<Preparation>,
     /// What is started and left to run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detached: Vec<String>,
     /// What is started and ended with the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// Where they run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preparation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
 }
 
@@ -82,41 +102,108 @@ impl Runs {
     fn is_empty(&self) -> bool {
         self.preparations.is_empty() && self.detached.is_empty() && self.command.is_none()
     }
+
+    /// The same without what is blank, and with nothing around the rest.
+    fn tidied(self) -> Self {
+        let tidy = |line: String| {
+            let line = line.trim();
+            (!line.is_empty()).then(|| line.to_owned())
+        };
+        Self {
+            preparations: self
+                .preparations
+                .into_iter()
+                .map(|Preparation { run, undo }| Preparation {
+                    run: run.and_then(tidy),
+                    undo: undo.and_then(tidy),
+                })
+                .filter(|preparation| preparation.run.is_some() || preparation.undo.is_some())
+                .collect(),
+            detached: self.detached.into_iter().filter_map(tidy).collect(),
+            command: self.command.and_then(tidy),
+            folder: self.folder.filter(|folder| !folder.as_os_str().is_empty()),
+        }
+    }
+
+    /// Every line they run.
+    fn lines(&self) -> impl Iterator<Item = &String> {
+        self.preparations
+            .iter()
+            .flat_map(|preparation| preparation.run.iter().chain(&preparation.undo))
+            .chain(&self.detached)
+            .chain(&self.command)
+    }
 }
 
-/// The apps this PC offers: those of the Apollo or the Sunshine installed
-/// on it, or else the desktop and Steam.
-pub fn of_this_pc() -> Vec<Offered> {
-    let (apps, said) = found_on_this_pc();
-    log::info!("{said}");
-    apps
+/// An app as the app of Leto lists it, without its cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub id: u32,
+    pub title: String,
+    pub runs: Runs,
+    /// Tells a cover from the one the app had before.
+    pub cover: u32,
+    /// It has a cover of its own, and not one of those Leto brings.
+    pub own_cover: bool,
 }
 
-/// The apps this PC offers, and where they come from, said for the log.
-fn found_on_this_pc() -> (Vec<Offered>, String) {
-    let mut said = Vec::new();
+/// What the owner of the PC makes of an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    /// The app to change, or `None` for one more.
+    pub id: Option<u32>,
+    pub title: String,
+    pub runs: Runs,
+    pub cover: Cover,
+}
+
+/// The cover an app is given.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Cover {
+    /// The one it has.
+    Kept,
+    /// The one Leto brings for such an app.
+    Usual,
+    /// This PNG file.
+    Own(Vec<u8>),
+}
+
+impl fmt::Debug for Cover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kept => f.write_str("Kept"),
+            Self::Usual => f.write_str("Usual"),
+            Self::Own(bytes) => write!(f, "Own({} bytes)", bytes.len()),
+        }
+    }
+}
+
+/// The apps of the Apollo or the Sunshine installed on this PC, and the
+/// file that sets them up. `None` without one.
+///
+/// # Errors
+///
+/// When there is one and its apps cannot be read: why, in words for the
+/// person.
+fn of_apollo() -> Result<Option<(Vec<Offered>, PathBuf)>, String> {
+    let mut unread = None;
     for folder in crate::apollo::usual_folders() {
         let file = crate::apollo::apps_file(&folder);
-        if !file.is_file() {
-            continue;
-        }
         match read(&file, &assets_beside(&folder)) {
-            Ok(apps) if !apps.is_empty() => {
-                said.push(format!(
-                    "{} apps offered, as {} sets them up",
-                    apps.len(),
-                    file.display()
-                ));
-                return (apps, said.join("; "));
-            }
-            Ok(_) => said.push(format!("{} offers no app", file.display())),
+            Ok(apps) if !apps.is_empty() => return Ok(Some((apps, file))),
+            Ok(_) => log::info!("{} offers no app", file.display()),
+            Err(Unread::File(error)) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
-                said.push(format!("the apps of {} could not be read: {error}", file.display()));
+                unread = Some(format!("the apps of {} could not be read: {error}", file.display()));
             }
         }
     }
-    said.push("the desktop and Steam offered".to_owned());
-    (usual(), said.join("; "))
+    unread.map_or(Ok(None), Err)
+}
+
+/// Whether an Apollo or a Sunshine sets up apps on this PC.
+fn beside_apollo() -> bool {
+    crate::apollo::usual_folders().iter().any(|folder| crate::apollo::apps_file(folder).is_file())
 }
 
 /// What a fresh Apollo offers: the desktop, and Steam in Big Picture.
@@ -240,10 +327,12 @@ pub fn read(file: &Path, assets: &Path) -> Result<Vec<Offered>, Unread> {
             folder: expand(&entry.working_dir).map(PathBuf::from),
         };
         let cover = cover(expand(&entry.image_path).as_deref(), assets, &title, &runs);
-        let mut id = if title == "Desktop" && runs.is_empty() { DESKTOP } else { id_of(&title) };
-        while apps.iter().any(|app| app.id == id) {
-            id = id.wrapping_add(1).max(2);
-        }
+        let desktop = title == "Desktop" && runs.is_empty();
+        let id = if desktop && apps.iter().all(|app| app.id != DESKTOP) {
+            DESKTOP
+        } else {
+            free_id(&title, &apps)
+        };
         apps.push(Offered { id, title, cover, runs });
     }
     Ok(apps)
@@ -285,27 +374,44 @@ fn cover(path: Option<&str>, assets: &Path, title: &str, runs: &Runs) -> Vec<u8>
         let name = path.trim_start_matches("./assets/").trim_start_matches(".\\assets\\");
         [assets.join(name), PathBuf::from(path)].into_iter().find_map(|file| fs::read(file).ok())
     });
-    own.filter(|bytes| bytes.starts_with(b"\x89PNG")).unwrap_or_else(|| {
-        let everything = format!("{title} {:?}", runs).to_ascii_lowercase();
-        if everything.contains("steam") {
-            STEAM_COVER.to_vec()
-        } else if runs.is_empty() {
-            DESKTOP_COVER.to_vec()
-        } else {
-            BOX_COVER.to_vec()
-        }
-    })
+    own.filter(|bytes| is_picture(bytes)).unwrap_or_else(|| usual_cover(title, runs).to_vec())
+}
+
+/// Whether `bytes` are a PNG file, the only pictures devices are sent.
+fn is_picture(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG")
+}
+
+/// The cover of an app that has none of its own.
+fn usual_cover(title: &str, runs: &Runs) -> &'static [u8] {
+    let everything = format!("{title} {runs:?}").to_ascii_lowercase();
+    if everything.contains("steam") {
+        STEAM_COVER
+    } else if runs.is_empty() {
+        DESKTOP_COVER
+    } else {
+        BOX_COVER
+    }
 }
 
 /// An id for the app called `title`, the same every time and for every
 /// device, never the desktop's: FNV-1a, kept positive as clients read it.
 fn id_of(title: &str) -> u32 {
-    let mut hash: u32 = 0x811c_9dc5;
-    for byte in title.bytes() {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(0x0100_0193);
+    (digest(title.as_bytes()) & 0x7fff_ffff).max(2)
+}
+
+/// The same, for an app that joins `apps`: the next one free.
+fn free_id(title: &str, apps: &[Offered]) -> u32 {
+    let mut id = id_of(title);
+    while apps.iter().any(|app| app.id == id) {
+        id = ((id + 1) & 0x7fff_ffff).max(2);
     }
-    (hash & 0x7fff_ffff).max(2)
+    id
+}
+
+/// FNV-1a.
+fn digest(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193))
 }
 
 /// The apps as the host lists them.
@@ -320,15 +426,27 @@ pub fn listed(apps: &[Offered]) -> Vec<App> {
         .collect()
 }
 
-/// Reads the apps again, and says where they come from.
-type Source = dyn Fn() -> (Vec<Offered>, String) + Send + Sync;
+/// The apps, and what tells their covers apart, worked out once.
+struct Listed {
+    apps: Vec<Offered>,
+    covers: Vec<u32>,
+}
 
-/// Starts the apps of [`Offered`] on this PC, and closes them.
+impl Listed {
+    fn new(apps: Vec<Offered>) -> Self {
+        let covers = apps.iter().map(|app| digest(&app.cover)).collect();
+        Self { apps, covers }
+    }
+}
+
+/// Starts the apps of [`Offered`] on this PC, and closes them, and changes
+/// their list as the owner of the PC asks.
 pub struct Starts {
-    /// Where the apps are read again from when a device asks, with what
-    /// is said of them in the log; nothing for apps that never change.
-    source: Option<Box<Source>>,
-    apps: Mutex<Vec<Offered>>,
+    /// The folder the list is kept in; nowhere for one that ends with this.
+    folder: Option<PathBuf>,
+    listed: Mutex<Listed>,
+    /// An Apollo sets up apps on this PC too, as last seen.
+    beside_apollo: AtomicBool,
     /// The apps that run, as they were when they started, and the `cmd`
     /// of each, ended when it closes.
     running: Mutex<Vec<(Offered, Option<Running>)>>,
@@ -336,69 +454,281 @@ pub struct Starts {
 
 impl fmt::Debug for Starts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner).len();
         f.debug_struct("Starts")
-            .field("read_again", &self.source.is_some())
-            .field("apps", &apps)
+            .field("folder", &self.folder)
+            .field("apps", &self.lock().apps.len())
             .finish_non_exhaustive()
     }
 }
 
 impl Starts {
-    /// Offers `apps`, and only them.
+    /// Offers `apps`, kept nowhere: what the tests offer.
     pub fn new(apps: Vec<Offered>) -> Self {
-        Self { source: None, apps: Mutex::new(apps), running: Mutex::new(Vec::new()) }
+        Self {
+            folder: None,
+            listed: Mutex::new(Listed::new(apps)),
+            beside_apollo: AtomicBool::new(false),
+            running: Mutex::new(Vec::new()),
+        }
     }
 
-    /// Offers the apps of this PC ([`of_this_pc`]), read again each time a
-    /// device asks for them: one its owner set up since is seen without
-    /// starting the host again.
-    pub fn of_this_pc() -> Self {
-        Self::reading(Box::new(found_on_this_pc))
+    /// Offers the apps kept in `folder`. The first time, those of the
+    /// Apollo of this PC, kept from then on, or else the usual ones.
+    ///
+    /// # Errors
+    ///
+    /// When the list is there and cannot be read: another in its place
+    /// would lose what its owner set up.
+    pub fn kept_in(folder: &Path) -> io::Result<Self> {
+        Self::first_from(folder, of_apollo)
     }
 
-    /// Offers the apps `file` sets up, read again each time a device asks
-    /// for them, with their covers in `assets`. What it offers while
-    /// `file` cannot be read is what it offered before.
-    pub fn of_file(file: PathBuf, assets: PathBuf) -> Self {
-        Self::reading(Box::new(move || match read(&file, &assets) {
-            Ok(apps) => (apps, format!("as {} sets them up", file.display())),
-            Err(error) => (Vec::new(), format!("{} could not be read: {error}", file.display())),
-        }))
+    fn first_from(
+        folder: &Path,
+        apollo: impl FnOnce() -> Result<Option<(Vec<Offered>, PathBuf)>, String>,
+    ) -> io::Result<Self> {
+        let kept = kept::load(folder)?.filter(|apps| !apps.is_empty());
+        let apps = if let Some(apps) = kept {
+            log::info!("{} apps offered, from Leto's own list", apps.len());
+            apps
+        } else {
+            match apollo() {
+                Ok(Some((apps, file))) => {
+                    match kept::save(folder, &apps) {
+                        Ok(()) => log::info!(
+                            "{} apps taken from {}: they are Leto's own from now on",
+                            apps.len(),
+                            file.display()
+                        ),
+                        Err(error) => log::warn!(
+                            "the apps of {} are offered, and could not be kept: {error}",
+                            file.display()
+                        ),
+                    }
+                    apps
+                }
+                // Not kept yet: an Apollo that can be read the next time
+                // still gives its apps.
+                Ok(None) => {
+                    log::info!("the desktop and Steam offered");
+                    usual()
+                }
+                Err(why) => {
+                    log::warn!("the desktop and Steam offered: {why}");
+                    usual()
+                }
+            }
+        };
+        Ok(Self {
+            folder: Some(folder.to_owned()),
+            beside_apollo: AtomicBool::new(beside_apollo()),
+            ..Self::new(apps)
+        })
     }
 
-    fn reading(source: Box<Source>) -> Self {
-        let (apps, said) = source();
-        log::info!("{said}");
-        Self { source: Some(source), ..Self::new(apps) }
+    fn lock(&self) -> MutexGuard<'_, Listed> {
+        self.listed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The apps it offers, as the host lists them, without reading them
-    /// again.
+    /// The apps it offers, as the host lists them.
     pub fn listed(&self) -> Vec<App> {
-        listed(&self.apps.lock().unwrap_or_else(PoisonError::into_inner))
+        listed(&self.lock().apps)
+    }
+
+    /// The apps it offers, for their owner.
+    pub fn sheets(&self) -> Vec<Sheet> {
+        let listed = self.lock();
+        let covers = listed.covers.iter();
+        listed
+            .apps
+            .iter()
+            .zip(covers)
+            .map(|(app, cover)| Sheet {
+                id: app.id,
+                title: app.title.clone(),
+                runs: app.runs.clone(),
+                cover: *cover,
+                own_cover: app.cover != usual_cover(&app.title, &app.runs),
+            })
+            .collect()
+    }
+
+    /// The cover of `app`, as a PNG file.
+    pub fn cover(&self, app: u32) -> Option<Vec<u8>> {
+        self.runs(app).map(|offered| offered.cover)
+    }
+
+    /// Whether an Apollo sets up apps on this PC too, which
+    /// [`Starts::take_from_apollo`] takes.
+    pub fn beside_apollo(&self) -> bool {
+        self.beside_apollo.load(Ordering::Relaxed)
+    }
+
+    /// Changes an app, or adds one, and keeps it. Returns its id. A device
+    /// sees it the next time it lists the apps.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot be as asked, or cannot be kept: why, in words
+    /// for the person.
+    pub fn put(&self, edit: Edit) -> Result<u32, String> {
+        let Edit { id, title, runs, cover } = edit;
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return Err("The app needs a name.".to_owned());
+        }
+        if title.chars().count() > LONGEST_TITLE {
+            return Err(format!("The name is longer than {LONGEST_TITLE} letters."));
+        }
+        let runs = runs.tidied();
+        let odd = |text: &str| text.chars().any(char::is_control);
+        if odd(&title) || runs.lines().any(|line| odd(line)) {
+            return Err("The name and each command fit on one line.".to_owned());
+        }
+        if let Cover::Own(bytes) = &cover {
+            if !is_picture(bytes) {
+                return Err("The cover is not a PNG picture.".to_owned());
+            }
+            if bytes.len() > LARGEST_COVER {
+                return Err("The cover is too large.".to_owned());
+            }
+        }
+        let mut listed = self.lock();
+        let mut apps = listed.apps.clone();
+        let at = match id {
+            Some(id) => Some(
+                apps.iter()
+                    .position(|app| app.id == id)
+                    .ok_or("This app is no longer in the list.")?,
+            ),
+            None if apps.len() >= MOST => return Err("The list is full.".to_owned()),
+            None => None,
+        };
+        let before = at.map(|at| &apps[at]);
+        let cover = match (cover, before) {
+            (Cover::Own(bytes), _) => bytes,
+            // One Leto brings follows what the app becomes.
+            (Cover::Kept, Some(before))
+                if before.cover != usual_cover(&before.title, &before.runs) =>
+            {
+                before.cover.clone()
+            }
+            (Cover::Kept | Cover::Usual, _) => usual_cover(&title, &runs).to_vec(),
+        };
+        let id = id.unwrap_or_else(|| free_id(&title, &apps));
+        let app = Offered { id, title, cover, runs };
+        match at {
+            Some(at) => apps[at] = app,
+            None => apps.push(app),
+        }
+        self.keep(&mut listed, apps)?;
+        Ok(id)
+    }
+
+    /// Takes an app off the list. One that runs goes on until it closes.
+    ///
+    /// # Errors
+    ///
+    /// When it is the last one, or the list cannot be kept: why, in words
+    /// for the person.
+    pub fn remove(&self, app: u32) -> Result<(), String> {
+        let mut listed = self.lock();
+        let left: Vec<Offered> =
+            listed.apps.iter().filter(|offered| offered.id != app).cloned().collect();
+        if left.is_empty() {
+            return Err("A device needs an app to start: this is the last one.".to_owned());
+        }
+        if left.len() == listed.apps.len() {
+            return Ok(());
+        }
+        self.keep(&mut listed, left)
+    }
+
+    /// Adds the apps of the Apollo of this PC that are not in the list yet.
+    /// Returns how many there were. Those of the list stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// When there is no Apollo, or its apps cannot be read, or the list
+    /// cannot be kept: why, in words for the person.
+    pub fn take_from_apollo(&self) -> Result<usize, String> {
+        let found = of_apollo();
+        self.beside_apollo.store(!matches!(found, Ok(None)), Ordering::Relaxed);
+        match found {
+            Ok(Some((apps, _))) => self.take(apps),
+            Ok(None) => Err("No Apollo sets up apps on this PC.".to_owned()),
+            Err(why) => Err(format!("{}.", capital(&why))),
+        }
+    }
+
+    fn take(&self, theirs: Vec<Offered>) -> Result<usize, String> {
+        let mut listed = self.lock();
+        let mut apps = listed.apps.clone();
+        let before = apps.len();
+        for app in theirs {
+            if apps.len() < MOST && apps.iter().all(|known| known.id != app.id) {
+                apps.push(app);
+            }
+        }
+        let more = apps.len() - before;
+        // Kept even with none more: the list is Leto's own from then on.
+        self.keep(&mut listed, apps)?;
+        Ok(more)
+    }
+
+    /// Makes `apps` the list, once it is kept.
+    fn keep(&self, listed: &mut Listed, apps: Vec<Offered>) -> Result<(), String> {
+        if let Some(folder) = &self.folder {
+            kept::save(folder, &apps).map_err(|error| {
+                log::warn!("the list of apps could not be kept: {error}");
+                format!("The list could not be kept: {error}.")
+            })?;
+        }
+        log::info!("the list of apps changed: {} offered", apps.len());
+        *listed = Listed::new(apps);
+        Ok(())
     }
 
     fn runs(&self, app: u32) -> Option<Offered> {
-        let apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner);
-        apps.iter().find(|offered| offered.id == app).cloned()
+        self.lock().apps.iter().find(|offered| offered.id == app).cloned()
     }
+}
 
-    /// Reads the apps again, when they may change.
-    fn read_again(&self) {
-        let Some(source) = &self.source else { return };
-        let (fresh, said) = source();
-        let mut apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner);
-        if fresh.is_empty() {
-            // A file caught half written, or one being replaced.
-            if !apps.is_empty() {
-                log::debug!("the apps are kept as they were: {said}");
-            }
-        } else if *apps != fresh {
-            log::info!("the apps of this PC changed: {said}");
-            *apps = fresh;
-        }
+/// Copies the apps kept in `from` to `to`: see [`crate::server::copy_kept`].
+///
+/// # Errors
+///
+/// When a file cannot be read or written.
+pub fn copy_kept(from: &Path, to: &Path) -> io::Result<()> {
+    kept::copy(from, to)
+}
+
+/// `text` with a capital at its start.
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect::<String>())
+}
+
+/// What a file the person chose on this PC runs as an app: its name, and
+/// what starts it. A shortcut to an address, as Steam puts on the desktop
+/// for each game, gives the address.
+pub fn of_file(file: &Path) -> (String, Runs) {
+    let title = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let is = |end: &str| file.extension().is_some_and(|own| own.eq_ignore_ascii_case(end));
+    if is("url")
+        && let Ok(text) = fs::read(file)
+        && let Some(address) = String::from_utf8_lossy(&text)
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("URL=").map(str::to_owned))
+    {
+        return (title, Runs { command: Some(address), ..Runs::default() });
     }
+    let command = Some(format!("\"{}\"", file.display()));
+    // A game looks for its files where it is; a shortcut says where itself.
+    let folder = if is("lnk") { None } else { file.parent().map(Path::to_owned) };
+    (title, Runs { command, folder, ..Runs::default() })
 }
 
 /// Runs `line` and waits for it, a while at most.
@@ -442,7 +772,7 @@ impl Starter for Starts {
             }
             None => None,
         };
-        // Closed as it was started, whatever `apps.json` says by then.
+        // Closed as it was started, whatever the list says by then.
         self.running.lock().unwrap_or_else(PoisonError::into_inner).push((offered, command));
         Ok(())
     }
@@ -470,7 +800,6 @@ impl Starter for Starts {
     }
 
     fn apps(&self) -> Option<Vec<App>> {
-        self.read_again();
         Some(self.listed())
     }
 }
@@ -621,56 +950,184 @@ mod tests {
         let _ = fs::remove_dir_all(&place);
     }
 
-    #[test]
-    fn the_apps_of_a_file_are_read_again_when_asked() {
-        let apollo = folder("again");
-        let file = apollo.join("config/apps.json");
-        fs::write(&file, r#"{ "apps": [ { "name": "Desktop" } ] }"#).unwrap();
-        let starts = Starts::of_file(file.clone(), apollo.join("assets"));
-        let titles = |apps: Vec<App>| apps.into_iter().map(|app| app.title).collect::<Vec<_>>();
-        assert_eq!(titles(starts.listed()), ["Desktop"]);
+    fn edit(title: &str, command: &str) -> Edit {
+        Edit {
+            id: None,
+            title: title.to_owned(),
+            runs: Runs { command: Some(command.to_owned()), ..Runs::default() },
+            cover: Cover::Usual,
+        }
+    }
 
-        fs::write(&file, r#"{ "apps": [ { "name": "Desktop" }, { "name": "Notepad" } ] }"#)
-            .unwrap();
-        // Listed without asking: as it was read.
-        assert_eq!(titles(starts.listed()), ["Desktop"]);
-        assert_eq!(titles(Starter::apps(&starts).unwrap()), ["Desktop", "Notepad"]);
-        // Unreadable for a moment: kept as it was.
-        fs::write(&file, "{ not json").unwrap();
-        assert_eq!(titles(Starter::apps(&starts).unwrap()), ["Desktop", "Notepad"]);
+    fn titles(starts: &Starts) -> Vec<String> {
+        Starter::apps(starts).unwrap().into_iter().map(|app| app.title).collect()
+    }
+
+    /// Armand, 2026-12-22: Leto takes over the list of Apollo, for Apollo
+    /// to go without anything lost.
+    #[test]
+    fn the_apps_of_apollo_are_kept_once_it_is_gone() {
+        let apollo = folder("taken");
+        let host = folder("taken-host").join("host");
+        fs::write(apollo.join("assets/gta.png"), b"\x89PNG gta").unwrap();
+        fs::write(
+            apollo.join("config/apps.json"),
+            r#"{ "env": { "GAMES": "D:\\Games" }, "apps": [
+              { "name": "Desktop", "image-path": "desktop.png" },
+              { "name": "GTA VI", "cmd": "$(GAMES)\\gta.exe", "working-dir": "$(GAMES)",
+                "prep-cmd": [ { "do": "a", "undo": "b" } ], "detached": [ "c" ],
+                "image-path": "gta.png" } ] }"#,
+        )
+        .unwrap();
+        let theirs = || {
+            let file = apollo.join("config/apps.json");
+            Ok(Some((read(&file, &apollo.join("assets")).unwrap(), file)))
+        };
+        let first = Starts::first_from(&host, theirs).unwrap();
+        let (sheets, cover) = (first.sheets(), first.cover(id_of("GTA VI")).unwrap());
+        assert_eq!(cover, b"\x89PNG gta");
+        assert_eq!(sheets[0].id, DESKTOP);
+        assert_eq!(sheets[1].runs.command.as_deref(), Some("D:\\Games\\gta.exe"));
         fs::remove_dir_all(&apollo).unwrap();
+
+        let again =
+            Starts::first_from(&host, || panic!("Apollo is not asked a second time")).unwrap();
+        assert_eq!(again.sheets(), sheets);
+        assert_eq!(again.cover(sheets[1].id).unwrap(), cover);
+
+        // Another host takes the list up, as Leto's service does.
+        let service = host.with_file_name("service");
+        copy_kept(&host, &service).unwrap();
+        assert_eq!(kept::load(&service).unwrap(), kept::load(&host).unwrap());
+        let _ = fs::remove_dir_all(host.parent().unwrap());
     }
 
     #[test]
-    fn apps_given_once_are_not_read_again() {
-        let starts = Starts::new(usual());
-        let ids = |apps: Vec<App>| apps.into_iter().map(|app| app.id).collect::<Vec<_>>();
-        assert_eq!(ids(Starter::apps(&starts).unwrap()), ids(listed(&usual())));
+    fn an_apollo_that_cannot_be_read_is_asked_again_the_next_time() {
+        let host = folder("unread-apollo");
+        let starts = Starts::first_from(&host, || Err("no".to_owned())).unwrap();
+        assert_eq!(titles(&starts), ["Desktop", "Steam Big Picture"]);
+        assert!(kept::load(&host).unwrap().is_none());
+        let _ = fs::remove_dir_all(&host);
     }
 
-    /// An app changed in `apps.json` while it runs is closed as it was
-    /// started: what its preparation changed is put back.
+    #[test]
+    fn the_list_is_changed_and_kept() {
+        let host = folder("changed-list");
+        let none = || Ok(None);
+        let starts = Starts::first_from(&host, none).unwrap();
+        let id = starts.put(edit("  Doom ", " doom.exe ")).unwrap();
+        assert_eq!(titles(&starts), ["Desktop", "Steam Big Picture", "Doom"]);
+        assert_eq!(starts.cover(id).unwrap(), BOX_COVER);
+        // The same name twice is two apps.
+        let twin = starts.put(edit("Doom", "other.exe")).unwrap();
+        assert_ne!(id, twin);
+
+        let own = b"\x89PNG doom".to_vec();
+        let before = starts.sheets()[2].clone();
+        assert!(!before.own_cover);
+        starts
+            .put(Edit { id: Some(id), cover: Cover::Own(own.clone()), ..edit("Doom 2", "doom2") })
+            .unwrap();
+        let after = starts.sheets()[2].clone();
+        assert!(after.own_cover && after.cover != before.cover);
+        // Its cover stays when only its name changes, and it keeps its id.
+        starts.put(Edit { id: Some(id), cover: Cover::Kept, ..edit("Doom II", "doom2") }).unwrap();
+        starts.remove(twin).unwrap();
+
+        let again = Starts::first_from(&host, none).unwrap();
+        assert_eq!(again.sheets(), starts.sheets());
+        assert_eq!(titles(&again), ["Desktop", "Steam Big Picture", "Doom II"]);
+        assert_eq!(again.cover(id).unwrap(), own);
+        assert_eq!(again.sheets()[2].runs.command.as_deref(), Some("doom2"));
+
+        // The cover of an app that is gone goes with it.
+        assert!(host.join(format!("app-{id}.png")).is_file());
+        again.remove(id).unwrap();
+        assert!(!host.join(format!("app-{id}.png")).exists());
+        let _ = fs::remove_dir_all(&host);
+    }
+
+    #[test]
+    fn what_cannot_be_an_app_is_refused_and_changes_nothing() {
+        let starts = Starts::new(usual());
+        assert!(starts.put(edit("  ", "x")).is_err());
+        assert!(starts.put(edit("Two\nlines", "x")).is_err());
+        assert!(starts.put(edit("Two", "x\ny")).is_err());
+        assert!(starts.put(edit(&"x".repeat(LONGEST_TITLE + 1), "x")).is_err());
+        let cover = Cover::Own(b"GIF89a".to_vec());
+        assert!(starts.put(Edit { cover, ..edit("Game", "x") }).is_err());
+        assert!(starts.put(Edit { id: Some(77), ..edit("Game", "x") }).is_err());
+        assert_eq!(titles(&starts), ["Desktop", "Steam Big Picture"]);
+        // A device always has something to start.
+        starts.remove(id_of("Steam Big Picture")).unwrap();
+        assert!(starts.remove(DESKTOP).is_err());
+        assert_eq!(titles(&starts), ["Desktop"]);
+    }
+
+    #[test]
+    fn the_apps_of_apollo_join_the_list_without_changing_it() {
+        let starts = Starts::new(usual());
+        starts.put(Edit { id: Some(DESKTOP), ..edit("Bureau", "") }).unwrap();
+        let mut theirs = usual();
+        theirs.push(Offered {
+            id: 9,
+            title: "GTA VI".into(),
+            cover: BOX_COVER.to_vec(),
+            runs: Runs::default(),
+        });
+        assert_eq!(starts.take(theirs.clone()).unwrap(), 1);
+        assert_eq!(titles(&starts), ["Bureau", "Steam Big Picture", "GTA VI"]);
+        assert_eq!(starts.take(theirs).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_list_that_is_none_of_letos_is_put_aside() {
+        let host = folder("aside");
+        fs::write(host.join("apps.json"), "{ not json").unwrap();
+        let starts = Starts::first_from(&host, || Ok(None)).unwrap();
+        assert_eq!(titles(&starts), ["Desktop", "Steam Big Picture"]);
+        assert_eq!(fs::read_to_string(host.join("apps.json.unread")).unwrap(), "{ not json");
+        let _ = fs::remove_dir_all(&host);
+    }
+
+    #[test]
+    fn a_file_is_an_app_that_starts_it() {
+        let place = folder("file");
+        let game = place.join("My Game.exe");
+        let (title, runs) = of_file(&game);
+        assert_eq!(title, "My Game");
+        assert_eq!(runs.command, Some(format!("\"{}\"", game.display())));
+        assert_eq!(runs.folder.as_deref(), Some(place.as_path()));
+        // The shortcut Steam puts on the desktop.
+        let shortcut = place.join("Hades.url");
+        fs::write(&shortcut, "[InternetShortcut]\r\nURL=steam://rungameid/1145360\r\n").unwrap();
+        let (title, runs) = of_file(&shortcut);
+        assert_eq!((title.as_str(), runs.folder), ("Hades", None));
+        assert_eq!(runs.command.as_deref(), Some("steam://rungameid/1145360"));
+        let _ = fs::remove_dir_all(&place);
+    }
+
+    /// An app changed while it runs is closed as it was started: what its
+    /// preparation changed is put back.
     #[cfg(unix)]
     #[test]
     fn an_app_changed_while_it_runs_closes_as_it_started() {
-        let apollo = folder("changed");
-        let file = apollo.join("config/apps.json");
-        let place = apollo.display();
-        fs::write(
-            &file,
-            format!(
-                r#"{{ "apps": [ {{ "name": "Game", "working-dir": "{place}",
-                    "prep-cmd": [ {{ "do": "echo prepared >> said", "undo": "echo undone >> said" }} ] }} ] }}"#
-            ),
-        )
-        .unwrap();
-        let starts = Starts::of_file(file.clone(), apollo.join("assets"));
-        let game = id_of("Game");
+        let place = folder("changed");
+        let starts = Starts::new(usual());
+        let runs = Runs {
+            preparations: vec![Preparation {
+                run: Some("echo prepared >> said".into()),
+                undo: Some("echo undone >> said".into()),
+            }],
+            folder: Some(place.clone()),
+            ..Runs::default()
+        };
+        let game = starts.put(Edit { runs, ..edit("Game", "") }).unwrap();
         starts.start(game).unwrap();
-        fs::write(&file, r#"{ "apps": [ { "name": "Game" } ] }"#).unwrap();
-        assert_eq!(Starter::apps(&starts).unwrap().len(), 1);
+        starts.put(Edit { id: Some(game), ..edit("Game", "") }).unwrap();
         starts.stop(game);
-        assert_eq!(fs::read_to_string(apollo.join("said")).unwrap(), "prepared\nundone\n");
-        fs::remove_dir_all(&apollo).unwrap();
+        assert_eq!(fs::read_to_string(place.join("said")).unwrap(), "prepared\nundone\n");
+        fs::remove_dir_all(&place).unwrap();
     }
 }

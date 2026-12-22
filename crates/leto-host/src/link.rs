@@ -16,20 +16,22 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use leto_core::{invite::Invitation, model::Pin};
 use leto_system::pipe::{self, Connection, Listener};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
+    apps::{Cover, Edit, Runs, Sheet},
     desktop::Shared,
     received::Report,
     server::{Asking, Outcome, PairedDevice},
     updates::Word,
 };
 
-/// The longest line either side reads. A question is a few names; an
-/// answer lists the devices, which fit many times over.
-const LONGEST: u64 = 1024 * 1024;
+/// The longest line either side reads: the cover of an app, written in
+/// base64, with room for the rest. Anything else fits many times over.
+const LONGEST: u64 = 2 * crate::apps::LARGEST_COVER as u64;
 
 /// How long the app waits for an answer.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -63,6 +65,25 @@ pub enum Ask {
     /// (`busy`), and whether the person asks for one now: see
     /// `updates::Word::say`.
     Updates { on: bool, busy: bool, now: bool },
+    /// The app `id` is made what follows, or one is added without an `id`:
+    /// see `apps::Starts::put`.
+    PutApp { id: Option<u32>, title: String, runs: Runs, cover: GivenCover },
+    /// The app `id` leaves the list: see `apps::Starts::remove`.
+    RemoveApp { id: u32 },
+    /// The apps of Apollo join the list: see
+    /// `apps::Starts::take_from_apollo`.
+    TakeApps,
+    /// The cover of the app `id`.
+    AppCover { id: u32 },
+}
+
+/// `apps::Cover`, with its picture in base64.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GivenCover {
+    Kept,
+    Usual,
+    Own(String),
 }
 
 impl fmt::Debug for Ask {
@@ -96,6 +117,15 @@ impl fmt::Debug for Ask {
                 .field("busy", busy)
                 .field("now", now)
                 .finish(),
+            // What a command holds is its owner's business.
+            Self::PutApp { id, title, .. } => formatter
+                .debug_struct("PutApp")
+                .field("id", id)
+                .field("title", title)
+                .finish_non_exhaustive(),
+            Self::RemoveApp { id } => formatter.debug_struct("RemoveApp").field("id", id).finish(),
+            Self::TakeApps => formatter.write_str("TakeApps"),
+            Self::AppCover { id } => formatter.debug_struct("AppCover").field("id", id).finish(),
         }
     }
 }
@@ -138,6 +168,18 @@ pub struct Running {
     /// from a host that takes neither, as one of an earlier version.
     #[serde(default)]
     pub received: Option<Box<Report>>,
+    /// The apps devices start on it. `None` from a host of an earlier
+    /// version, which has no list to change.
+    #[serde(default)]
+    pub apps: Option<Box<Apps>>,
+}
+
+/// The list of apps of a host, for its owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Apps {
+    pub list: Vec<Sheet>,
+    /// An Apollo sets up apps on this PC too, which can join the list.
+    pub beside_apollo: bool,
 }
 
 impl Running {
@@ -154,6 +196,10 @@ impl Running {
             devices: host.devices(),
             invites: host.invites(),
             received: shared.received().map(Box::new),
+            apps: Some(Box::new(Apps {
+                list: shared.apps().sheets(),
+                beside_apollo: shared.apps().beside_apollo(),
+            })),
         }
     }
 }
@@ -163,6 +209,9 @@ impl Running {
 pub struct Done {
     pub done: bool,
 }
+
+/// What was asked, or why it was not done, in words for the person.
+type Answered<T> = Result<T, String>;
 
 /// What a device pairs by, or why there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,8 +309,45 @@ impl Served {
             (Ask::Invite, None) => {
                 to_line(&Invited { invitation: None, why: "the host is not running".to_owned() })
             }
+            (Ask::PutApp { id, title, runs, cover }, Some(shared)) => {
+                let put = cover
+                    .into_cover()
+                    .and_then(|cover| shared.apps().put(Edit { id, title, runs, cover }));
+                to_line(&put)
+            }
+            (Ask::RemoveApp { id }, Some(shared)) => to_line(&shared.apps().remove(id)),
+            (Ask::TakeApps, Some(shared)) => to_line(&shared.apps().take_from_apollo()),
+            (Ask::AppCover { id }, Some(shared)) => {
+                to_line(&shared.apps().cover(id).map(|cover| STANDARD.encode(cover)))
+            }
+            (Ask::PutApp { .. } | Ask::RemoveApp { .. } | Ask::TakeApps, None) => {
+                to_line(&Answered::<u32>::Err("This PC is not streamed yet.".to_owned()))
+            }
+            (Ask::AppCover { .. }, None) => to_line(&None::<String>),
             // Nothing to change before the host runs.
             (_, None) => done(false),
+        }
+    }
+}
+
+impl GivenCover {
+    fn into_cover(self) -> Result<Cover, String> {
+        Ok(match self {
+            Self::Kept => Cover::Kept,
+            Self::Usual => Cover::Usual,
+            Self::Own(text) => Cover::Own(
+                STANDARD.decode(text).map_err(|_| "The cover did not arrive whole.".to_owned())?,
+            ),
+        })
+    }
+}
+
+impl From<Cover> for GivenCover {
+    fn from(cover: Cover) -> Self {
+        match cover {
+            Cover::Kept => Self::Kept,
+            Cover::Usual => Self::Usual,
+            Cover::Own(bytes) => Self::Own(STANDARD.encode(bytes)),
         }
     }
 }
@@ -398,6 +484,46 @@ impl Link {
         invitation.ok_or_else(|| io::Error::other(why))
     }
 
+    /// Changes an app of the list, or adds one. Returns its id, or why it
+    /// was not done. Only for a host that has a list ([`Running::apps`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn put_app(&self, edit: Edit) -> io::Result<Result<u32, String>> {
+        let Edit { id, title, runs, cover } = edit;
+        self.ask(&Ask::PutApp { id, title, runs, cover: cover.into() })
+    }
+
+    /// Takes an app off the list, or says why not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn remove_app(&self, id: u32) -> io::Result<Result<(), String>> {
+        self.ask(&Ask::RemoveApp { id })
+    }
+
+    /// Has the apps of Apollo join the list. Returns how many did, or why
+    /// none could.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn take_apps(&self) -> io::Result<Result<usize, String>> {
+        self.ask(&Ask::TakeApps)
+    }
+
+    /// The cover of an app of the list, as a PNG file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn app_cover(&self, id: u32) -> io::Result<Option<Vec<u8>>> {
+        let cover: Option<String> = self.ask(&Ask::AppCover { id })?;
+        cover.map(|text| STANDARD.decode(text).map_err(io::Error::other)).transpose()
+    }
+
     /// The QR code is no longer shown: it no longer works.
     ///
     /// # Errors
@@ -462,6 +588,15 @@ mod tests {
             Ask::Cable { output: Some("CABLE Input".to_owned()) },
             Ask::Cable { output: None },
             Ask::Updates { on: true, busy: false, now: true },
+            Ask::PutApp {
+                id: None,
+                title: "Doom".to_owned(),
+                runs: Runs { command: Some("doom.exe".to_owned()), ..Runs::default() },
+                cover: Cover::Own(vec![1, 2, 3]).into(),
+            },
+            Ask::RemoveApp { id: 7 },
+            Ask::TakeApps,
+            Ask::AppCover { id: 7 },
         ];
         for ask in asks {
             let line = to_line(&ask);
@@ -495,6 +630,16 @@ mod tests {
                 level: Some(40),
                 cable: None,
                 outputs: vec!["CABLE Input".to_owned()],
+            })),
+            apps: Some(Box::new(Apps {
+                list: vec![Sheet {
+                    id: 1,
+                    title: "Desktop".to_owned(),
+                    runs: Runs::default(),
+                    cover: 5,
+                    own_cover: false,
+                }],
+                beside_apollo: true,
             })),
         });
         for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {

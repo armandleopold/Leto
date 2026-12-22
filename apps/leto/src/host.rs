@@ -52,6 +52,8 @@ const DEVICES_EVERY: Duration = Duration::from_secs(2);
 enum State {
     /// Nothing: this PC is not shared.
     Off,
+    /// With no Apollo beside, on a PC that Leto streams itself.
+    Alone,
     /// Beside an Apollo, taking cameras, and handing them to the apps of
     /// this PC.
     Beside(Companion, Received),
@@ -142,7 +144,9 @@ impl Sharing {
         }
         match (&self.state, wanted) {
             (State::Off, true) => self.start(),
-            (State::Beside(..) | State::Stopped(..), false) => {
+            // Leto no longer streams it: an Apollo is missing again.
+            (State::Alone, true) if !self.streamed => self.start(),
+            (State::Beside(..) | State::Alone | State::Stopped(..), false) => {
                 self.state = State::Off;
                 self.camera = None;
                 // Signed out of Apollo's pages as well.
@@ -207,6 +211,8 @@ impl Sharing {
                     false,
                 ),
             },
+            // Leto streams this PC with no Apollo: nothing is missing.
+            Err(Error::NotFound) if self.streamed => State::Alone,
             Err(error) => {
                 let kept = matches!(&error, Error::Unreadable(_, error)
                     if error.kind() == std::io::ErrorKind::PermissionDenied);
@@ -339,11 +345,25 @@ impl Sharing {
         false
     }
 
+    /// Goes back from a page open over the screen of this PC. Returns
+    /// whether there was one: the screen itself closes otherwise.
+    pub fn back(&mut self) -> bool {
+        self.own_host.leave_app()
+    }
+
     /// The screen, which shows how this PC is shared: its switches and
     /// choices are in the settings, which `share` and `stream` come from.
     pub fn show(&mut self, ui: &mut Ui, share: bool, stream: bool, back_to: &str) -> Shown {
         if self.devices_read.elapsed() >= DEVICES_EVERY {
             self.read_devices();
+        }
+        if self.own_host.edits_app() {
+            if widgets::back_button(ui, THIS_PC).clicked() {
+                self.own_host.leave_app();
+            }
+            ui.add_space(4.0);
+            self.own_host.show_app(ui);
+            return Shown::Stays;
         }
         let mut shown = Shown::Stays;
         if widgets::back_button(ui, back_to).clicked() {
@@ -370,7 +390,7 @@ impl Sharing {
 
         let mut again = false;
         match &self.state {
-            State::Off => {}
+            State::Off | State::Alone => {}
             State::Stopped(why, kept) => card(ui, "Not running", |ui| {
                 ui.add(egui::Label::new(RichText::new(why).color(theme::problem())).wrap());
                 // Windows keeps what is under `Program Files` from ordinary
@@ -487,6 +507,10 @@ impl Sharing {
             });
             let (colour, said) = match &self.state {
                 State::Off => (None, None),
+                State::Alone => (
+                    Some(theme::ready()),
+                    Some("No Apollo on this PC: Leto streams it itself, below.".to_owned()),
+                ),
                 State::Beside(companion, ..) => (
                     Some(theme::ready()),
                     Some(format!("Running beside Apollo, on port {}", companion.port())),
@@ -513,7 +537,7 @@ impl Sharing {
         // same place: said once.
         let report = match &self.state {
             State::Beside(companion, received) => Some(received.report(companion.cameras())),
-            State::Off | State::Stopped(..) => self.own_host.received(),
+            State::Off | State::Alone | State::Stopped(..) => self.own_host.received(),
         };
         let Some(report) = report else {
             card(ui, "Not shared", |ui| {

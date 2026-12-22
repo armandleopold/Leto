@@ -22,6 +22,7 @@ pub mod awake;
 pub mod bars;
 #[cfg(target_os = "android")]
 pub mod camera;
+pub mod choose;
 pub mod clipboard;
 pub mod clock;
 pub mod datagram;

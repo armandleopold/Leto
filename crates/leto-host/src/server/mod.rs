@@ -197,8 +197,9 @@ pub struct Options {
     /// reports the id it was kept with, not `id`.
     pub store: Option<PathBuf>,
     /// The address of the network card, told to paired devices so that
-    /// they can wake the PC.
-    pub card: String,
+    /// they can wake the PC. Without one, that of this computer's own,
+    /// looked up each time: a PC that starts may not be on its network yet.
+    pub card: Option<String>,
     /// Forget every device when anyone asks over plain HTTP, as the tests
     /// of the clients expect. A host that is someone's PC forgets only the
     /// device that asks, and only once it has shown its certificate.
@@ -282,7 +283,7 @@ impl Default for Options {
             controls: None,
             starter: None,
             store: None,
-            card: HOST_CARD.to_owned(),
+            card: Some(HOST_CARD.to_owned()),
             forgets_for_anyone: true,
             keeps_attempts: true,
             takes_pin: false,
@@ -303,15 +304,32 @@ struct HostIdentity {
     tls: Arc<ServerConfig>,
 }
 
-/// Copies what a host keeps in the folder `from` (who it is, and the
-/// devices paired with it) to the folder `to`, where another host takes it
+/// The address of the network card of this computer, written as hosts write
+/// it: the card a device reached it by, at `local`, or else the one it
+/// reaches its network by, for a device that came through a tunnel.
+fn own_card(local: IpAddr) -> Option<String> {
+    let cards = if_addrs::get_if_addrs().ok()?;
+    let card = [Some(local.to_canonical()), crate::invite::main_address()]
+        .into_iter()
+        .flatten()
+        .filter_map(|address| cards.iter().find(|card| card.ip() == address))
+        .find_map(|card| leto_system::link::card(&card.name, card.index))?;
+    Some(card.map(|byte| format!("{byte:02x}")).join(":"))
+}
+
+/// Copies what a host keeps in the folder `from` (who it is, the devices
+/// paired with it, and its list of apps) to the folder `to`, where another host takes it
 /// up: the same PC to every device. Returns whether `from` held any.
 ///
 /// # Errors
 ///
 /// When a file cannot be read or written.
 pub fn copy_kept(from: &Path, to: &Path) -> io::Result<bool> {
-    store::copy(from, to)
+    let copied = store::copy(from, to)?;
+    if copied {
+        crate::apps::copy_kept(from, to)?;
+    }
+    Ok(copied)
 }
 
 /// A device that waits for its PIN to be typed on the host.
@@ -1570,7 +1588,10 @@ fn respond(
             if shared.options.in_full_colour() {
                 leto.push_str("<LetoFullColour>1</LetoFullColour>");
             }
-            let card = if authorized { shared.options.card.as_str() } else { "00:00:00:00:00:00" };
+            let card = authorized
+                .then(|| shared.options.card.clone().or_else(|| own_card(local)))
+                .flatten()
+                .unwrap_or_else(|| "00:00:00:00:00:00".to_owned());
             xml(&format!(
                 "<appversion>{}</appversion><hostname>{}</hostname>\
              <GfeVersion>3.23.0.74</GfeVersion><uniqueid>{}</uniqueid>\
