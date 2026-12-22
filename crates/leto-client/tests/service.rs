@@ -126,9 +126,14 @@ impl Desk {
     /// The next piece of news `wanted` picks, skipping the rest.
     fn wait<T>(&self, mut wanted: impl FnMut(Event) -> Option<T>) -> T {
         let start = Instant::now();
+        // Which step a stream that never starts hangs at, for one.
+        let mut heard = Vec::new();
         loop {
-            let left = PATIENCE.checked_sub(start.elapsed()).expect("the news never came");
-            let event = self.news.recv_timeout(left).expect("the news never came");
+            let left = PATIENCE.saturating_sub(start.elapsed());
+            let Ok(event) = self.news.recv_timeout(left) else {
+                panic!("the news never came, only this: {heard:#?}");
+            };
+            heard.push((start.elapsed(), format!("{event:?}")));
             if let Some(found) = wanted(event) {
                 return found;
             }

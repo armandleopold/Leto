@@ -3,7 +3,8 @@
 //! stream fills is like, a clock fine enough for a stream, and a pane inside
 //! the window for pictures drawn straight on the screen, and to stay awake
 //! while a stream is watched. How this device is connected to its network,
-//! and which packets go first there. On a PC that is shared, its keyboard and its
+//! and which packets go first there, and waiting for
+//! one that comes. On a PC that is shared, its keyboard and its
 //! mouse moved for a device, and the service of Windows that shares it
 //! before anyone signs in. On Android, the clipboard.
 //!
@@ -22,6 +23,7 @@ pub mod bars;
 pub mod camera;
 pub mod clipboard;
 pub mod clock;
+pub mod datagram;
 #[cfg(target_os = "android")]
 pub mod decoder;
 pub mod desktop_mode;

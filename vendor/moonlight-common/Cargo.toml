@@ -114,6 +114,10 @@ serde = { version = "1.0.228", features = ["derive"], optional = true }
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
 
+# Leto: to wait for a packet without losing it, see the std driver.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [features]
 default = ["std", "rustcrypto"]
 

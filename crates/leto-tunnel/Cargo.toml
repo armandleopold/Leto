@@ -18,6 +18,8 @@ base64 = "0.22"
 # WireGuard itself, as a library that only turns packets into packets: the
 # sockets and threads are Leto's. Cloudflare's, BSD-3-Clause.
 boringtun = { version = "0.7", default-features = false }
+# Waits for what arrives without losing any of it on Windows.
+leto-system = { workspace = true }
 log = { workspace = true }
 # TCP inside the tunnel, which no system call can open there.
 smoltcp = { version = "0.14", default-features = false, features = [

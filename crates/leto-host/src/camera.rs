@@ -357,7 +357,7 @@ impl Cameras {
     /// on Linux. Microsoft says of a socket whose wait ran out of time that
     /// it should not be used any more, and of TCP that data may be lost
     /// because the wait can be cancelled just as it would have ended. That
-    /// this is what happened to those packets is likely, and not proven.
+    /// packets are lost so was measured since, see `leto_system::datagram`.
     pub fn receive(&self, stop: &AtomicBool) {
         let mut packet = [0u8; 2048];
         loop {
