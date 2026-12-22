@@ -107,7 +107,7 @@ fn line(seen: &Seen) -> Option<Line> {
         ),
         Seen::Installing { version } => (format!("Installing Leto {version}…"), Vec::new()),
         Seen::Ready { version } => (
-            format!("Leto {version} is installed, and is there from Leto's next start."),
+            format!("Leto {version} is installed. Restart Leto to use it."),
             vec![("Restart now", Does::Restart)],
         ),
         Seen::Failed { version, why, .. } => (

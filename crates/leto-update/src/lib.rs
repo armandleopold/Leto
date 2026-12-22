@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_build_that_is_no_release_is_never_replaced() {
-        assert!(!RELEASED, "the tests are not built as a release");
+        const { assert!(!RELEASED, "the tests are not built as a release") };
         assert_eq!(Copy::here(), Copy::Told);
         assert_eq!(Copy::Told.file_name(Version([9, 0, 0])), None);
     }
