@@ -108,6 +108,10 @@ jobs:
         run: cargo test --locked --package leto-media --lib -- --nocapture --test-threads=1 the_screen_of_this_pc
         env:
           LETO_HOST_VIRTUAL_SCREEN: "1"
+      - name: Have Leto update itself
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./installer/try.ps1 -Setup out/leto-setup.exe -Step update
       - name: Take it away
         if: ${{ !cancelled() }}
         shell: pwsh
