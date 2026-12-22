@@ -55,6 +55,27 @@ pub const OWNER: &str = "--owner";
 pub const FROM: &str = "--from";
 pub const TO: &str = "--to";
 
+/// Instead of `OWNER` and `FROM`, or of `TO`: the person signed in, whoever
+/// runs this, and the host of their app when it is them. Leto's installer
+/// knows neither.
+pub const SIGNED_IN: &str = "--signed-in";
+
+/// What Leto's installer has it do besides: stop the service and end every
+/// Leto of `C:\Program Files\Leto`, whose files it is about to replace; put
+/// in the driver of the screens Leto makes, from the folder named after it,
+/// or take it out; and open the app for the person signed in.
+pub const MAKE_WAY: &str = "--make-way";
+pub const ADD_SCREENS: &str = "--install-screen-driver";
+pub const REMOVE_SCREENS: &str = "--uninstall-screen-driver";
+pub const OPEN: &str = "--open";
+
+/// What the two about the driver end with when Windows has to start again.
+pub const RESTART: u8 = 3;
+
+/// What Leto's installer leaves beside the program, to take it away with:
+/// where it is, `C:\Program Files\Leto` is the installer's.
+const UNINSTALLER: &str = "uninstall.exe";
+
 /// What `INSTALL` ends with when the folder of the service could not be
 /// made: there is no log to read then.
 pub const NO_ROOM: u8 = 2;
@@ -245,6 +266,19 @@ pub fn uninstall(kept: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
+/// Stops the service and ends every Leto that runs from the folder of its
+/// program, so that the files there can be replaced: `leto --make-way`,
+/// run from somewhere else. The service stays set up.
+///
+/// # Errors
+///
+/// When one of them does not end.
+pub fn make_way() -> io::Result<()> {
+    service::stop()?;
+    // Whichever of them the service's own host was, it is gone with it.
+    leto_system::programs::end_all_in(&service::program_folder()?).map(drop)
+}
+
 /// Copies this program, and the libraries beside it, to the folder the
 /// service runs it from. Returns where it is there.
 fn place_program() -> io::Result<PathBuf> {
@@ -269,9 +303,13 @@ fn place_program() -> io::Result<PathBuf> {
     Ok(program)
 }
 
-/// The program of the service goes, unless it is this very one.
+/// The program of the service goes, unless it is this very one, or the
+/// installer put it there: its uninstaller takes it away.
 fn remove_program() {
     let Ok(folder) = service::program_folder() else { return };
+    if folder.join(UNINSTALLER).exists() {
+        return;
+    }
     let here = std::env::current_exe().ok().and_then(|here| fs::canonicalize(here).ok());
     let there = fs::canonicalize(&folder).ok();
     if let (Some(here), Some(there)) = (here, there)

@@ -16,6 +16,7 @@ cargo run -p leto          # the app
 cargo run -p leto-cli -- pcs
 cargo xtask ci             # everything the pipeline checks
 cargo xtask web            # the web client, into dist/web
+cargo xtask installer      # the Windows installer, from the files of a release
 cargo xtask android        # the Android app, into dist/android/leto.apk
 cargo run -p leto-cli -- bridge   # serves the web client to browsers
 ```
@@ -113,8 +114,8 @@ then "Scan a QR code". What the code holds is a secret: never log it.
 "Stream this PC with Leto itself", on the same screen, makes the app a host
 of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
 a Windows PC, its keyboard and mouse, and the gamepads of a device plugged
-into it through the ViGEmBus driver (`leto_system::pads`; no runner has
-that driver, so only a PC that has it plugs one), with no Apollo. When a
+into it through the ViGEmBus driver (`leto_system::pads`; the
+pipeline has that driver only in its installer job), with no Apollo. When a
 device asks to pair, a window comes over whatever the app shows, except a
 stream, and asks for the code the device shows and for a name
 (`apps/leto/src/host/own.rs`); a Leto put away beside the clock comes back
@@ -150,7 +151,11 @@ pair as above. End `leto --host`, the app and Xvfb when done.
 Windows sets the real service up and takes it away, only where
 `LETO_TRY_SERVICE` is set: the Windows job of the pipeline sets it, since
 its runner is an administrator and gone after. Never set it on a PC that is
-used. The tests of capturing and
+used. The same goes for `installer/try.ps1`, which installs Leto with its
+drivers on the PC that runs it, updates it and takes it away: the installer
+job of the pipeline runs it. `LETO_HOST_VIRTUAL_SCREEN=1` has every stream
+make a screen of its own through SudoVDA, on a PC that has one too. The
+tests of capturing and
 encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only:
 on its card made of software, and on the screen of the PC that runs them,
 which the runners of the pipeline hand over. Windows hands a screen over
@@ -368,6 +373,8 @@ those notes, builds Windows, Linux, macOS, the web client and the Android APK
 - `xtask/`: automation. Add a command there instead of a shell script.
 - `docs/`: decisions and designs. Update them in the same pull request as the
   code they describe.
+- `installer/`: the Windows installer (NSIS) and the driver of virtual
+  screens it brings, signed as it is: never edit those files.
 - `site/`: the presentation site for leto.re, in English, published by
   GitHub Pages. See `site/README.md`.
 - `assets/brand/`: logo and colours. The colours also live in

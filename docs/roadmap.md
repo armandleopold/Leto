@@ -291,7 +291,7 @@ Progress:
   or Windows encodes on the processor. The keyboard and the
   mouse of the device are the PC's own, and its gamepads are plugged into
   the PC as Xbox 360 gamepads, where the PC has the ViGEmBus driver that
-  Apollo and Sunshine install. In the pipeline, the drawing of
+  Leto's installer puts in, as Apollo's and Sunshine's do. In the pipeline, the drawing of
   a screen as brightness and colours and Windows' own encoder run on a card
   made of software, and the host is paired with and restarted with a test
   card for a screen. The encoder of a real card, NVIDIA's own above all,
@@ -318,11 +318,13 @@ Progress:
   out: Apollo's "Virtual Display" app, commands run as an administrator,
   and the stream ending by itself when an app's program ends.
 - Done: a PC with no screen gets one of the device's size for the stream,
-  through the SudoVDA driver Apollo installs. Before, such a PC streamed
+  through the SudoVDA driver. Before, such a PC streamed
   black unless an Apollo had just made a screen there. Never run on a PC
   with that driver yet.
-- Next for it: a screen made for each device on a PC that has one, and the
-  driver for it installed by Leto, until Apollo can be removed, and telling the encoder of NVIDIA which pictures a device
+- Done: an installer for Windows with the service and the drivers of
+  virtual screens and gamepads, so that a PC is streamed without Apollo ever
+  installed. Intel and AMD PCs only.
+- Next for it: a screen made for each device on a PC that has one, and telling the encoder of NVIDIA which pictures a device
   lost, as Apollo does, so that a lost picture does not cost a whole one.
 
 The plan:

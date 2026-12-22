@@ -475,9 +475,11 @@ mod tests {
     }
 
     /// How many gamepads `asked` for are plugged where this runs: all of
-    /// them where a driver answers, and none on a Windows without it, as
-    /// on the pipeline.
+    /// them where a driver answers, and none on a Windows without it. The
+    /// pipeline has it only where Leto's installer was tried, which
+    /// `LETO_TRY_DRIVERS` says: it must answer then.
     fn expected(asked: usize) -> usize {
+        assert!(std::env::var_os("LETO_TRY_DRIVERS").is_none() || driver(), "no driver");
         if cfg!(windows) && !driver() { 0 } else { asked }
     }
 

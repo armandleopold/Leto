@@ -60,6 +60,11 @@ enum State {
     Stopped(String, bool),
 }
 
+/// The folder of the host of the app, for the person this program runs as.
+pub fn kept() -> Option<std::path::PathBuf> {
+    own::kept()
+}
+
 /// This PC as a host, for as long as the app runs.
 pub struct Sharing {
     state: State,

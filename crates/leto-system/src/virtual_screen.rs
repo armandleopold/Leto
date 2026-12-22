@@ -3,8 +3,9 @@
 //! A PC with no screen plugged in (in a cupboard, or a virtual machine
 //! with a graphics card of its own) still tells programs of one, on which
 //! Windows draws nothing: a stream of it stays black. A driver makes a
-//! screen that is not there: SudoVDA, which Apollo installs and makes its
-//! own virtual screens with. Leto asks it for one of the size and the pace
+//! screen that is not there: SudoVDA, which Leto's installer adds
+//! (`screen_driver`), and which Apollo makes its own virtual screens with.
+//! Leto asks it for one of the size and the pace
 //! of the stream.
 //!
 //! The screen stays for a moment after its last stream, so that a stream
@@ -142,14 +143,27 @@ pub fn show(size: Size) -> Result<Option<Shown>, String> {
     // input only.
     crate::input_desktop::follow();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let made = kept.show(size, system::Made::there, || !any(), system::Made::new)?;
+    let made = kept.show(size, system::Made::there, || always() || !any(), system::Made::new)?;
     Ok(made.map(|made| Shown { name: made.name().to_owned() }))
+}
+
+/// Whether a stream gets a screen of its own on any PC: with
+/// `LETO_HOST_VIRTUAL_SCREEN=1` in the environment, to try it on a PC that
+/// has a screen, as the pipeline does.
+fn always() -> bool {
+    std::env::var_os("LETO_HOST_VIRTUAL_SCREEN").is_some_and(|value| value == "1")
 }
 
 /// Whether this PC has a screen something is drawn on, plugged in or made
 /// by a driver. Yes when the system does not say.
 pub fn any() -> bool {
     system::any()
+}
+
+/// Whether the driver that makes screens answers on this PC, whoever
+/// installed it: Leto's installer, or Apollo.
+pub fn driver() -> bool {
+    system::driver()
 }
 
 /// Takes away the screen a Leto that was ended left behind: the driver
@@ -250,7 +264,7 @@ mod system {
         };
         driver::find(&SUDOVDA, speaks).map_err(|why| match why {
             NotFound::Missing => {
-                "the SudoVDA driver, which Apollo installs, is not on this PC".to_owned()
+                "the SudoVDA driver, which Leto's installer adds, is not on this PC".to_owned()
             }
             NotFound::Closed(error) => {
                 format!("Windows did not open the SudoVDA driver (error {error})")
@@ -259,6 +273,10 @@ mod system {
                 "the SudoVDA driver of this PC is not one Leto can talk to".to_owned()
             }
         })
+    }
+
+    pub fn driver() -> bool {
+        open().is_ok()
     }
 
     /// A text as the driver takes it, which ends with a zero.
@@ -529,9 +547,11 @@ mod system {
             assert_eq!(any(), paths.iter().any(real));
         }
 
-        /// No runner has the driver: a PC that has it makes one here.
+        /// A runner has the driver only once Leto's installer was tried on
+        /// it, which `LETO_TRY_DRIVERS` says: it must answer then.
         #[test]
-        fn a_pc_without_the_driver_says_so() {
+        fn a_screen_is_made_where_the_driver_is_and_a_pc_without_it_says_so() {
+            assert!(std::env::var_os("LETO_TRY_DRIVERS").is_none() || driver(), "no driver");
             let size = Size { width: 1280, height: 720, fps: 60 };
             match open() {
                 Err(why) => assert_eq!(Made::new(size).err(), Some(why)),
@@ -564,6 +584,10 @@ mod system {
 
     pub fn any() -> bool {
         true
+    }
+
+    pub fn driver() -> bool {
+        false
     }
 
     pub fn clear() {}

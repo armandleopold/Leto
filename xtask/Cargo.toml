@@ -9,3 +9,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Holds the drivers the Windows installer brings to their fingerprints.
+sha2 = "0.10"

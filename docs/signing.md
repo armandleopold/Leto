@@ -101,6 +101,26 @@ and waits, up to a day, for a maintainer to approve the request on
 signpath.io. The signed programs go in the zip; a program that comes back
 unsigned fails the job.
 
+The installer (`leto-<version>-windows-x86_64-setup.exe`) holds the signed
+programs, and is signed itself only once SignPath has a second artifact
+configuration for it, whose slug goes in the variable
+`SIGNPATH_INSTALLER_CONFIGURATION`. A release then waits for two approvals:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="leto-*-setup.exe" product-name="Leto">
+      <authenticode-sign/>
+    </pe-file>
+  </zip-file>
+</artifact-configuration>
+```
+
+The two drivers in it are signed by their authors: SudoVDA (MIT or CC0) with
+a certificate of its author's own, ViGEmBus (BSD-3-Clause) with one Windows
+knows.
+
 A signed program still starts with a SmartScreen warning until enough
 people have run it: the reputation belongs to the certificate and builds up
 over time.

@@ -130,7 +130,7 @@ pub fn remove() -> io::Result<()> {
 ///
 /// Elsewhere than on Windows.
 pub fn data_folder() -> io::Result<PathBuf> {
-    known_folder("ProgramData", r"C:\ProgramData")
+    known_folder(&["ProgramData"], r"C:\ProgramData")
 }
 
 /// The folder of the program the service starts, where only an
@@ -140,14 +140,19 @@ pub fn data_folder() -> io::Result<PathBuf> {
 ///
 /// Elsewhere than on Windows.
 pub fn program_folder() -> io::Result<PathBuf> {
-    known_folder("ProgramFiles", r"C:\Program Files")
+    // A 32-bit program, which the installer is, hands the 32-bit folder down
+    // as `ProgramFiles`: the first name is the 64-bit one for everybody.
+    known_folder(&["ProgramW6432", "ProgramFiles"], r"C:\Program Files")
 }
 
-fn known_folder(variable: &str, usual: &str) -> io::Result<PathBuf> {
+fn known_folder(variables: &[&str], usual: &str) -> io::Result<PathBuf> {
     if !cfg!(windows) {
         return Err(unsupported());
     }
-    let folder = std::env::var_os(variable).map_or_else(|| PathBuf::from(usual), PathBuf::from);
+    let folder = variables
+        .iter()
+        .find_map(std::env::var_os)
+        .map_or_else(|| PathBuf::from(usual), PathBuf::from);
     Ok(folder.join(NAME))
 }
 
@@ -179,6 +184,21 @@ pub fn keep_to_administrators(folder: &Path, readers: bool) -> io::Result<()> {
 pub fn person() -> io::Result<String> {
     #[cfg(windows)]
     return windows::person();
+    #[cfg(not(windows))]
+    Err(unsupported())
+}
+
+/// Who is signed in where this program runs, as [`person`] writes it. An
+/// ordinary account that wants to install something has another one, an
+/// administrator's, run the installer: this says whose PC it is all the
+/// same. Who runs this program, where nobody is signed in.
+///
+/// # Errors
+///
+/// Elsewhere than on Windows, or when Windows does not say.
+pub fn person_signed_in() -> io::Result<String> {
+    #[cfg(windows)]
+    return windows::signed_in().map_or_else(windows::person, Ok);
     #[cfg(not(windows))]
     Err(unsupported())
 }
@@ -285,10 +305,10 @@ mod windows {
                 SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
             },
             DACL_SECURITY_INFORMATION, DuplicateTokenEx, GetSecurityDescriptorDacl,
-            GetSecurityDescriptorOwner, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SecurityImpersonation,
-            SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
-            TokenPrimary, TokenSessionId, TokenUser,
+            GetSecurityDescriptorOwner, GetTokenInformation, LookupAccountNameW,
+            OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            PSID, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE,
+            TOKEN_QUERY, TOKEN_USER, TokenPrimary, TokenSessionId, TokenUser,
         },
         Storage::FileSystem::DELETE,
         System::{
@@ -297,7 +317,11 @@ mod windows {
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
                 SetInformationJobObject,
             },
-            RemoteDesktop::WTSGetActiveConsoleSessionId,
+            RemoteDesktop::{
+                WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_INFO_CLASS, WTSDomainName,
+                WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW,
+                WTSUserName,
+            },
             Services::{
                 ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
                 CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
@@ -985,10 +1009,74 @@ mod windows {
         }
         // SAFETY: Windows wrote a `TOKEN_USER` at the start of the room.
         let user = unsafe { &*room.as_ptr().cast::<TOKEN_USER>() };
+        // SAFETY: the id is in the room, still there.
+        unsafe { written_out(user.User.Sid) }
+    }
+
+    /// The person signed in to the session this program runs in. `None`
+    /// when there is nobody, as where the services run.
+    pub fn signed_in() -> Option<String> {
+        let (name, domain) = (about_session(WTSUserName)?, about_session(WTSDomainName)?);
+        let account = wide(format!("{domain}\\{name}"));
+        // The longest id Windows makes is 68 bytes, and a domain has at
+        // most 255 letters.
+        let mut id = [0u64; 16];
+        let mut id_size = size_of_val(&id) as u32;
+        let mut found_in = [0u16; 256];
+        let mut found_size = found_in.len() as u32;
+        let mut kind = 0;
+        // SAFETY: the name ends with a zero, and room for the answers with
+        // their sizes.
+        let known = unsafe {
+            LookupAccountNameW(
+                ptr::null(),
+                account.as_ptr(),
+                id.as_mut_ptr().cast(),
+                &raw mut id_size,
+                found_in.as_mut_ptr(),
+                &raw mut found_size,
+                &raw mut kind,
+            )
+        } != 0;
+        // SAFETY: Windows wrote the id at the start of the room.
+        if known { unsafe { written_out(id.as_mut_ptr().cast()) }.ok() } else { None }
+    }
+
+    /// What Windows says of the session this program runs in, unless it is
+    /// nothing.
+    fn about_session(what: WTS_INFO_CLASS) -> Option<String> {
+        let (mut said, mut size) = (ptr::null_mut(), 0);
+        // SAFETY: a question on this session, and where the answer goes.
+        let answered = unsafe {
+            WTSQuerySessionInformationW(
+                WTS_CURRENT_SERVER_HANDLE,
+                WTS_CURRENT_SESSION,
+                what,
+                &raw mut said,
+                &raw mut size,
+            )
+        };
+        if answered == 0 || said.is_null() {
+            return None;
+        }
+        // SAFETY: a text of that many bytes, which ends with a zero.
+        let letters = unsafe { std::slice::from_raw_parts(said, size as usize / 2) };
+        let text = String::from_utf16_lossy(letters).trim_end_matches('\0').to_owned();
+        // SAFETY: made by Windows, freed once.
+        unsafe { WTSFreeMemory(said.cast()) };
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// A security id as text.
+    ///
+    /// # Safety
+    ///
+    /// `id` must be one Windows wrote, still there.
+    unsafe fn written_out(id: PSID) -> io::Result<String> {
         let mut written = ptr::null_mut();
-        // SAFETY: the id is in the room, and Windows writes it out in a
-        // string it made, freed below.
-        if unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut written) } == 0 {
+        // SAFETY: the id is there, and Windows writes it out in a string
+        // it made, freed below.
+        if unsafe { ConvertSidToStringSidW(id, &raw mut written) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: a string Windows made, which ends with a zero.
