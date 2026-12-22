@@ -465,6 +465,11 @@ impl Codecs {
         Self(self.0 | codec.bit())
     }
 
+    #[must_use]
+    pub const fn without(self, codec: Codec) -> Self {
+        Self(self.0 & !codec.bit())
+    }
+
     /// These codecs and those.
     #[must_use]
     pub const fn and(self, others: Self) -> Self {

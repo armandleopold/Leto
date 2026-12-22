@@ -103,6 +103,10 @@ impl Screen for Desktop {
             }
         }
     }
+
+    fn encodes(&self) -> Option<Codecs> {
+        Some(encodes())
+    }
 }
 
 /// The pictures of the screen, for one stream.
@@ -393,7 +397,6 @@ pub struct Shared {
     folder: PathBuf,
     host: Host,
     name: String,
-    encodes: Codecs,
     /// Dropping it withdraws the announcement.
     _announced: Option<mdns_sd::ServiceDaemon>,
 }
@@ -449,7 +452,6 @@ impl Shared {
             folder: folder.to_owned(),
             host,
             name: sharing.name.clone(),
-            encodes,
             _announced: announced,
         })
     }
@@ -509,9 +511,9 @@ impl Shared {
         &self.name
     }
 
-    /// The codecs devices are offered.
+    /// The codecs devices are offered now.
     pub fn encodes(&self) -> Codecs {
-        self.encodes
+        self.host.encodes()
     }
 }
 

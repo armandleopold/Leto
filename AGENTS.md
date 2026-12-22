@@ -179,7 +179,9 @@ card. `LETO_HOST_NVENC=0` in the app's environment leaves it alone and has
 Windows' encoders used, to compare the two; the log names the encoder of
 each stream, and again when a screen that was lost is captured again.
 After three failures in streams, none more than ten minutes after the one
-before, it is left alone until Leto starts again. A trial of it that takes
+before, it is left alone until Leto starts again. AV1 is encoded by it
+alone, and is offered no more after one failure: `LETO_HOST_AV1=0` never
+offers it, and `LETO_HOST_AV1=1` tries Windows' encoders for it too. A trial of it that takes
 Leto or the PC down, or during which Leto is ended, leaves a note in the
 folder for temporary files (`leto-nvenc-trial-<codec>-<size and date of
 the program>.txt`, on the disk before the trial starts), and the same
