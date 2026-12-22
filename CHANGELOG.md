@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/armandleopold/Leto/compare/v0.1.2...v0.1.3) (2026-12-22)
+
+
+### Features
+
+* adapt the bitrate to the network, and send input before sound and pictures ([#137](https://github.com/armandleopold/Leto/issues/137)) ([68bba04](https://github.com/armandleopold/Leto/commit/68bba04dab6e2d20331817c68fae1ff56b0ef7ba))
+* pair a device by scanning a QR code ([#136](https://github.com/armandleopold/Leto/issues/136)) ([ce9a7e0](https://github.com/armandleopold/Leto/commit/ce9a7e0eaf84801cfaab8f75ecfe43320222749f))
+
 ## [0.1.2](https://github.com/armandleopold/Leto/compare/v0.1.1...v0.1.2) (2026-12-22)
 
 
