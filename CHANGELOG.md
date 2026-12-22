@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/armandleopold/Leto/compare/v0.1.3...v0.2.0) (2026-12-22)
+
+
+### Features
+
+* full colour (4:4:4) from Leto's own host ([#143](https://github.com/armandleopold/Leto/issues/143)) ([1fa6786](https://github.com/armandleopold/Leto/commit/1fa67862a77398f02e8676fe13bd822bce2e703d))
+* **host:** stream in AV1 from an NVIDIA card ([#140](https://github.com/armandleopold/Leto/issues/140)) ([c18f661](https://github.com/armandleopold/Leto/commit/c18f661703d8811cf892218d347fb61dd288f995))
+* **host:** take the microphone and the camera of a device on Leto's own host ([#141](https://github.com/armandleopold/Leto/issues/141)) ([8accb84](https://github.com/armandleopold/Leto/commit/8accb843800640079039bd5b7100fb9fa3f8abf1))
+
+
+### Bug fixes
+
+* **client:** do not take a slow picture for a lost one ([#139](https://github.com/armandleopold/Leto/issues/139)) ([b017347](https://github.com/armandleopold/Leto/commit/b0173473b7684fd0d16071615a9dc0843d73a508))
+
 ## [0.1.3](https://github.com/armandleopold/Leto/compare/v0.1.2...v0.1.3) (2026-12-22)
 
 
