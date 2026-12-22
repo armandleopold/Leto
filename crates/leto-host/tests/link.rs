@@ -41,11 +41,12 @@ impl Drop for Folder {
     }
 }
 
-/// A port with room around it for the others of a host.
+/// A port with room around it for the others of a host, below those the
+/// system hands out by itself: see `desktop.rs`.
 fn free_port() -> u16 {
-    static NEXT: Mutex<u16> = Mutex::new(52_100);
+    static NEXT: Mutex<u16> = Mutex::new(26_100);
     let mut next = NEXT.lock().unwrap();
-    while *next < 60_000 {
+    while *next < 32_000 {
         let port = *next;
         *next += 64;
         let free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
