@@ -25,6 +25,7 @@ leto-return = { path = "crates/leto-return" }
 leto-system = { path = "crates/leto-system" }
 leto-testhost = { path = "crates/leto-testhost" }
 leto-tunnel = { path = "crates/leto-tunnel" }
+leto-update = { path = "crates/leto-update" }
 
 # Third-party
 clap = { version = "4.6", features = ["derive"] }

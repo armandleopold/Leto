@@ -64,6 +64,15 @@ allow = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
 ]
+# Licences allowed for one crate only.
+exceptions = [
+    # A list of certificate authorities, under a permissive licence for data.
+    # `rustls-platform-verifier` asks for it on the web only, where Leto does
+    # not use that crate, so no Leto holds it: `cargo deny --target <one>`
+    # passes without this line for every target above. Checked together, the
+    # targets are mixed, and the crate shows up.
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
 
 [bans]
 # Two versions of one crate is common in a UI stack. Report it, do not fail.

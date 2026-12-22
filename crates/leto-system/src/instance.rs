@@ -117,6 +117,20 @@ pub fn claim(folder: &Path) -> io::Result<Claim> {
     Ok(Claim::First(First { _lock: lock, listener }))
 }
 
+/// Waits until no Leto runs with `folder` as its settings, for `patience`
+/// at most: the one that was brought up to date starts the new one, then
+/// ends.
+pub fn wait_for_the_last(folder: &Path, patience: Duration) {
+    let until = Instant::now() + patience;
+    while Instant::now() < until {
+        let Ok(lock) = File::options().write(true).open(folder.join(LOCK)) else { return };
+        if !matches!(lock.try_lock(), Err(TryLockError::WouldBlock)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Asks the Leto that says where it listens in `place` to show its window.
 fn ask(place: &Path) -> io::Result<()> {
     let until = Instant::now() + PATIENCE;
@@ -211,6 +225,21 @@ mod tests {
         drop(first);
         // As when the first one ended, or crashed: the next one is the one.
         assert!(matches!(claim(&folder).expect("the lock is free"), Claim::First(_)));
+    }
+
+    #[test]
+    fn a_new_leto_waits_for_the_last_one_to_end() {
+        let folder = folder("last");
+        // None ever ran.
+        wait_for_the_last(&folder, Duration::from_secs(10));
+        let first = claim(&folder).expect("the folder is ours");
+        let ending = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        wait_for_the_last(&folder, Duration::from_secs(10));
+        assert!(matches!(claim(&folder).expect("the lock is free"), Claim::First(_)));
+        ending.join().expect("the thread does not panic");
     }
 
     #[test]
