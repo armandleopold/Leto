@@ -10,8 +10,9 @@
 //! host.
 //!
 //! It is a trial beside Apollo, on ports of its own. A device watches,
-//! listens, uses the keyboard and the mouse, and plays with its gamepads
-//! where the PC has the driver that plugs them.
+//! listens, uses the keyboard and the mouse, plays with its gamepads where
+//! the PC has the driver that plugs them, and sends its camera and its
+//! microphone to the apps of the PC.
 
 mod apart;
 
@@ -36,15 +37,16 @@ use leto_host::{
     desktop::{self, Shared, Sharing},
     invite::{LASTS, main_address},
     link::{Running, Status},
-    server::{Asking, Outcome},
+    received::Report,
+    server::{Asking, Outcome, PairedDevice},
 };
 use leto_system::pads;
 
 use self::apart::{Apart, Change, Changed, Changing, Seen, Service};
 use super::{
-    card, dot,
+    Preview, camera, card, doing, dot,
     invite::{Answer, Code, Host},
-    registered,
+    microphone, pace, registered,
 };
 use crate::{
     settings::ClientIcon,
@@ -163,6 +165,24 @@ impl Hosting<'_> {
                 shared.host().forget_device(key);
             }
             Self::Apart(apart) => apart.forget(key),
+        }
+    }
+
+    /// Has a device's microphone play on this sound output, or on the first
+    /// virtual cable Leto knows with `None`.
+    fn choose_cable(&self, output: Option<&str>) {
+        match self {
+            Self::Here(shared) => shared.choose_cable(output),
+            Self::Apart(apart) => apart.choose_cable(output),
+        }
+    }
+
+    /// The last picture of the camera a device sends. The host apart from
+    /// the app keeps it: the link carries no pictures.
+    fn seen(&self) -> Option<Arc<leto_host::camera::Seen>> {
+        match self {
+            Self::Here(shared) => shared.host().seen(),
+            Self::Apart(_) => None,
         }
     }
 
@@ -376,6 +396,11 @@ pub struct Own {
     unchanged: Option<(Change, Changed)>,
     /// The QR code a device pairs by, on the page that pairs one.
     code: Code,
+    /// What the camera a device sends sees, as last drawn.
+    camera: Preview,
+    /// The sound output chosen for a device's microphone, as last told to
+    /// the host.
+    cable: Option<Option<String>>,
 }
 
 impl Default for Own {
@@ -391,6 +416,8 @@ impl Default for Own {
             changing: None,
             unchanged: None,
             code: Code::default(),
+            camera: None,
+            cable: None,
         }
     }
 }
@@ -399,8 +426,15 @@ impl Own {
     /// Streams this PC or stops, as the setting says: called every frame.
     /// `wanted` is the setting, which stays on for as long as Leto's
     /// service streams this PC. `window` is the handle of Leto's window,
-    /// which comes back when a device asks to pair.
-    pub fn follow(&mut self, wanted: &mut bool, window: Option<isize>, ctx: &egui::Context) {
+    /// which comes back when a device asks to pair, and `cable` the setting
+    /// of the sound output a device's microphone plays on.
+    pub fn follow(
+        &mut self,
+        wanted: &mut bool,
+        cable: Option<&str>,
+        window: Option<isize>,
+        ctx: &egui::Context,
+    ) {
         self.service.look(false);
         if self.code.follow(ctx)
             && let Some(hosting) = hosting(&self.state)
@@ -452,11 +486,20 @@ impl Own {
             (Place::Here, State::Starting(_)) => self.started(window, ctx),
             (Place::Here, State::Running(_) | State::Stopped(_)) => {}
         }
+        // Told to each host once, and again when it changes.
+        if self.cable.as_ref().is_none_or(|told| told.as_deref() != cable)
+            && let Some(hosting) = hosting(&self.state)
+        {
+            hosting.choose_cable(cable);
+            self.cable = Some(cable.map(str::to_owned));
+        }
     }
 
     fn off(&mut self) {
         self.state = State::Off;
         self.window = Window::default();
+        self.camera = None;
+        self.cable = None;
     }
 
     fn start(&mut self) {
@@ -545,7 +588,8 @@ impl Own {
                             "A trial: Leto streams the screen and the sound of this PC \
                              itself, with no Apollo and no Sunshine. It uses ports of its \
                              own, so both run side by side. A device sees the screen, hears \
-                             the PC, uses its keyboard and mouse, and plays with its gamepads.",
+                             the PC, uses its keyboard and mouse, plays with its gamepads, and \
+                             sends its camera and its microphone.",
                         ))
                         .wrap(),
                     );
@@ -591,10 +635,12 @@ impl Own {
     }
 
     /// The card of the screen of this PC that shows how it goes, while it
-    /// is on.
-    pub fn show_state(&mut self, ui: &mut Ui) {
+    /// is on, and those of the camera and the microphone a device sends.
+    /// Returns whether the person asked to choose where the microphone
+    /// plays, in the settings.
+    pub fn show_state(&mut self, ui: &mut Ui) -> bool {
         if matches!(self.state, State::Off) {
-            return;
+            return false;
         }
         let mut again = false;
         card(ui, "Streamed by Leto itself", |ui| match &self.state {
@@ -625,6 +671,31 @@ impl Own {
         if again {
             self.start();
         }
+        self.show_sent(ui)
+    }
+
+    /// The cards of the camera and the microphone a device sends. Returns
+    /// whether the person asked to choose where the microphone plays.
+    fn show_sent(&mut self, ui: &mut Ui) -> bool {
+        let Some(hosting) = hosting(&self.state) else { return false };
+        let Some(now) = hosting.now() else { return false };
+        let Some(report) = &now.received else { return false };
+        let named = |sends: fn(&PairedDevice) -> bool| {
+            now.devices.iter().find(|device| sends(device)).map(|device| device.name.as_str())
+        };
+        let sender = named(|device| device.sends_camera);
+        camera(ui, report, sender, || hosting.seen(), &mut self.camera);
+        let choose = microphone(ui, report, named(|device| device.sends_microphone));
+        if matches!(hosting, Hosting::Here(_)) {
+            ui.ctx().request_repaint_after(pace(report));
+        }
+        choose
+    }
+
+    /// What arrives of the camera and the microphone of a device, while
+    /// Leto streams this PC itself and takes them.
+    pub fn received(&self) -> Option<Report> {
+        hosting(&self.state)?.now()?.received.map(|report| *report)
     }
 
     /// The switch that has Leto's service stream this PC from the moment
@@ -754,7 +825,7 @@ impl Own {
                 .get(&icon_key(&device.key))
                 .copied()
                 .unwrap_or_else(|| ClientIcon::guessed(&device.name)),
-            doing: device.streaming.then(|| "Streaming".to_owned()),
+            doing: doing(device.streaming, device.sends_camera, device.sends_microphone),
             may: PAIRED_WITH_LETO.to_owned(),
             opens: Opened::Own(device.key),
             name: device.name,
@@ -805,8 +876,8 @@ impl Own {
         let icon =
             icons.get(&icon_key).copied().unwrap_or_else(|| ClientIcon::guessed(&device.name));
 
-        let doing = device.streaming.then_some("Streaming");
-        registered::heading(ui, icon, name, doing, PAIRED_WITH_LETO);
+        let doing = doing(device.streaming, device.sends_camera, device.sends_microphone);
+        registered::heading(ui, icon, name, doing.as_deref(), PAIRED_WITH_LETO);
         if let Some(chosen) = registered::icon_card(ui, icon) {
             icons.insert(icon_key, chosen);
         }
@@ -833,8 +904,8 @@ impl Own {
         card(ui, "What it may do", |ui| {
             ui.add(
                 egui::Label::new(
-                    "See the screen of this PC, hear it, and use its keyboard, its mouse and its \
-                     gamepads.",
+                    "See the screen of this PC, hear it, use its keyboard, its mouse and its \
+                     gamepads, and send it a camera, a microphone and files.",
                 )
                 .wrap(),
             );
@@ -1154,8 +1225,8 @@ fn accepting(ui: &mut Ui, request: &mut Request) -> Option<Pressed> {
     centred(
         ui,
         widgets::dim(
-            "Once accepted, it sees the screen of this PC, hears it, and uses its keyboard, its \
-             mouse and its gamepads.",
+            "Once accepted, it sees the screen of this PC, hears it, uses its keyboard, its \
+             mouse and its gamepads, and can send it its camera and microphone.",
         )
         .size(theme::SMALL),
     );
@@ -1194,8 +1265,8 @@ fn typing(ui: &mut Ui, request: &mut Request) -> Option<Pressed> {
     centred(
         ui,
         widgets::dim(
-            "Once paired, it sees the screen of this PC, hears it, and uses its keyboard, its \
-             mouse and its gamepads.",
+            "Once paired, it sees the screen of this PC, hears it, uses its keyboard, its \
+             mouse and its gamepads, and can send it its camera and microphone.",
         )
         .size(theme::SMALL),
     );

@@ -193,8 +193,9 @@ its top, with the version of the header. A new header must keep
 green, and the versions of the structures in `nvenc.rs` are then read
 again from it.
 
-The app that shares a PC takes a microphone when the PC has a virtual cable
-to play it on, which only Windows has. Anywhere else, `LETO_CABLE=<name of
+The app that shares a PC, beside an Apollo or by itself, takes a microphone
+when the PC has a virtual cable to play it on, which only Windows has
+(`leto_host::received`; `leto --host` does the same). Anywhere else, `LETO_CABLE=<name of
 a sound output>` in the app's environment names one: with PulseAudio, a
 second null sink and `PULSE_SINK=<that sink>` for the app, the output named
 "Playback/recording through the PulseAudio sound server" (the one named

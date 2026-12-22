@@ -1698,8 +1698,8 @@ fn microphone_switch(ui: &mut Ui, view: &StreamView, voice: Option<f32>) -> bool
     let (name, color, level) = match &view.microphone {
         Mic::NotTaken => (
             format!(
-                "{host} takes no microphone now. On that PC, open Leto, go to This PC and turn \
-                 on Share this PC: its Microphone card tells what is missing."
+                "{host} takes no microphone now. On that PC, open Leto and go to This PC: once \
+                 it is shared, its Microphone card tells what is missing."
             ),
             theme::line(),
             0.0,
@@ -1743,8 +1743,8 @@ fn camera_switch(ui: &mut Ui, view: &StreamView, film: Option<Filming>) -> bool 
         (Cam::Unknown, _) => return false,
         (Cam::NotTaken, _) => (
             format!(
-                "{host} takes no camera now. On that PC, open Leto, go to This PC and turn on \
-                 Share this PC."
+                "{host} takes no camera now. On that PC, open Leto, go to This PC and share \
+                 it."
             ),
             theme::line(),
         ),
