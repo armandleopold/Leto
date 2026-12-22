@@ -22,6 +22,8 @@ leto-media = { workspace = true }
 leto-return = { workspace = true }
 # The keyboard and the mouse of the PC, moved for a device.
 leto-system = { workspace = true }
+# The host of the service brings an installed Leto up to date.
+leto-update = { workspace = true }
 log = { workspace = true }
 # The name of this computer, which a shared PC is called by.
 gethostname = "1"

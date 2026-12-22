@@ -29,7 +29,7 @@ const CONTROL_HEIGHT: f32 = 36.0;
 /// Width of a list to choose from, and of the bit rate's slider.
 const LIST_WIDTH: f32 = 190.0;
 const SLIDER_WIDTH: f32 = 290.0;
-const SWITCH_WIDTH: f32 = 44.0;
+pub(super) const SWITCH_WIDTH: f32 = 44.0;
 
 /// Choices that only a desktop window has: a page cannot fill the screen
 /// before a click, chooses no V-Sync, and gets the system's shortcuts only
@@ -49,6 +49,7 @@ pub enum Section {
     Sharing,
     Received,
     Appearance,
+    Updates,
     Advanced,
 }
 
@@ -68,6 +69,7 @@ impl Section {
             Self::Sharing => "Sharing",
             Self::Received => "Camera & mic received",
             Self::Appearance => "Appearance",
+            Self::Updates => "Updates",
             Self::Advanced => "Advanced",
         }
     }
@@ -92,17 +94,19 @@ impl Section {
                 "What your devices send this PC: where its apps find their camera and microphone."
             }
             Self::Appearance => "Light or dark.",
+            Self::Updates => "The version of Leto here, and the ones that follow it.",
             Self::Advanced => "For the curious, and to start again from how Leto comes.",
         }
     }
 }
 
-/// The sections this device has: a browser has no tunnel of its own, and
-/// only a desktop shares its PC.
+/// The sections this device has: a browser has no tunnel of its own and gets
+/// its Leto from its bridge, and only a desktop shares its PC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Offered {
     pub tunnel: bool,
     pub this_pc: bool,
+    pub updates: bool,
 }
 
 impl Offered {
@@ -117,7 +121,11 @@ impl Offered {
         if self.this_pc {
             groups.push(("This PC", vec![Sharing, Received]));
         }
-        groups.push(("General", vec![Appearance, Advanced]));
+        let mut general = vec![Appearance, Advanced];
+        if self.updates {
+            general.insert(1, Updates);
+        }
+        groups.push(("General", general));
         groups
     }
 
@@ -741,7 +749,7 @@ fn megabits(kbps: u32) -> String {
 }
 
 /// A group of settings, under its name.
-fn card(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::surface())
         .stroke(Stroke::new(1.0, theme::line()))
@@ -758,7 +766,13 @@ fn card(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
 
 /// One setting: its name and what it does, with the control that changes it
 /// on the right, or under them in a narrow window.
-fn row(ui: &mut Ui, name: &str, about: &str, control_width: f32, control: impl FnOnce(&mut Ui)) {
+pub(super) fn row(
+    ui: &mut Ui,
+    name: &str,
+    about: &str,
+    control_width: f32,
+    control: impl FnOnce(&mut Ui),
+) {
     let width = ui.available_width();
     let beside = width >= SIDE_BY_SIDE;
     let text_width = if beside { (width - control_width - GAP).max(80.0) } else { width };
@@ -830,10 +844,10 @@ mod tests {
     /// setting. A narrow window shows the list of sections first.
     #[test]
     fn every_section_draws_in_a_narrow_window_and_a_wide_one() {
-        let offered = Offered { tunnel: true, this_pc: true };
+        let offered = Offered { tunnel: true, this_pc: true, updates: true };
         let sections: Vec<Section> =
             offered.groups().into_iter().flat_map(|(_, sections)| sections).collect();
-        assert_eq!(sections.len(), 11);
+        assert_eq!(sections.len(), 12);
         for width in [480.0, 1400.0] {
             for at in std::iter::once(None).chain(sections.iter().copied().map(Some)) {
                 let ctx = egui::Context::default();
@@ -863,7 +877,10 @@ mod tests {
                             Section::Appearance => appearance(ui, &mut settings),
                             Section::Advanced => advanced(ui, &mut settings),
                             // Drawn by the app, with what it holds.
-                            Section::Devices | Section::Sharing | Section::Received => {}
+                            Section::Devices
+                            | Section::Sharing
+                            | Section::Received
+                            | Section::Updates => {}
                         }
                     }));
                 });
@@ -880,10 +897,10 @@ mod tests {
 
     #[test]
     fn a_device_lists_only_the_sections_it_has() {
-        let phone = Offered { tunnel: true, this_pc: false };
+        let phone = Offered { tunnel: true, this_pc: false, updates: true };
         assert!(!phone.has(Section::Sharing) && !phone.has(Section::Received));
         let browser = Offered::default();
-        assert!(!browser.has(Section::Tunnel));
+        assert!(!browser.has(Section::Tunnel) && !browser.has(Section::Updates));
         // A section that is gone, as the tunnel in a browser, opens the first.
         assert_eq!(shown(Some(Section::Tunnel), browser, true), Some(Section::FIRST));
         assert_eq!(shown(Some(Section::Tunnel), browser, false), None);

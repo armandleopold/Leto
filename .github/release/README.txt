@@ -49,6 +49,9 @@ Without a window, "leto-cli companion" does the same.
 Good to know
 ------------
 
+- Leto looks for new versions on GitHub, when it starts and every six hours,
+  and puts them in the place of these files while no stream runs. The new
+  one is there from its next start. "Updates" in the settings turns it off.
 - Leto is in development. What has been tried on a real PC is listed on
   https://leto.re, under "Where Leto stands".
 - Windows SmartScreen may warn on the first start while the files are not

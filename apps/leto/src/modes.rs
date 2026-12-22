@@ -1,8 +1,9 @@
 //! What `leto` does when it is started for something other than its
 //! window: Leto's service, which Windows starts with the PC, the host with
 //! no window that the service runs, and setting the service up or taking
-//! it away, which the app has this same program do as an administrator.
-//! Leto's installer has it do the same, and a few things more.
+//! it away, and bringing an installed Leto up to date, which the app has
+//! this same program do as an administrator. Leto's installer has it do the
+//! first ones too, and a few things more.
 //! One program for all of it: see `leto_host::service`.
 
 use std::{
@@ -13,12 +14,13 @@ use std::{
 
 use leto_host::service::{
     ADD_SCREENS, FROM, HOST_ALONE, INSTALL, MAKE_WAY, NO_ROOM, OPEN, OWNER, REMOVE_SCREENS,
-    RESTART, SERVICE, SIGNED_IN, TO, UNINSTALL,
+    RESTART, SERVICE, SIGNED_IN, TO, UNINSTALL, UPDATE,
 };
 use leto_system::{
     screen_driver::{self, PutIn},
     service::State,
 };
+use leto_update::{Copy, Source, installed};
 
 /// Does what the arguments of this program say, when they name one of the
 /// things above: returns the code the program ends with. Nothing for the
@@ -35,6 +37,7 @@ pub fn run() -> Option<i32> {
         ADD_SCREENS => return Some(add_screens(rest)),
         REMOVE_SCREENS => return Some(remove_screens()),
         OPEN => told(open()),
+        UPDATE => update(),
         _ => return None,
     };
     Some(i32::from(done.is_err()))
@@ -172,6 +175,28 @@ fn told(done: io::Result<()>) -> io::Result<()> {
 /// these have no log of their own.
 fn say(line: &str) {
     let _ = writeln!(io::stdout(), "{line}");
+}
+
+/// Brings an installed Leto to the latest release, as an administrator,
+/// and shows its window again: `--install-update`. What to install is asked
+/// of GitHub here, never of whoever started this.
+fn update() -> io::Result<()> {
+    if leto_system::service::state()? != State::Missing {
+        leto_client::logs::start("leto-install", &leto_system::service::data_folder()?);
+    }
+    let copy = Copy::here();
+    let Copy::Installed { folder } = &copy else {
+        return Err(io::Error::other("this Leto was not installed"));
+    };
+    let source = Source::default();
+    let updated = source.latest().and_then(|release| {
+        if copy.wants(&release) {
+            installed::install(&source, &release, folder, true)
+        } else {
+            Err(io::Error::other("no release is newer"))
+        }
+    });
+    updated.inspect_err(|error| log::error!("Leto is not brought up to date: {error}"))
 }
 
 /// The argument after `name`, when there is one.

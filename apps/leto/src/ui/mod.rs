@@ -13,4 +13,6 @@ pub mod scan;
 pub mod settings;
 pub mod stream;
 pub mod tunnel;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod updates;
 pub mod widgets;

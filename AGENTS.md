@@ -276,6 +276,17 @@ app's environment; under Xvfb, `MESA_GL_VERSION_OVERRIDE=1.1
 MESA_GLES_VERSION_OVERRIDE=1.0` has OpenGL fail as it does there, and adding
 `VK_ICD_FILENAMES=/nonexistent.json` has wgpu fail too, to see the message.
 
+Leto keeps itself up to date from its releases (`crates/leto-update`), and
+only a build of `release.yml` ever replaces itself. To try it with a build of
+your own, copy the program into a folder of its own, serve that folder's
+stand-in for GitHub over HTTP, and start the copy with `LETO_UPDATES=<its
+address>`: it asks `<address>/latest` for what GitHub's API answers about a
+release (`tag_name`, `html_url`, and `assets` with `name`, `size`, `state`,
+`digest` and `browser_download_url` under that address). Never start the
+program in `target/` that way: it is the one replaced. A release does not
+read that variable. The installer of an installed Leto (`installed.rs`) only
+runs on Windows, and is started with `/S`, and `/OPEN` to show Leto again.
+
 The app is light or dark as the system asks. On Windows it reads the
 system's setting itself and hears when it is written (`leto_system::look`),
 since a program that turns it at a given hour may reach no window. To see one look on a system
