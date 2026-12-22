@@ -127,6 +127,9 @@ pub struct Settings {
     pub statistics: bool,
     /// Light or dark, or as the system asks.
     pub look: Look,
+    /// Leto looks for new versions of itself, and installs them where it
+    /// can.
+    pub auto_update: bool,
 
     /// The camera, microphone and speakers of this device that Leto uses,
     /// chosen on their own page.
@@ -315,6 +318,7 @@ impl Default for Settings {
             codec: None,
             statistics: false,
             look: Look::System,
+            auto_update: true,
             devices: DeviceChoices::default(),
             share_this_pc: false,
             stream_this_pc: false,

@@ -32,7 +32,7 @@ use leto_system::{
 use crate::{
     desktop::{self, Sharing},
     link::{self, Served},
-    server,
+    server, updates,
 };
 
 /// The folder of the host, beside the one of the logs.
@@ -54,6 +54,10 @@ pub const UNINSTALL: &str = "--uninstall-service";
 pub const OWNER: &str = "--owner";
 pub const FROM: &str = "--from";
 pub const TO: &str = "--to";
+
+/// What the app has this same program do as an administrator where no
+/// service runs: bring an installed Leto to the latest release.
+pub const UPDATE: &str = "--install-update";
 
 /// What `INSTALL` ends with when the folder of the service could not be
 /// made: there is no log to read then.
@@ -123,9 +127,14 @@ pub fn run_host(settings: &Path) -> io::Result<()> {
     );
     let served = Arc::new(Served::default());
     let starting = Arc::clone(&served);
+    thread::Builder::new().name("leto-host start".to_owned()).spawn({
+        let store = store.clone();
+        move || start(&store, &starting)
+    })?;
+    let updated = Arc::clone(&served);
     thread::Builder::new()
-        .name("leto-host start".to_owned())
-        .spawn(move || start(&store, &starting))?;
+        .name("leto-host updates".to_owned())
+        .spawn(move || updates::keep(updated.word(), || updated.streaming(), &store))?;
     link::serve(&listener, &served);
     Ok(())
 }

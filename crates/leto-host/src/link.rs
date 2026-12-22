@@ -24,6 +24,7 @@ use crate::{
     desktop::Shared,
     received::Report,
     server::{Asking, Outcome, PairedDevice},
+    updates::Word,
 };
 
 /// The longest line either side reads. A question is a few names; an
@@ -58,6 +59,10 @@ pub enum Ask {
     /// A device's microphone plays on this sound output: see
     /// `desktop::Shared::choose_cable`.
     Cable { output: Option<String> },
+    /// Whether updates install themselves (`on`), whether the app is in use
+    /// (`busy`), and whether the person asks for one now: see
+    /// `updates::Word::say`.
+    Updates { on: bool, busy: bool, now: bool },
 }
 
 impl fmt::Debug for Ask {
@@ -85,6 +90,12 @@ impl fmt::Debug for Ask {
             Self::Cable { output } => {
                 formatter.debug_struct("Cable").field("output", output).finish()
             }
+            Self::Updates { on, busy, now } => formatter
+                .debug_struct("Updates")
+                .field("on", on)
+                .field("busy", busy)
+                .field("now", now)
+                .finish(),
         }
     }
 }
@@ -163,7 +174,7 @@ struct Invited {
 
 /// A host as it answers through the link, from its start.
 #[derive(Default)]
-pub struct Served(Mutex<Serving>);
+pub struct Served(Mutex<Serving>, Word);
 
 #[derive(Default)]
 enum Serving {
@@ -182,6 +193,17 @@ impl Served {
     /// The host streams this PC.
     pub fn running(&self, shared: Shared) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Serving::Running(Arc::new(shared));
+    }
+
+    /// What the app says of updates.
+    pub const fn word(&self) -> &Word {
+        &self.1
+    }
+
+    /// Whether a device streams this PC.
+    pub fn streaming(&self) -> bool {
+        self.shared()
+            .is_some_and(|shared| shared.host().devices().iter().any(|device| device.streaming))
     }
 
     /// The host, once it streams this PC.
@@ -228,6 +250,11 @@ impl Served {
             }
             (Ask::Cable { output }, Some(shared)) => {
                 shared.choose_cable(output.as_deref());
+                done(true)
+            }
+            // Before the host runs too: a new version may be what it needs.
+            (Ask::Updates { on, busy, now }, _) => {
+                self.word().say(on, busy, now);
                 done(true)
             }
             (Ask::Invite, None) => {
@@ -392,6 +419,16 @@ impl Link {
         self.ask::<Done>(&Ask::Cable { output: output.map(str::to_owned) }).map(drop)
     }
 
+    /// Says whether updates install themselves, whether the app is in use,
+    /// and whether the person asks for one `now`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`], and from a host of an earlier version.
+    pub fn updates(&self, on: bool, busy: bool, now: bool) -> io::Result<()> {
+        self.ask::<Done>(&Ask::Updates { on, busy, now }).map(drop)
+    }
+
     fn ask<T: DeserializeOwned>(&self, ask: &Ask) -> io::Result<T> {
         let mut connection = pipe::connect(&self.at)?;
         connection.set_patience(Some(PATIENCE))?;
@@ -424,6 +461,7 @@ mod tests {
             Ask::Withdraw,
             Ask::Cable { output: Some("CABLE Input".to_owned()) },
             Ask::Cable { output: None },
+            Ask::Updates { on: true, busy: false, now: true },
         ];
         for ask in asks {
             let line = to_line(&ask);

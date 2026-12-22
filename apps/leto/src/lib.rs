@@ -26,6 +26,8 @@ mod stats;
 mod theme;
 mod touch;
 mod ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod updates;
 mod window;
 
 /// Id of the `<canvas>` element the web build draws into.
@@ -51,6 +53,13 @@ pub fn run_desktop() -> eframe::Result {
     let log = leto_client::default_directory()
         .ok()
         .and_then(|settings| leto_client::logs::start("leto", &settings));
+
+    // Started by the one it replaces, which is about to end.
+    if std::env::args_os().nth(1).is_some_and(|first| first == updates::REPLACES)
+        && let Ok(folder) = leto_client::default_directory()
+    {
+        instance::wait_for_the_last(&folder, std::time::Duration::from_secs(20));
+    }
 
     // One Leto at a time: started again, it shows the one that runs, even
     // put away beside the clock, and opens no window of its own.

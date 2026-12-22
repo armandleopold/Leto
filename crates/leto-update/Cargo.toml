@@ -1,0 +1,48 @@
+[package]
+name = "leto-update"
+description = "Keeps Leto up to date: finds its latest release, checks it and puts it in place."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+leto-core = { workspace = true }
+# The folder an installed Leto is in, on Windows.
+leto-system = { workspace = true }
+log = { workspace = true }
+# The checksum of what was downloaded.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Whom to trust is asked of the system, so that Leto also reaches GitHub
+# from a network whose owner looks into what goes through it.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ureq = { version = "3.1", default-features = false, features = [
+    "platform-verifier",
+    "rustls-no-provider",
+] }
+
+# Android tells it to Java only: its certificates are read from their folder.
+[target.'cfg(target_os = "android")'.dependencies]
+ureq = { version = "3.1", default-features = false, features = ["rustls-no-provider"] }
+
+# What a release for a computer comes in.
+[target.'cfg(windows)'.dependencies]
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(all(unix, not(target_os = "android")))'.dev-dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
