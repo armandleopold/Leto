@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.3](https://github.com/armandleopold/Leto/compare/v0.2.2...v0.2.3) (2026-12-22)
+
+
+### Features
+
+* stream in HDR from Windows to Windows ([#162](https://github.com/armandleopold/Leto/issues/162)) ([e3b55f8](https://github.com/armandleopold/Leto/commit/e3b55f8af2489a50c84da24e327a33880c3cdc8f))
+
+
+### Bug fixes
+
+* say that a PC on one of the last ports takes no camera, not an error ([#161](https://github.com/armandleopold/Leto/issues/161)) ([31d360e](https://github.com/armandleopold/Leto/commit/31d360e982923f789e4f2f1e3106812d55d4e5cd))
+* **site:** recognise Windows on Arm in the downloads ([#159](https://github.com/armandleopold/Leto/issues/159)) ([57b268d](https://github.com/armandleopold/Leto/commit/57b268d0e6619fa44cb17acefb374eda94562508))
+* **windows:** show the accents of the installer's French texts ([#158](https://github.com/armandleopold/Leto/issues/158)) ([4d5345b](https://github.com/armandleopold/Leto/commit/4d5345b9f62a21fc84c49319d42ac4d8b1763a90))
+
 ## [0.2.2](https://github.com/armandleopold/Leto/compare/v0.2.1...v0.2.2) (2026-12-22)
 
 
