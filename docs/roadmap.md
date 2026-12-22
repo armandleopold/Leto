@@ -319,8 +319,9 @@ Progress:
   and the stream ending by itself when an app's program ends.
 - Done: a PC with no screen gets one of the device's size for the stream,
   through the SudoVDA driver. Before, such a PC streamed
-  black unless an Apollo had just made a screen there. Never run on a PC
-  with that driver yet.
+  black unless an Apollo had just made a screen there. Run with the real
+  driver in the pipeline, on a Windows that has a screen too; never yet on a
+  PC with none.
 - Done: an installer for Windows with the service and the drivers of
   virtual screens and gamepads, so that a PC is streamed without Apollo ever
   installed. Intel and AMD PCs only.
