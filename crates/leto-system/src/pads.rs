@@ -341,9 +341,10 @@ mod system {
                 match self.ask(WAIT_READY, &ready) {
                     // A driver from before it could be asked that.
                     Ok(()) | Err(ERROR_INVALID_PARAMETER) => {}
-                    // The driver waits for a second, and the first gamepad a
-                    // PC ever sees takes Windows longer: it looks for what
-                    // drives one. It stays plugged, and is heard then.
+                    // The driver waits for a second, and Windows may take
+                    // longer for the first gamepad a PC ever sees: it looks
+                    // for what drives one. It stays plugged, and is heard
+                    // once Windows is done.
                     Err(ERROR_DEVICE_HARDWARE_ERROR) => {
                         log::info!("Windows is still getting the gamepad ready");
                     }
@@ -529,6 +530,12 @@ mod tests {
         if std::env::var_os("LETO_TRY_DRIVERS").is_none() {
             return;
         }
+        // Windows 10 and 11 have it. A Windows Server, which the runners
+        // are, does not: a gamepad is plugged there, and nothing drives it.
+        if !std::path::Path::new(r"C:\Windows\INF\xusb22.inf").exists() {
+            println!("not tried: this Windows has no driver for the gamepads of an Xbox");
+            return;
+        }
         let held = || {
             (0..4).any(|user| {
                 let mut seen = XINPUT_STATE::default();
@@ -541,19 +548,7 @@ mod tests {
         let since = Instant::now();
         while !held() {
             // Windows gets the first gamepad it ever sees ready first.
-            if since.elapsed() >= Duration::from_secs(40) {
-                // What Windows made of it, while it is plugged.
-                let asked = "Get-PnpDevice -PresentOnly | Where-Object InstanceId -match \
-                             'VID_045E|VIGEM|IG_' | Format-List Status, Problem, Class, \
-                             FriendlyName, InstanceId, Service; \
-                             Get-ChildItem C:\\Windows\\INF\\xusb*, \
-                             C:\\Windows\\System32\\drivers\\xusb*";
-                let said = std::process::Command::new("powershell")
-                    .args(["-NoProfile", "-Command", asked])
-                    .output()
-                    .map(|said| String::from_utf8_lossy(&said.stdout).into_owned());
-                panic!("no game sees the button: {said:?}");
-            }
+            assert!(since.elapsed() < Duration::from_secs(40), "no game sees the button");
             pads.take(Input::Gamepad { number: 0, state: state(GamepadButtons::NONE) });
             pads.take(Input::Gamepad { number: 0, state: state(GamepadButtons::A) });
             std::thread::sleep(Duration::from_millis(100));
