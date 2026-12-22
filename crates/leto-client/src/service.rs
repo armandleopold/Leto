@@ -953,6 +953,7 @@ impl<S: Shell> Stream<S> {
 /// Watches what arrives of the stream that connected as `number`, for as
 /// long as it plays, and asks its PC for what the network carries.
 fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
+    let mut asked = None;
     for looks in 1_u32.. {
         thread::sleep(LOOKS_EVERY);
         // Asked of the system before anything is held.
@@ -970,6 +971,17 @@ fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
         if arrived.pictures == 0 {
             // `first_picture` waits for that one.
             continue;
+        }
+        // What it took to start is told by `first_picture`.
+        let asked_before = asked.replace(arrived.keyframes_asked);
+        if asked_before.is_some_and(|before| arrived.keyframes_asked > before) {
+            log::info!(
+                "a picture was lost or late, and the PC was asked for a whole one: {} times so \
+                 far, {} of {} packets missing",
+                arrived.keyframes_asked,
+                arrived.missing,
+                arrived.packets + arrived.missing
+            );
         }
         let now = Instant::now();
         let mut governor = lock(&stream.governor);
