@@ -963,11 +963,12 @@ mod tests {
             let Some(shot) = shown.next(first).expect("the screen is captured") else { continue };
             first = false;
             decoder.decode(shot.data, &mut picture).expect("the picture is decoded");
-            red = shows(&picture, (320, 180), RED);
+            // The decoder may want more than one before it gives the first.
+            red = picture.width == 640 && shows(&picture, (320, 180), RED);
         }
         let _ = window.kill();
         let _ = window.wait();
-        assert!(red, "{name} never showed the window: {:?}", &picture.rgba[..4]);
+        assert!(red, "{name} never showed the window: {:?}", picture.rgba.get(..4));
         println!("{name}, made by Leto, showed the window after {:?}", started.elapsed());
     }
 
