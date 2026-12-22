@@ -132,6 +132,13 @@ Each is marked with a comment that starts with `Leto:`.
   carry its timestamp, as those of Sunshine do, and not 0. A client that lost
   every packet of a picture but those took 0 for its time, and a debug build
   of it stopped there.
+- `src/stream/proto/video/payloader.rs` (`push_frame`): a large picture is
+  cut in larger blocks, never in more than four, and one too large for that
+  is refused (`Error::FrameTooLarge`). The packets count the blocks with two
+  bits. The commit made as many as it took, so that a picture of more than
+  about 500 kB was put together in the wrong order, was taken for a good one,
+  and spoiled every picture made from it (Armand, 2026-12-22). Tested in
+  `crates/leto-host/src/server/stream.rs`.
 - `src/stream/proto/video/depayloader.rs` (`Numbered`) and
   `src/stream/proto/video/stream.rs` (`missing`, `bytes`): the packets of
   the video that never came are counted, by the numbers of those that did,

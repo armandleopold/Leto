@@ -1121,7 +1121,12 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
         if late > 0 {
             thread::sleep(Duration::from_millis(late));
         }
-        if payloader.push_frame(timestamp, picture.took, kind, picture.data).is_ok() {
+        if let Err(error) = payloader.push_frame(timestamp, picture.took, kind, picture.data) {
+            // The next pictures are made from this one, which the client
+            // never gets: they are worth nothing before a whole one.
+            log::warn!("a picture was not sent: {error}");
+            inner.wants_keyframe.store(true, Ordering::SeqCst);
+        } else {
             if inner.spread.load(Ordering::SeqCst) {
                 packets.clear();
                 while let Some(packet) = payloader.poll_packet() {
@@ -1344,6 +1349,11 @@ fn ascii(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use moonlight_common::stream::{
+        proto::video::depayloader::{VideoDepayloader, VideoDepayloaderConfig},
+        video::{FrameIndex, VideoFormat},
+    };
+
     use super::*;
 
     /// What a device announces, with `rates` among it.
@@ -1367,6 +1377,67 @@ mod tests {
         assert_eq!(encoded_kbps(1000), 576);
         assert_eq!(encoded_kbps(1), 1);
         assert_eq!(encoded_kbps(u32::MAX), 3_435_973_144);
+    }
+
+    // A whole picture of a screen full of text, twice as high for a colour
+    // for every pixel, was 841 kB from the encoder of Windows.
+    #[test]
+    fn a_large_picture_arrives_as_it_was_sent() {
+        const PACKET: usize = 1392 + 16;
+        let backend = Arc::new(RustCryptoBackend);
+        let mut payloader = VideoPayloader::new(
+            VideoPayloaderConfig {
+                server_version: APP_VERSION.parse().expect("a version"),
+                packet_size: PACKET,
+                max_data_shards_per_block: 90,
+                fec: Some(VideoPayloaderFecConfig {
+                    min_required_fec_packets: 2,
+                    fec_percentage: RECOVERY_PERCENT as usize,
+                }),
+                encryption: None,
+            },
+            backend.clone(),
+        );
+        let mut depayloader = VideoDepayloader::new(
+            VideoDepayloaderConfig {
+                packet_size: PACKET,
+                format: VideoFormat::H265,
+                server_version: APP_VERSION.parse().expect("a version"),
+                encryption: None,
+            },
+            backend,
+        );
+        // The numbers of the pictures start at one.
+        let sizes = [900, 100_000, 490_000, 510_000, 675_000, 841_000, 1_390_000];
+        for (number, size) in (1..).zip(sizes) {
+            let sent: Vec<u8> =
+                (0..size as u32).map(|at| (at.wrapping_mul(0x9E37_79B1) >> 24) as u8 | 1).collect();
+            payloader.push_frame(0, None, ServerFrameType::Idr, &sent).expect("it is sent");
+            let mut count = 0;
+            while let Some(packet) = payloader.poll_packet() {
+                count += 1;
+                // One in twenty is lost, as long as there is room for as
+                // much recovery as usual.
+                if count % 20 != 0 || size > 1_000_000 {
+                    depayloader.handle_packet(&packet).expect("it is understood");
+                }
+            }
+            let arrived = depayloader.take_frame(FrameIndex(number)).expect("a picture");
+            // Followed by the zeros that fill its last packet.
+            let (data, rest) = arrived.raw().split_at(size);
+            assert!(data == sent, "a picture of {size} bytes came out of order");
+            assert!(rest.len() < PACKET && rest.iter().all(|&byte| byte == 0));
+        }
+
+        // More than the packets can number: said, and its number is used,
+        // which tells the client that a picture is missing.
+        assert!(payloader.push_frame(0, None, ServerFrameType::Idr, &[1; 1_500_000]).is_err());
+        assert!(payloader.poll_packet().is_none());
+        payloader.push_frame(0, None, ServerFrameType::Idr, &[1; 10]).expect("it is sent");
+        while let Some(packet) = payloader.poll_packet() {
+            depayloader.handle_packet(&packet).expect("it is understood");
+        }
+        assert!(depayloader.is_frame_available(FrameIndex(sizes.len() as u32 + 2)));
     }
 
     #[test]
