@@ -1258,7 +1258,7 @@ fn words(error: &Error) -> String {
         ),
         Error::Unsupported(reason) => format!("This PC cannot stream to Leto yet: {reason}."),
         Error::Camera(CameraRefusal::NotTaken) => {
-            "This PC takes no camera. It needs Leto on the PC, which is not there yet.".to_owned()
+            "This PC takes no camera. It needs Leto on the PC, which shares it.".to_owned()
         }
         Error::Camera(CameraRefusal::NotAllowed) => {
             "This PC does not let this device send its camera. Its owner can allow it on the PC."

@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     desktop::Shared,
+    received::Report,
     server::{Asking, Outcome, PairedDevice},
 };
 
@@ -54,6 +55,9 @@ pub enum Ask {
     Invite,
     /// The QR code is no longer shown, and no longer works.
     Withdraw,
+    /// A device's microphone plays on this sound output: see
+    /// `desktop::Shared::choose_cable`.
+    Cable { output: Option<String> },
 }
 
 impl fmt::Debug for Ask {
@@ -78,6 +82,9 @@ impl fmt::Debug for Ask {
             }
             Self::Invite => formatter.write_str("Invite"),
             Self::Withdraw => formatter.write_str("Withdraw"),
+            Self::Cable { output } => {
+                formatter.debug_struct("Cable").field("output", output).finish()
+            }
         }
     }
 }
@@ -116,6 +123,10 @@ pub struct Running {
     /// earlier version makes none.
     #[serde(default)]
     pub invites: bool,
+    /// What arrives of the camera and the microphone of a device. `None`
+    /// from a host that takes neither, as one of an earlier version.
+    #[serde(default)]
+    pub received: Option<Box<Report>>,
 }
 
 impl Running {
@@ -131,6 +142,7 @@ impl Running {
             outcome: host.outcome(),
             devices: host.devices(),
             invites: host.invites(),
+            received: shared.received().map(Box::new),
         }
     }
 }
@@ -212,6 +224,10 @@ impl Served {
             }),
             (Ask::Withdraw, Some(shared)) => {
                 shared.host().withdraw_invitation();
+                done(true)
+            }
+            (Ask::Cable { output }, Some(shared)) => {
+                shared.choose_cable(output.as_deref());
                 done(true)
             }
             (Ask::Invite, None) => {
@@ -364,6 +380,18 @@ impl Link {
         self.ask::<Done>(&Ask::Withdraw).map(drop)
     }
 
+    /// Has a device's microphone play on this sound output, or on the first
+    /// virtual cable Leto knows with `None`. Only for a host that says what
+    /// it receives ([`Running::received`]): an earlier one does not know
+    /// the question.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn choose_cable(&self, output: Option<&str>) -> io::Result<()> {
+        self.ask::<Done>(&Ask::Cable { output: output.map(str::to_owned) }).map(drop)
+    }
+
     fn ask<T: DeserializeOwned>(&self, ask: &Ask) -> io::Result<T> {
         let mut connection = pipe::connect(&self.at)?;
         connection.set_patience(Some(PATIENCE))?;
@@ -381,6 +409,7 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::received::{Camera, Given};
 
     #[test]
     fn a_question_and_its_answers_are_lines_both_sides_read() {
@@ -393,6 +422,8 @@ mod tests {
             Ask::Refuse { number: 4 },
             Ask::Invite,
             Ask::Withdraw,
+            Ask::Cable { output: Some("CABLE Input".to_owned()) },
+            Ask::Cable { output: None },
         ];
         for ask in asks {
             let line = to_line(&ask);
@@ -415,8 +446,18 @@ mod tests {
                 key: "ab12".to_owned(),
                 name: "Salon".to_owned(),
                 streaming: true,
+                sends_camera: true,
+                sends_microphone: false,
             }],
             invites: true,
+            received: Some(Box::new(Report {
+                camera: Some(Camera { size: Some((1280, 720)), pictures: 12, lost: 1 }),
+                given: Given::Yes,
+                heard_as: Some("CABLE Output".to_owned()),
+                level: Some(40),
+                cable: None,
+                outputs: vec!["CABLE Input".to_owned()],
+            })),
         });
         for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {
             assert_eq!(serde_json::from_str::<Status>(&to_line(&status)).expect("read"), status);

@@ -18,7 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use leto_client::{Client, Counter, Ended, Error, HostSummary, Pin, StreamSettings};
+use leto_client::{
+    CameraRefusal, CameraSettings, Client, Counter, Ended, Error, HostSummary, Pin, StreamSettings,
+};
 use leto_core::{
     engine::{Codec, Codecs},
     input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
@@ -68,7 +70,7 @@ impl Drop for Folder {
 }
 
 /// A port with room around it for the others of a host: five below, and
-/// twenty-one above.
+/// thirteen and twenty-one above.
 fn free_port() -> u16 {
     // Each test looks from where the one before stopped: two that run at
     // once never settle on the same port.
@@ -78,7 +80,7 @@ fn free_port() -> u16 {
         let port = *next;
         *next += 64;
         let free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
-        if free(port) && free(port - 5) && free(port + 21) {
+        if free(port) && free(port - 5) && free(port + 13) && free(port + 21) {
             return port;
         }
     }
@@ -1153,4 +1155,77 @@ fn a_stream_whose_encoder_gives_up_is_lost_and_comes_back_in_the_next_best_codec
         assert_eq!(counter.tally().setup.unwrap().codec, Codec::H265);
         session.stop();
     }
+}
+
+/// What the devices of these tests ask to send of their camera.
+const FILM: CameraSettings = CameraSettings { width: 320, height: 240, fps: 30, bitrate_kbps: 500 };
+
+#[test]
+fn a_device_sends_its_camera_and_its_microphone_to_a_pc_shared_by_leto() {
+    let (settings, folder) = (Folder::new("sends-settings"), Folder::new("sends"));
+    let shared = share(&folder, free_port());
+    let host = shared.host();
+    let client = Client::open(&settings.0).unwrap();
+    let paired = pair(&client, host);
+
+    let offer = client.return_offer(&paired.id).unwrap();
+    assert!(offer.camera.is_some(), "a camera is taken");
+    assert!(offer.files, "beside files");
+    assert_eq!(shared.received().expect("both are taken").camera, None);
+
+    let camera = client.send_camera(&paired.id, FILM).unwrap();
+    assert!(shared.received().unwrap().camera.is_some());
+    let device = host.devices().remove(0);
+    assert!(device.sends_camera && !device.sends_microphone);
+
+    // As when a virtual cable is there to play it on.
+    let frames = host.cameras().expect("the host takes a camera").hear();
+    assert!(client.return_offer(&paired.id).unwrap().microphone);
+    let mut microphone = client.send_microphone(&paired.id).unwrap();
+    assert!(host.devices().remove(0).sends_microphone);
+    assert!(microphone.send(Duration::ZERO, &[1, 2, 3], leto_media::VoiceCoding::Opus));
+    let frame = frames.recv_timeout(Duration::from_secs(10)).expect("a frame arrives");
+    assert_eq!(frame.data, [1, 2, 3]);
+
+    drop(camera);
+    until(|| shared.received().unwrap().camera.is_none(), "the camera never ended");
+    drop(microphone);
+    until(|| !host.devices().remove(0).sends_microphone, "the microphone never ended");
+}
+
+#[test]
+fn a_device_unpaired_on_the_pc_no_longer_sends_its_camera() {
+    let (settings, folder) = (Folder::new("unsent-settings"), Folder::new("unsent"));
+    let shared = share(&folder, free_port());
+    let host = shared.host();
+    let client = Client::open(&settings.0).unwrap();
+    let paired = pair(&client, host);
+    let camera = client.send_camera(&paired.id, FILM).unwrap();
+
+    assert!(host.forget_device(&host.devices().remove(0).key));
+    assert_eq!(shared.received().unwrap().camera, None);
+    assert!(!matches!(
+        client.send_camera(&paired.id, FILM),
+        Ok(_) | Err(Error::Camera(CameraRefusal::Busy))
+    ));
+    drop(camera);
+}
+
+#[test]
+fn the_output_chosen_for_a_microphone_is_remembered() {
+    let folder = Folder::new("cable");
+    let port = free_port();
+    let shared = share(&folder, port);
+    assert_eq!(shared.received().unwrap().cable, None);
+    shared.choose_cable(Some("CABLE Input (VB-Audio)"));
+    assert_eq!(shared.received().unwrap().cable.as_deref(), Some("CABLE Input (VB-Audio)"));
+    drop(shared);
+
+    // Started again at once, on the ports it had: the camera's is free too.
+    let shared = share(&folder, port);
+    let received = shared.received().expect("both are taken again");
+    assert_eq!(received.cable.as_deref(), Some("CABLE Input (VB-Audio)"));
+    shared.choose_cable(None);
+    drop(shared);
+    assert_eq!(share(&folder, port).received().unwrap().cable, None);
 }
