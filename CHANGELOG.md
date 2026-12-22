@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/armandleopold/Leto/compare/v0.1.1...v0.1.2) (2026-12-22)
+
+
+### Bug fixes
+
+* **host:** start a stream on a screen that stays still ([#134](https://github.com/armandleopold/Leto/issues/134)) ([3b450a8](https://github.com/armandleopold/Leto/commit/3b450a8fc55d8eaff8e72fcc5bf0c8dcd3d7c2a0))
+
 ## [0.1.1](https://github.com/armandleopold/Leto/compare/v0.1.0...v0.1.1) (2026-12-21)
 
 
