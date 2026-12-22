@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4](https://github.com/armandleopold/Leto/compare/v0.2.3...v0.2.4) (2026-12-22)
+
+
+### Features
+
+* give Leto's own host its own list of apps ([#164](https://github.com/armandleopold/Leto/issues/164)) ([113cf1c](https://github.com/armandleopold/Leto/commit/113cf1caa1fade6157f53811987b8a88b2f51329))
+
 ## [0.2.3](https://github.com/armandleopold/Leto/compare/v0.2.2...v0.2.3) (2026-12-22)
 
 
