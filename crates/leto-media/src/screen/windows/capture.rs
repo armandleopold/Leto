@@ -36,10 +36,17 @@ use windows::{
                 IDXGIAdapter1, IDXGIDevice1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
                 IDXGIOutputDuplication, IDXGIResource,
             },
+            Gdi::{
+                RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+            },
         },
     },
     core::Interface,
 };
+
+/// How long capturing waits for a first picture before Windows is asked
+/// to draw the screen again.
+const NUDGE_AFTER: Duration = Duration::from_millis(150);
 
 /// How often the screen is asked for again while Windows keeps it.
 const ASKED_AGAIN_EVERY: Duration = Duration::from_millis(100);
@@ -172,6 +179,14 @@ pub struct Capture {
     /// A copy of the screen for a card whose pictures a program cannot
     /// read as they are, and how it is read.
     own: Option<Own>,
+    /// When the screen began to be captured, and whether a picture of it
+    /// came since. Windows hands a picture over when the screen changes:
+    /// one that stays still may give none, and a stream none to begin
+    /// with.
+    opened: Instant,
+    seen_once: bool,
+    /// Windows was asked to draw the screen again, for that first picture.
+    nudged: bool,
 }
 
 struct Own {
@@ -205,6 +220,9 @@ impl Capture {
                 kept_since: None,
                 holding: false,
                 own: None,
+                opened: Instant::now(),
+                seen_once: false,
+                nudged: false,
             })
         }
     }
@@ -237,7 +255,9 @@ impl Capture {
                 Ok(()) => {
                     self.holding = true;
                     // Only the pointer moved, which is not in the picture.
-                    if about.LastPresentTime == 0 {
+                    // The screen comes with it all the same, as it is:
+                    // taken while there is none yet.
+                    if about.LastPresentTime == 0 && (self.seen_once || picture.is_none()) {
                         if Instant::now() >= until {
                             self.release();
                             return Ok(None);
@@ -245,9 +265,13 @@ impl Capture {
                         continue;
                     }
                     let Some(picture) = picture else { continue };
+                    self.seen_once = true;
                     return self.read(&picture.cast()?).map(Some);
                 }
-                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    self.nudge();
+                    return Ok(None);
+                }
                 Err(error)
                     if error.code() == DXGI_ERROR_ACCESS_LOST
                         || error.code() == DXGI_ERROR_INVALID_CALL =>
@@ -261,6 +285,33 @@ impl Capture {
                 }
                 Err(error) => return Err(error),
             }
+        }
+    }
+
+    /// Asks Windows once to draw the whole screen again, when it has handed
+    /// no picture over a moment after capturing began: a screen that stays
+    /// still gives none, and a stream that starts on it waits for ever.
+    fn nudge(&mut self) {
+        if self.seen_once || self.nudged || self.opened.elapsed() < NUDGE_AFTER {
+            return;
+        }
+        self.nudged = true;
+        log::info!(
+            "no picture of the screen {} ms after capturing began: Windows is asked to draw it again",
+            self.opened.elapsed().as_millis()
+        );
+        // SAFETY: a plain call; without a window it covers the desktop
+        // and every window on it.
+        let drawn = unsafe {
+            RedrawWindow(
+                None,
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            )
+        };
+        if !drawn.as_bool() {
+            log::debug!("Windows did not draw the screen again");
         }
     }
 
