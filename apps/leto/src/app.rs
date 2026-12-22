@@ -839,7 +839,13 @@ impl eframe::App for LetoApp {
                             self.settings_open = false;
                         }
                     } else if self.host_open && widgets::back_asked(ui) {
-                        self.host_open = false;
+                        // From the page of an app to the screen under it
+                        // first.
+                        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                        let stays = self.sharing.back();
+                        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+                        let stays = false;
+                        self.host_open = stays;
                     } else if self.client_open.is_some() && widgets::back_asked(ui) {
                         self.client_open = None;
                     }

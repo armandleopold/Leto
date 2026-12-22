@@ -140,8 +140,6 @@ impl Store {
     }
 }
 
-/// Writes a file that only its owner may read, where the system has such a
-/// thing. On Windows it is as private as the folder it is in.
 /// Copies what a host keeps in `from` to `to`, for another host to take it
 /// up there: the same PC to every device. Returns whether `from` held any.
 /// Each file is written anew, and takes what the folder `to` allows.
@@ -171,6 +169,8 @@ pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Writes a file that only its owner may read, where the system has such a
+/// thing. On Windows it is as private as the folder it is in.
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
 

@@ -17,6 +17,7 @@ use std::{
 use leto_client::Client;
 use leto_core::engine::{Codec, Codecs};
 use leto_host::{
+    apps::{Cover, Edit, Runs},
     desktop::{Shared, Sharing},
     link::{self, Link, Served, Status},
     server::{Card, Tune},
@@ -156,6 +157,27 @@ fn the_app_pairs_renames_and_forgets_a_device_of_a_host_apart_from_it() {
     assert_eq!(plays_on(), None);
     link.choose_cable(Some("CABLE Input")).unwrap();
     assert_eq!(plays_on().as_deref(), Some("CABLE Input"));
+
+    // The apps, changed from the app: a host apart from it keeps them.
+    let apps = || running(&link).apps.expect("it has a list").list;
+    assert_eq!(apps().len(), 2);
+    // As large as a cover gets: it crosses the link whole.
+    let cover = [b"\x89PNG".to_vec(), vec![7; leto_host::apps::LARGEST_COVER - 4]].concat();
+    let game = Edit {
+        id: None,
+        title: "Jeu \u{201c}é\u{201d}".to_owned(),
+        runs: Runs { command: Some(r#""C:\Jeux\jeu.exe" -x"#.to_owned()), ..Runs::default() },
+        cover: Cover::Own(cover.clone()),
+    };
+    let id = link.put_app(game.clone()).unwrap().unwrap();
+    assert_eq!((apps()[2].title.clone(), apps()[2].runs.clone()), (game.title.clone(), game.runs));
+    assert_eq!(link.app_cover(id).unwrap(), Some(cover));
+    let nameless =
+        Edit { id: Some(id), title: String::new(), runs: Runs::default(), cover: Cover::Kept };
+    assert!(link.put_app(nameless).unwrap().is_err(), "the app is told why not");
+    link.remove_app(id).unwrap().unwrap();
+    assert_eq!(apps().len(), 2);
+    assert_eq!(link.app_cover(id).unwrap(), None);
 
     // Renamed, then forgotten.
     assert!(link.rename(&key, "Bureau").unwrap());

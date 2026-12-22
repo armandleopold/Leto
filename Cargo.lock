@@ -2684,6 +2684,7 @@ name = "leto-host"
 version = "0.2.3"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "gethostname",
  "if-addrs",
  "leto-client",

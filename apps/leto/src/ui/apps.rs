@@ -301,7 +301,7 @@ fn tile(
 
 /// The part of a picture of size `picture` that fills a frame of size
 /// `frame` without distortion, as texture coordinates.
-fn centre_crop(picture: Vec2, frame: Vec2) -> Rect {
+pub fn centre_crop(picture: Vec2, frame: Vec2) -> Rect {
     if picture.x <= 0.0 || picture.y <= 0.0 || frame.x <= 0.0 || frame.y <= 0.0 {
         return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     }

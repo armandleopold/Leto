@@ -19,6 +19,7 @@ use std::{
 
 use leto_core::model::Pin;
 use leto_host::{
+    apps::Edit,
     link::{Link, Running, Status},
     service::{self, FROM, INSTALL, NO_ROOM, OWNER, TO, UNINSTALL},
 };
@@ -58,6 +59,10 @@ enum Order {
     EndStream { key: String },
     Invite { told: Sender<Answer> },
     Withdraw,
+    PutApp { edit: Edit, told: Sender<Result<u32, String>> },
+    RemoveApp { id: u32, told: Sender<Result<(), String>> },
+    TakeApps { told: Sender<Result<usize, String>> },
+    AppCover { id: u32, told: Sender<Option<Vec<u8>>> },
 }
 
 /// The host apart from the app, as the app sees it.
@@ -157,6 +162,24 @@ impl Apart {
     pub fn withdraw_invitation(&self) {
         self.order(Order::Withdraw);
     }
+
+    /// Changes an app of the list, or adds one, and says to `told` how it
+    /// went, as the three after it do.
+    pub fn put_app(&self, edit: Edit, told: Sender<Result<u32, String>>) {
+        self.order(Order::PutApp { edit, told });
+    }
+
+    pub fn remove_app(&self, id: u32, told: Sender<Result<(), String>>) {
+        self.order(Order::RemoveApp { id, told });
+    }
+
+    pub fn take_apps(&self, told: Sender<Result<usize, String>>) {
+        self.order(Order::TakeApps { told });
+    }
+
+    pub fn app_cover(&self, id: u32, told: Sender<Option<Vec<u8>>>) {
+        self.order(Order::AppCover { id, told });
+    }
 }
 
 /// Hands the host what the person asks, and looks at it a few times a
@@ -237,6 +260,11 @@ fn hand(link: &Link, order: Order) {
             answer.map(drop)
         }
         Order::Withdraw => link.withdraw_invitation(),
+        // Whoever waits is told by its silence when the host did not answer.
+        Order::PutApp { edit, told } => link.put_app(edit).map(|put| drop(told.send(put))),
+        Order::RemoveApp { id, told } => link.remove_app(id).map(|gone| drop(told.send(gone))),
+        Order::TakeApps { told } => link.take_apps().map(|took| drop(told.send(took))),
+        Order::AppCover { id, told } => link.app_cover(id).map(|cover| drop(told.send(cover))),
     };
     if let Err(error) = done {
         log::warn!("the host of the service did not take what was asked: {error}");

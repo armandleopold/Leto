@@ -310,16 +310,24 @@ Progress:
   host, for the service to use before the app is opened. Checked in the
   container from one Leto to another, both ways of running the host: never
   run on Windows, where the service hands them over as the system.
-- Done: the apps of the PC, with their covers. Where an Apollo or a
-  Sunshine is installed, Leto's own host offers the apps its owner set up
-  there (`apps.json`) with the same covers, and otherwise the desktop and
-  Steam in Big Picture, as a fresh Apollo does. Starting one runs what it
-  says as the person signed in to the PC, and closing it puts back what it
-  changed (`crates/leto-host/src/apps.rs`). The list is read again each
-  time a device asks for it, so an app set up while Leto runs shows on
-  the devices without starting Leto again. Never run on Windows yet. Left
-  out: Apollo's "Virtual Display" app, commands run as an administrator,
-  and the stream ending by itself when an app's program ends.
+- Done: the apps of the PC, with their covers, in a list of Leto's own
+  (`crates/leto-host/src/apps.rs`), kept beside its pairings as
+  `apps.json` and one picture for each cover. The first start on a PC with
+  an Apollo or a Sunshine takes over what its owner set up there, covers
+  included; without one, Leto offers the desktop and Steam in Big Picture.
+  From then on nothing of Apollo is read, so it can be uninstalled. "This
+  PC" lists the apps, and adds, changes and removes them; as long as an
+  Apollo is there, it can also take the apps set up there since. Starting
+  one runs what it says as the person signed in to the PC, and closing it
+  puts back what it changed. A change shows on the devices without starting
+  Leto again. Checked in the container with a made-up Apollo folder, then
+  with that folder gone: never run on Windows yet. Left out: Apollo's
+  "Virtual Display" app, commands run as an administrator, and the stream
+  ending by itself when an app's program ends.
+- Done: Leto's own host tells the devices paired with it the address of the
+  PC's network card, so that they can wake it with no Apollo there. A
+  device learns it the first time it reaches that host. Never run on
+  Windows yet.
 - Done: a PC with no screen gets one of the device's size for the stream,
   through the SudoVDA driver. Before, such a PC streamed
   black unless an Apollo had just made a screen there. Run with the real
