@@ -98,7 +98,9 @@ fn pictures_that_come_slowly_are_not_taken_for_lost_ones() {
     let slow = StreamSettings { fps: 6, ..SMALL };
     let session =
         client.play(&paired.id, 1, slow, counter.video(), counter.audio(), |_| {}).unwrap();
-    wait_for("a first picture", || counter.tally().frames > 0);
+    // Every stream asks for a keyframe as it connects, which can reach the
+    // host after it sent a first one: the next picture is one too then.
+    wait_for("the stream to settle", || counter.tally().frames >= 4);
     let asked = |host: &FakeHost| host.stream_report().expect("streaming").keyframes_requested;
     let (before, asked_before) = (counter.tally(), asked(&host));
 
