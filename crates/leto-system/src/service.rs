@@ -554,6 +554,8 @@ mod windows {
             log::info!("Leto's host started in session {on_screen}");
             let watched = watch(&host, on_screen, &stop, &session);
             host.end();
+            // Ended as it was, it took no screen of its own away.
+            crate::virtual_screen::clear();
             match watched {
                 Watched::Stop => break,
                 Watched::Session => {

@@ -6,7 +6,7 @@
 //! and which packets go first there, and waiting for
 //! one that comes. On a PC that is shared, its keyboard and its
 //! mouse moved for a device, and the service of Windows that shares it
-//! before anyone signs in. On Android, the clipboard.
+//! before anyone signs in, and a screen made for it when it has none. On Android, the clipboard.
 //!
 //! Only Windows is asked for the rest for now. Elsewhere these find nothing, and a stream
 //! gets the keys its window gets.
@@ -28,6 +28,8 @@ pub mod datagram;
 pub mod decoder;
 pub mod desktop_mode;
 pub mod display;
+#[cfg(windows)]
+mod driver;
 #[cfg(target_os = "android")]
 pub mod egl;
 pub mod elevate;
@@ -55,6 +57,7 @@ pub mod television;
 pub mod touchpad;
 pub mod typing;
 pub mod vcam;
+pub mod virtual_screen;
 
 #[cfg(target_os = "android")]
 mod java;

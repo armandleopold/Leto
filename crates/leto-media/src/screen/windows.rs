@@ -1,5 +1,8 @@
 //! The screen of a Windows PC, captured and encoded on its graphics card.
 //!
+//! A PC that has no screen gets one for the stream
+//! (`leto_system::virtual_screen`).
+//!
 //! Three steps, each in a file of its own: Windows hands over the picture
 //! the card shows (`capture.rs`), the card draws it as brightness and
 //! colours at the size asked for (`convert.rs`), and an encoder takes it
@@ -17,8 +20,11 @@ use std::{
 };
 
 use leto_core::engine::{Codec, Codecs, full_colour_fits};
-use leto_system::clock::{self, Fine};
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use leto_system::{
+    clock::{self, Fine},
+    virtual_screen::{self, Size},
+};
+use windows::Win32::Graphics::{Direct3D11::ID3D11Device, Dxgi::IDXGIOutput1};
 
 use self::{
     capture::Capture,
@@ -164,6 +170,10 @@ const STILL: Duration = Duration::from_millis(100);
 /// for the stream again after three seconds without a picture.
 const BLACK_AFTER: Duration = Duration::from_secs(1);
 
+/// How often a stream whose screen gives nothing looks whether the PC still
+/// has a screen: an Apollo takes the one it made away when its app closes.
+const LOOKED_FOR_EVERY: Duration = Duration::from_secs(1);
+
 /// Pictures to draw into, used in turn: an encoder may still read the one
 /// before while the next is drawn.
 const TURNS: usize = 4;
@@ -194,7 +204,9 @@ pub fn encodable() -> Codecs {
     if *known != Codecs::NONE {
         return offered(*known);
     }
-    let device = match capture::main_screen() {
+    // A PC with none gets one for as long as the encoders are tried.
+    let (found, _own) = screen(&TRIED);
+    let device = match found {
         Ok((device, _)) => device,
         Err(error) => {
             log::info!("this PC has no screen to share: {}", error.message());
@@ -215,6 +227,27 @@ pub fn encodable() -> Codecs {
     log::info!("this PC encodes its screen as {found:?}");
     *known = found;
     offered(found)
+}
+
+/// The screen to stream as `wanted`: the main one of this PC, or one made
+/// for the stream when it has none, which is there while what comes with it
+/// lives.
+fn screen(
+    wanted: &Wanted,
+) -> (windows::core::Result<(ID3D11Device, IDXGIOutput1)>, Option<virtual_screen::Shown>) {
+    let size = Size {
+        width: wanted.width & !1,
+        height: wanted.height & !1,
+        fps: wanted.fps.clamp(1, 240),
+    };
+    let own = virtual_screen::show(size).unwrap_or_else(|why| {
+        // The black picture of a screen that is not there still says that
+        // the PC answers.
+        log::warn!("this PC has no screen, and none could be made: {why}");
+        None
+    });
+    let found = capture::screen(own.as_ref().map(virtual_screen::Shown::name));
+    (found, own)
 }
 
 /// What the pictures cost, between two notes in the log.
@@ -270,6 +303,11 @@ pub struct Shown {
     owed: bool,
     /// The encoder refused another rate, and that was said.
     keeps_its_rate: bool,
+    /// The screen made for this stream, when the PC has none.
+    own: Option<virtual_screen::Shown>,
+    /// When the PC was last seen to have a screen of its own. `None` when
+    /// it had none to begin with: whether one could be made is known then.
+    looked: Option<Instant>,
     _clock: Fine,
 }
 
@@ -281,11 +319,15 @@ unsafe impl Send for Shown {}
 
 impl Shown {
     pub fn open(wanted: Wanted) -> Result<Self, Error> {
-        let (device, output) = capture::main_screen()
-            .map_err(|error| failed("this PC has no screen to share", &error))?;
+        let (found, own) = screen(&wanted);
+        let (device, output) =
+            found.map_err(|error| failed("this PC has no screen to share", &error))?;
         let capture = Capture::new(&device, &output)
             .map_err(|error| failed("Windows does not hand over the screen", &error))?;
-        Self::with(&device, capture, wanted)
+        let mut shown = Self::with(&device, capture, wanted)?;
+        shown.looked = (own.is_none() && virtual_screen::any()).then(Instant::now);
+        shown.own = own;
+        Ok(shown)
     }
 
     fn with(device: &ID3D11Device, capture: Capture, wanted: Wanted) -> Result<Self, Error> {
@@ -354,6 +396,8 @@ impl Shown {
             first: true,
             owed: true,
             keeps_its_rate: false,
+            own: None,
+            looked: None,
             _clock: clock::fine(),
         })
     }
@@ -401,6 +445,12 @@ impl Shown {
             .map_err(|error| failed("the screen is no longer handed over", &error))?;
         let captured = Instant::now();
         let again = seen.is_none();
+        if again && self.looked.is_some_and(|looked| looked.elapsed() >= LOOKED_FOR_EVERY) {
+            if !virtual_screen::any() {
+                return Err(Error::Screen("the screen of this PC went away".to_owned()));
+            }
+            self.looked = Some(Instant::now());
+        }
         let turn = match seen {
             Some(seen) => {
                 let turn = self.turn;

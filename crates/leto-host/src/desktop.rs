@@ -14,9 +14,9 @@
 //! ([`received`](crate::received)).
 //!
 //! Only Windows captures its screen and its sound, lets its keyboard and
-//! mouse be moved and has gamepads plugged, for now. What a shared PC does
-//! not do yet is in `docs/roadmap.md`: make a screen for a device. Its apps
-//! are those of [`apps`].
+//! mouse be moved and has gamepads plugged, for now. A PC with no screen
+//! gets one of the device's size (`leto_system::virtual_screen`); one that
+//! has a screen shows that one. Its apps are those of [`apps`].
 
 use std::{
     fs, io,
@@ -32,7 +32,7 @@ use leto_core::{
     invite::Invitation,
 };
 use leto_media::{Colours, Played, ScreenStream, Wanted};
-use leto_system::{hands::Hands, pads::Pads};
+use leto_system::{hands::Hands, pads::Pads, virtual_screen};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::apps;
@@ -409,6 +409,8 @@ impl Shared {
     /// when the ports are taken, or when what was kept in `folder` cannot
     /// be read.
     pub fn start(folder: &Path, sharing: &Sharing) -> io::Result<Self> {
+        // One left behind would pass for a screen of the PC's own.
+        virtual_screen::clear();
         let encodes = encodes();
         if encodes == Codecs::NONE {
             return Err(io::Error::new(
