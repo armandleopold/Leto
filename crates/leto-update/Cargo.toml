@@ -24,8 +24,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Whom to trust is asked of the system, so that Leto also reaches GitHub
-# from a network whose owner looks into what goes through it.
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# from a network whose owner looks into what goes through it. A page has no
+# use for this crate, which is never built for one.
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 ureq = { version = "3.1", default-features = false, features = [
     "platform-verifier",
     "rustls-no-provider",

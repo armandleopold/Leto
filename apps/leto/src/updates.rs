@@ -29,6 +29,7 @@ pub const REPLACES: &str = "--replaces";
 const LOOK: Duration = Duration::from_secs(5);
 
 /// How long after the person last touched it the app is no longer in use.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 const IN_USE: Duration = Duration::from_secs(5 * 60);
 
 /// What the person is told.
@@ -89,6 +90,8 @@ impl Shared {
         }
     }
 
+    // Android has no service to tell.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     fn busy(&self) -> bool {
         self.streaming.load(Ordering::Relaxed)
             || self.touched.lock().unwrap_or_else(PoisonError::into_inner).elapsed() < IN_USE
