@@ -12,6 +12,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     net::{IpAddr, UdpSocket},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,6 +21,8 @@ use leto_core::model::{HostId, HostSummary};
 use leto_host::{
     Companion, Options,
     apollo::{Apollo, Device, Error},
+    camera::Seen,
+    received::{Given, Received, Report},
 };
 
 use crate::{
@@ -51,7 +54,7 @@ enum State {
     Off,
     /// Beside an Apollo, taking cameras, and handing them to the apps of
     /// this PC.
-    Beside(Companion, apps::Handing, voice::Voicing),
+    Beside(Companion, Received),
     /// Asked to, and could not: why, in words for the person, and whether
     /// it is the system that keeps Apollo's settings from Leto.
     Stopped(String, bool),
@@ -71,7 +74,7 @@ pub struct Sharing {
     pairs_with_apollo: bool,
     /// What the camera that is being sent sees, and how many pictures had
     /// arrived when it was last drawn.
-    camera: Option<(TextureHandle, u64)>,
+    camera: Preview,
     /// The person asked for this PC to be shared, running or not.
     wanted: bool,
     /// The person asked for Leto to stream this PC itself.
@@ -122,15 +125,15 @@ impl Sharing {
         ctx: &egui::Context,
     ) {
         self.wanted = wanted;
-        self.own_host.follow(stream, window, ctx);
+        self.own_host.follow(stream, cable, window, ctx);
         self.registered.follow(ctx);
         self.streamed = *stream;
         if self.cable.as_deref() != cable {
             self.cable = cable.map(str::to_owned);
         }
         // Whether or not the screen of this PC was ever opened.
-        if let State::Beside(_, _, voicing) = &self.state {
-            voicing.choose(cable);
+        if let State::Beside(_, received) = &self.state {
+            received.choose_cable(cable);
         }
         match (&self.state, wanted) {
             (State::Off, true) => self.start(),
@@ -188,9 +191,8 @@ impl Sharing {
         self.state = match Apollo::find() {
             Ok(apollo) => match Companion::start(apollo, &Options::default()) {
                 Ok(companion) => {
-                    let handing = apps::Handing::start(companion.watch());
-                    let voicing = voice::Voicing::start(companion.watch(), self.cable.clone());
-                    State::Beside(companion, handing, voicing)
+                    let received = Received::start(&companion.watch(), self.cable.clone());
+                    State::Beside(companion, received)
                 }
                 Err(error) => State::Stopped(
                     format!(
@@ -247,7 +249,7 @@ impl Sharing {
                 .get(known.key())
                 .copied()
                 .unwrap_or_else(|| ClientIcon::guessed(&known.name)),
-            doing: doing(known, sender.as_deref(), speaker.as_deref()),
+            doing: known_doing(known, sender.as_deref(), speaker.as_deref()),
             may: known.may(),
         });
         Some(of_apollo.chain(own.into_iter().flatten()).collect())
@@ -292,7 +294,7 @@ impl Sharing {
                     .listed(&self.devices)
                     .iter()
                     .find(|known| known.key() == key)
-                    .and_then(|known| doing(known, sender.as_deref(), speaker.as_deref()));
+                    .and_then(|known| known_doing(known, sender.as_deref(), speaker.as_deref()));
                 let apollo = companion.apollo();
                 let gone =
                     self.registered.page(ui, apollo, &self.devices, key, doing.as_deref(), icons);
@@ -394,7 +396,7 @@ impl Sharing {
                     }
                 });
             }),
-            State::Beside(companion, handing, voicing) => {
+            State::Beside(companion, received) => {
                 card(ui, "Running", |ui| {
                     ui.horizontal(|ui| {
                         dot(ui, theme::ready());
@@ -409,7 +411,6 @@ impl Sharing {
                         .wrap(),
                     );
                 });
-                let sender = companion.sender();
                 card(ui, "Registered clients", |ui| {
                     let line = match self.devices.len() {
                         0 => "Apollo is paired with no device yet.".to_owned(),
@@ -425,8 +426,11 @@ impl Sharing {
                         .wrap(),
                     );
                 });
-                camera(ui, companion, sender.as_deref(), handing.given(), &mut self.camera);
-                if microphone(ui, companion, voicing) {
+                let report = received.report(companion.cameras());
+                let (sender, speaker) = (companion.sender(), companion.speaker());
+                let seen = || companion.cameras().seen();
+                camera(ui, &report, sender.as_deref(), seen, &mut self.camera);
+                if microphone(ui, &report, speaker.as_deref()) {
                     shown = Shown::Received;
                 }
                 if cfg!(windows) {
@@ -442,19 +446,15 @@ impl Sharing {
                         .wrap(),
                     );
                 }
-                // A camera that is being sent moves: its pictures are
-                // shown as they come, not four times a second.
-                // So does the meter of a microphone.
-                let cameras = companion.cameras();
-                let moving = cameras.report().open || cameras.voice_report().open;
-                let pace = if moving { PICTURE } else { GLANCE };
-                ui.ctx().request_repaint_after(pace);
+                ui.ctx().request_repaint_after(pace(&report));
             }
         }
         if again {
             self.start();
         }
-        self.own_host.show_state(ui);
+        if self.own_host.show_state(ui) {
+            shown = Shown::Received;
+        }
         shown
     }
 
@@ -504,12 +504,18 @@ impl Sharing {
     /// where its apps find the camera, and the sound output a microphone
     /// plays on, `cable`, which is the setting.
     pub fn show_received(&mut self, ui: &mut Ui, cable: &mut Option<String>) {
-        let State::Beside(_, handing, voicing) = &self.state else {
+        // Beside Apollo and by Leto itself, the same apps find them at the
+        // same place: said once.
+        let report = match &self.state {
+            State::Beside(companion, received) => Some(received.report(companion.cameras())),
+            State::Off | State::Stopped(..) => self.own_host.received(),
+        };
+        let Some(report) = report else {
             card(ui, "Not shared", |ui| {
                 ui.add(
                     egui::Label::new(widgets::dim(
                         "This PC takes the camera and the microphone of your devices once it \
-                         is shared beside Apollo or Sunshine, in Sharing.",
+                         is shared, in Sharing.",
                     ))
                     .wrap(),
                 );
@@ -517,10 +523,10 @@ impl Sharing {
             return;
         };
         card(ui, "Camera", |ui| {
-            ui.add(egui::Label::new(widgets::dim(given_said(handing.given()))).wrap());
+            ui.add(egui::Label::new(widgets::dim(given_said(report.given))).wrap());
         });
         card(ui, "Microphone", |ui| {
-            match voicing.heard_as() {
+            match &report.heard_as {
                 Some(heard_as) => {
                     let said = format!(
                         "The apps of this PC hear it as \"{heard_as}\": choose that microphone \
@@ -538,23 +544,23 @@ impl Sharing {
                     ui.hyperlink_to("vb-audio.com/Cable", "https://vb-audio.com/Cable/");
                 }
             }
-            cable_picker(ui, voicing, cable);
+            cable_picker(ui, &report.outputs, cable);
         });
     }
 }
 
 /// Where the apps of this PC see the camera a device sends.
-const fn given_said(given: apps::Given) -> &'static str {
+const fn given_said(given: Given) -> &'static str {
     match given {
-        apps::Given::Yes => {
+        Given::Yes => {
             "The apps of this PC see it as \"OBS Virtual Camera\", the camera that comes with \
              OBS Studio: choose that one in Teams."
         }
-        apps::Given::Taken => {
+        Given::Taken => {
             "The apps of this PC do not see it: OBS is using its virtual camera itself. Stop the \
              virtual camera in OBS and Leto takes it."
         }
-        apps::Given::No => "The apps of this PC do not see it as a camera here.",
+        Given::No => "The apps of this PC do not see it as a camera here.",
     }
 }
 
@@ -596,42 +602,57 @@ fn is_here(address: &str) -> bool {
         .is_ok_and(|address| !address.is_loopback() && UdpSocket::bind((address, 0)).is_ok())
 }
 
-/// What a device is doing at this moment, when it does anything: `sender`
-/// and `speaker` are the names of the devices that send a camera and a
-/// microphone.
-fn doing(known: &registered::Known, sender: Option<&str>, speaker: Option<&str>) -> Option<String> {
-    let name = Some(known.name.as_str());
-    let sends = match (sender == name, speaker == name) {
-        (true, true) => Some("sending its camera and its microphone"),
-        (true, false) => Some("sending its camera"),
-        (false, true) => Some("sending its microphone"),
-        (false, false) => None,
+/// What a device is doing at this moment, when it does anything: it
+/// streams, and it sends its camera and its microphone, or not.
+fn doing(streaming: bool, camera: bool, microphone: bool) -> Option<String> {
+    let sends = match (camera, microphone) {
+        (true, true) => "sending its camera and its microphone",
+        (true, false) => "sending its camera",
+        (false, true) => "sending its microphone",
+        (false, false) => return streaming.then(|| "Streaming".to_owned()),
     };
-    match (known.streaming, sends) {
-        (true, Some(sends)) => Some(format!("Streaming, {sends}")),
-        (true, None) => Some("Streaming".to_owned()),
-        (false, Some(sends)) => {
-            let mut said = sends.to_owned();
-            if let Some(first) = said.get_mut(..1) {
-                first.make_ascii_uppercase();
-            }
-            Some(said)
-        }
-        (false, None) => None,
+    if streaming {
+        return Some(format!("Streaming, {sends}"));
     }
+    let mut said = sends.to_owned();
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Some(said)
 }
 
-/// What the camera that is being sent sees.
+/// What a device paired with Apollo is doing: `sender` and `speaker` are
+/// the names of the devices that send a camera and a microphone.
+fn known_doing(
+    known: &registered::Known,
+    sender: Option<&str>,
+    speaker: Option<&str>,
+) -> Option<String> {
+    let name = Some(known.name.as_str());
+    doing(known.streaming, sender == name, speaker == name)
+}
+
+/// How soon to draw again. A camera that is being sent moves, and so does
+/// the meter of a microphone: they are shown as they come.
+const fn pace(report: &Report) -> Duration {
+    if report.camera.is_some() || report.level.is_some() { PICTURE } else { GLANCE }
+}
+
+/// The picture of a camera as it is drawn, and how many pictures had
+/// arrived when it was last drawn.
+type Preview = Option<(TextureHandle, u64)>;
+
+/// The camera that is being sent, `from` the device of that name, and what
+/// it sees where `seen` hands its last picture.
 fn camera(
     ui: &mut Ui,
-    companion: &Companion,
-    sender: Option<&str>,
-    given: apps::Given,
-    shown: &mut Option<(TextureHandle, u64)>,
+    report: &Report,
+    from: Option<&str>,
+    seen: impl FnOnce() -> Option<Arc<Seen>>,
+    shown: &mut Preview,
 ) {
     card(ui, "Camera", |ui| {
-        let report = companion.cameras().report();
-        if !report.open {
+        let Some(camera) = report.camera else {
             *shown = None;
             ui.add(
                 egui::Label::new(widgets::dim(
@@ -641,26 +662,26 @@ fn camera(
                 .wrap(),
             );
             return;
-        }
-        let from = sender.filter(|name| !name.is_empty()).unwrap_or("a device");
-        match report.size {
+        };
+        let from = from.filter(|name| !name.is_empty()).unwrap_or("a device");
+        match camera.size {
             Some((width, height)) => ui.label(format!("From {from}, {width} by {height}")),
             None => ui.label(format!("From {from}: waiting for its first picture")),
         };
         // Drawn again only when a picture arrived since.
-        if shown.as_ref().is_none_or(|(_, pictures)| *pictures != report.pictures)
-            && let Some(seen) = companion.cameras().seen()
+        if shown.as_ref().is_none_or(|(_, pictures)| *pictures != camera.pictures)
+            && let Some(seen) = seen()
         {
             let image =
                 egui::ColorImage::from_rgba_unmultiplied([seen.width, seen.height], &seen.rgba);
             match shown {
                 Some((texture, pictures)) => {
                     texture.set(image, TextureOptions::LINEAR);
-                    *pictures = report.pictures;
+                    *pictures = camera.pictures;
                 }
                 None => {
                     let texture = ui.ctx().load_texture("camera", image, TextureOptions::LINEAR);
-                    *shown = Some((texture, report.pictures));
+                    *shown = Some((texture, camera.pictures));
                 }
             }
         }
@@ -673,42 +694,40 @@ fn camera(
                 .corner_radius(theme::CONTROL_RADIUS);
             ui.add(image);
         }
-        if report.lost > 0 {
+        if camera.lost > 0 {
             ui.label(
                 widgets::dim(format!(
                     "{} pictures arrived, {} were lost",
-                    report.pictures, report.lost
+                    camera.pictures, camera.lost
                 ))
                 .size(theme::SMALL),
             );
         }
-        let said = given_said(given);
+        let said = given_said(report.given);
         ui.add(egui::Label::new(widgets::dim(said).size(theme::SMALL)).wrap());
     });
 }
 
-/// The microphone that is being sent, and where the apps of this PC hear
-/// it. Returns whether the person asked to choose where it plays, in the
-/// settings.
-fn microphone(ui: &mut Ui, companion: &Companion, voicing: &voice::Voicing) -> bool {
+/// The microphone that is being sent, `from` the device of that name, and
+/// where the apps of this PC hear it. Returns whether the person asked to
+/// choose where it plays, in the settings.
+fn microphone(ui: &mut Ui, report: &Report, from: Option<&str>) -> bool {
     let mut choose = false;
     card(ui, "Microphone", |ui| {
-        let Some(heard_as) = voicing.heard_as() else {
-            let said = no_cable(voicing.chosen().as_deref());
+        let Some(heard_as) = &report.heard_as else {
+            let said = no_cable(report.cable.as_deref());
             ui.add(egui::Label::new(RichText::new(said).color(theme::problem())).wrap());
             ui.hyperlink_to("vb-audio.com/Cable", "https://vb-audio.com/Cable/");
             choose = widgets::quiet_button(ui, "Choose where it plays").clicked();
             return;
         };
-        let report = companion.cameras().voice_report();
-        let talking = report.heard.is_some_and(|heard| heard.elapsed() < Duration::from_secs(1));
-        if report.open && talking {
-            let from = companion.speaker().filter(|name| !name.is_empty());
+        if let Some(level) = report.level {
+            let from = from.filter(|name| !name.is_empty()).unwrap_or("a device");
             ui.horizontal(|ui| {
                 dot(ui, theme::sun());
-                ui.label(format!("From {}", from.as_deref().unwrap_or("a device")));
+                ui.label(format!("From {from}"));
                 ui.add(
-                    egui::ProgressBar::new(voicing.level())
+                    egui::ProgressBar::new(f32::from(level) / 100.0)
                         .desired_width(120.0)
                         .desired_height(6.0),
                 );
@@ -725,8 +744,8 @@ fn microphone(ui: &mut Ui, companion: &Companion, voicing: &voice::Voicing) -> b
         ui.add(
             egui::Label::new(
                 widgets::dim(format!(
-                    "The apps of this PC hear it as \"{}\": choose that microphone in Teams.",
-                    heard_as
+                    "The apps of this PC hear it as \"{heard_as}\": choose that microphone in \
+                     Teams."
                 ))
                 .size(theme::SMALL),
             )
@@ -738,9 +757,8 @@ fn microphone(ui: &mut Ui, companion: &Companion, voicing: &voice::Voicing) -> b
 }
 
 /// The list to choose the sound output a device's microphone plays on.
-fn cable_picker(ui: &mut Ui, voicing: &voice::Voicing, cable: &mut Option<String>) {
+fn cable_picker(ui: &mut Ui, outputs: &[String], cable: &mut Option<String>) {
     const AUTOMATIC: &str = "Automatic: the first virtual cable Leto knows";
-    let outputs = voicing.outputs();
     ui.add_space(4.0);
     ui.label(widgets::dim("Plays on").size(theme::SMALL));
     let selected = cable.clone().unwrap_or_else(|| AUTOMATIC.to_owned());
@@ -751,7 +769,7 @@ fn cable_picker(ui: &mut Ui, voicing: &voice::Voicing, cable: &mut Option<String
             ui.set_max_width(width);
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             ui.selectable_value(cable, None, AUTOMATIC);
-            for output in &outputs {
+            for output in outputs {
                 ui.selectable_value(cable, Some(output.clone()), output).on_hover_text(output);
             }
             if let Some(gone) = cable.clone().filter(|output| !outputs.contains(output)) {
@@ -769,369 +787,6 @@ fn cable_picker(ui: &mut Ui, voicing: &voice::Voicing, cable: &mut Option<String
         )
         .wrap(),
     );
-}
-
-/// The microphone that is sent, played where the apps of this PC hear a
-/// microphone.
-mod voice {
-    use std::{
-        sync::{
-            Arc, Mutex, PoisonError,
-            atomic::{AtomicBool, AtomicU32, Ordering},
-            mpsc::{Receiver, RecvTimeoutError},
-        },
-        thread,
-        time::{Duration, Instant},
-    };
-
-    use leto_host::camera::Cameras;
-    use leto_host::voice::{Coding, Frame};
-    use leto_media::{
-        VoiceCoding,
-        cable::{self, Cable, Found},
-    };
-
-    fn coding(coding: Coding) -> VoiceCoding {
-        match coding {
-            Coding::Opus => VoiceCoding::Opus,
-            Coding::Pcm => VoiceCoding::Pcm,
-        }
-    }
-
-    /// The name of a sound output to play the microphone on, for a cable
-    /// Leto does not know and for trying this out where there is none.
-    const CABLE: &str = "LETO_CABLE";
-
-    /// How long without a frame before the meter falls back to nothing.
-    const QUIET: Duration = Duration::from_millis(200);
-
-    /// How often a virtual cable is looked for while this PC has none, or
-    /// lost the one it had: the person may be installing one.
-    const SEEK_EVERY: Duration = Duration::from_secs(5);
-
-    /// What the thread tells whoever draws.
-    #[derive(Default)]
-    struct Told {
-        /// The cable the microphone plays on, while there is one.
-        cable: Mutex<Option<Found>>,
-        /// How loud the last frame was, as the bits of an `f32`.
-        level: AtomicU32,
-        stop: AtomicBool,
-        /// The sound output the person chose for it: `None` for the first
-        /// cable Leto knows.
-        chosen: Mutex<Option<String>>,
-        /// The sound outputs of this PC, as last looked at.
-        outputs: Mutex<Vec<String>>,
-    }
-
-    impl Told {
-        fn chosen(&self) -> Option<String> {
-            self.chosen.lock().unwrap_or_else(PoisonError::into_inner).clone()
-        }
-    }
-
-    /// A thread that plays what arrives of a microphone into a virtual
-    /// cable, for as long as this lives. The PC takes a microphone while
-    /// it has such a cable.
-    pub struct Voicing {
-        told: Arc<Told>,
-    }
-
-    impl Voicing {
-        /// `chosen` is the sound output the person chose, if any.
-        pub fn start(cameras: Arc<Cameras>, chosen: Option<String>) -> Self {
-            let told = Arc::new(Told { chosen: Mutex::new(chosen), ..Told::default() });
-            let spawned = thread::Builder::new().name("microphone to apps".to_owned()).spawn({
-                let told = Arc::clone(&told);
-                move || run(&cameras, &told)
-            });
-            if let Err(error) = spawned {
-                log::warn!("no thread for the microphone: {error}");
-            }
-            Self { told }
-        }
-
-        /// The name of the microphone the apps of this PC pick, while this
-        /// PC has a cable.
-        pub fn heard_as(&self) -> Option<String> {
-            let cable = self.told.cable.lock().unwrap_or_else(PoisonError::into_inner);
-            cable.as_ref().map(|cable| cable.microphone.clone())
-        }
-
-        /// Plays on this sound output from now on, or on the first cable
-        /// Leto knows with `None`.
-        pub fn choose(&self, output: Option<&str>) {
-            let mut chosen = self.told.chosen.lock().unwrap_or_else(PoisonError::into_inner);
-            if chosen.as_deref() != output {
-                *chosen = output.map(str::to_owned);
-            }
-        }
-
-        /// The sound output the person chose for it, as last told.
-        pub fn chosen(&self) -> Option<String> {
-            self.told.chosen()
-        }
-
-        /// The sound outputs of this PC, as last looked at.
-        pub fn outputs(&self) -> Vec<String> {
-            self.told.outputs.lock().unwrap_or_else(PoisonError::into_inner).clone()
-        }
-
-        /// How loud the microphone is at this moment, from 0 to 1.
-        pub fn level(&self) -> f32 {
-            f32::from_bits(self.told.level.load(Ordering::Relaxed))
-        }
-    }
-
-    impl Drop for Voicing {
-        fn drop(&mut self) {
-            self.told.stop.store(true, Ordering::SeqCst);
-        }
-    }
-
-    fn run(cameras: &Cameras, told: &Told) {
-        let stopped = || told.stop.load(Ordering::SeqCst);
-        let tell = |cable: Option<Found>| {
-            *told.cable.lock().unwrap_or_else(PoisonError::into_inner) = cable;
-        };
-        // What was looked through the last time nothing was found, said
-        // once in the log: the names Windows gives are what tells why.
-        let mut reported: Option<(Option<String>, Vec<String>)> = None;
-        while !stopped() {
-            let outputs = leto_media::speakers();
-            *told.outputs.lock().unwrap_or_else(PoisonError::into_inner) = outputs.clone();
-            let chosen_now = told.chosen();
-            let chosen = chosen_now.clone().or_else(|| std::env::var(CABLE).ok());
-            let found = match &chosen {
-                Some(output) => cable::named(output),
-                None => cable::among(&outputs),
-            };
-            if found.is_none() {
-                let looked = (chosen.clone(), outputs.clone());
-                if reported.as_ref() != Some(&looked) {
-                    match &chosen {
-                        Some(output) => log::warn!(
-                            "no microphone for the apps of this PC: the chosen sound output \
-                             \"{output}\" is not among {outputs:?}"
-                        ),
-                        None => log::warn!(
-                            "no microphone for the apps of this PC: no virtual cable Leto \
-                             knows among the sound outputs {outputs:?}"
-                        ),
-                    }
-                    reported = Some(looked);
-                }
-            } else {
-                reported = None;
-            }
-            // Opened here: on some systems a sound output stays on the
-            // thread that opened it.
-            let opened = found.and_then(|found| match Cable::open(&found.output) {
-                Ok(cable) => Some((found, cable)),
-                Err(error) => {
-                    log::warn!("the cable for the microphone did not open: {error}");
-                    None
-                }
-            });
-            if let Some((found, mut cable)) = opened {
-                log::info!("a device's microphone plays on \"{}\"", found.output);
-                tell(Some(found));
-                // From here on the PC takes a microphone, until `frames`
-                // goes.
-                let frames = cameras.hear();
-                play(&frames, &mut cable, told);
-                tell(None);
-                told.level.store(0, Ordering::Relaxed);
-            }
-            let sought = Instant::now();
-            while !stopped() && sought.elapsed() < SEEK_EVERY && told.chosen() == chosen_now {
-                thread::sleep(QUIET);
-            }
-        }
-    }
-
-    /// Plays what arrives until the cable is gone or nobody wants it.
-    /// Another output chosen meanwhile ends it too, for that one to open.
-    fn play(frames: &Receiver<Frame>, cable: &mut Cable, told: &Told) {
-        let chosen = told.chosen();
-        while !told.stop.load(Ordering::SeqCst) && told.chosen() == chosen {
-            let loud = match frames.recv_timeout(QUIET) {
-                Ok(frame) => match cable.play(coding(frame.coding), &frame.data) {
-                    Some(loud) => loud,
-                    None => {
-                        log::warn!("the cable for the microphone is gone");
-                        return;
-                    }
-                },
-                Err(RecvTimeoutError::Timeout) => 0.0,
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-            told.level.store(loud.to_bits(), Ordering::Relaxed);
-        }
-    }
-}
-
-/// The camera that is sent, handed to the apps of this PC.
-mod apps {
-    use std::{
-        sync::{
-            Arc, Mutex, PoisonError,
-            atomic::{AtomicBool, Ordering},
-        },
-        thread,
-        time::{Duration, Instant},
-    };
-
-    use leto_host::camera::{Cameras, Seen};
-    use leto_system::vcam::{Feed, Refused};
-
-    /// How often a new picture is looked for: far more often than a
-    /// camera sends them, and next to no work when there is none.
-    const LOOK: Duration = Duration::from_millis(4);
-
-    /// How often the virtual camera is asked for again once it was refused.
-    const ASK_AGAIN: Duration = Duration::from_secs(2);
-
-    /// Whether the apps of this PC see the camera that is sent.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Given {
-        /// As the virtual camera of OBS.
-        Yes,
-        /// OBS writes to its virtual camera itself.
-        Taken,
-        /// Not on this system, or Windows refused.
-        No,
-    }
-
-    /// The thread that hands the pictures over, for as long as this lives.
-    pub struct Handing {
-        stop: Arc<AtomicBool>,
-        given: Arc<Mutex<Given>>,
-    }
-
-    impl Handing {
-        /// Starts handing what arrives in `cameras` to the virtual camera.
-        /// On its own thread: the window draws nothing while it is put
-        /// away, and the apps want their pictures all the same.
-        pub fn start(cameras: Arc<Cameras>) -> Self {
-            let stop = Arc::new(AtomicBool::new(false));
-            let given = Arc::new(Mutex::new(Given::No));
-            let handing = Self { stop: Arc::clone(&stop), given: Arc::clone(&given) };
-            let spawned = thread::Builder::new()
-                .name("camera to apps".to_owned())
-                .spawn(move || hand(&cameras, &stop, &given));
-            if let Err(error) = spawned {
-                log::warn!("the camera is not handed to the apps of this PC: {error}");
-            }
-            handing
-        }
-
-        pub fn given(&self) -> Given {
-            *self.given.lock().unwrap_or_else(PoisonError::into_inner)
-        }
-    }
-
-    impl Drop for Handing {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn hand(cameras: &Cameras, stop: &AtomicBool, given: &Mutex<Given>) {
-        let started = Instant::now();
-        let mut feed: Option<Feed> = None;
-        let mut refused: Option<Instant> = None;
-        let mut handed = 0;
-        let say = |now: Given| {
-            let mut given = given.lock().unwrap_or_else(PoisonError::into_inner);
-            if *given != now {
-                log::info!("the apps of this PC see the camera that is sent: {now:?}");
-                *given = now;
-            }
-        };
-        while !stop.load(Ordering::Relaxed) {
-            thread::sleep(LOOK);
-            let report = cameras.report();
-            if !report.open {
-                // The virtual camera shows its own card again.
-                feed = None;
-                continue;
-            }
-            if report.pictures == handed {
-                continue;
-            }
-            let Some(seen) = cameras.seen() else { continue };
-            handed = report.pictures;
-            // Even on both sides, as NV12 needs.
-            let (width, height) = (seen.width & !1, seen.height & !1);
-            let size = (width as u32, height as u32);
-            if feed.as_ref().is_some_and(|feed| feed.size() != size) {
-                feed = None;
-            }
-            if feed.is_none() && refused.is_none_or(|at| at.elapsed() >= ASK_AGAIN) {
-                let pace = report.asked.map_or(30, |(_, _, pace)| pace.max(1));
-                match Feed::open(size.0, size.1, 10_000_000 / u64::from(pace)) {
-                    Ok(opened) => {
-                        feed = Some(opened);
-                        refused = None;
-                        say(Given::Yes);
-                    }
-                    Err(why) => {
-                        refused = Some(Instant::now());
-                        say(if why == Refused::Taken { Given::Taken } else { Given::No });
-                    }
-                }
-            }
-            if let Some(feed) = &mut feed {
-                let (luma, chroma) = nv12(&seen, width, height);
-                let time = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                feed.write(&luma, &chroma, time);
-            }
-        }
-    }
-
-    /// The top left `width` by `height` of a picture, both even, as NV12:
-    /// how bright each pixel is, then the colour of every four, in the
-    /// narrow range video uses. High definition has its own weights.
-    pub fn nv12(seen: &Seen, width: usize, height: usize) -> (Vec<u8>, Vec<u8>) {
-        // Weights of red, green and blue, in 1/65536: BT.709 from 720
-        // lines up, BT.601 under. Narrow range: 16 to 235 and 16 to 240.
-        let ([yr, yg, yb], [ur, ug, ub], [vr, vg, vb]) = if height >= 720 {
-            ([11_966, 40_254, 4_064], [-6_596, -22_189, 28_784], [28_784, -26_145, -2_639])
-        } else {
-            ([16_829, 33_039, 6_416], [-9_714, -19_070, 28_784], [28_784, -24_103, -4_681])
-        };
-        let pixel = |x: usize, y: usize| {
-            let at = (y * seen.width + x) * 4;
-            let rgb = &seen.rgba[at..at + 3];
-            [i32::from(rgb[0]), i32::from(rgb[1]), i32::from(rgb[2])]
-        };
-        // Within 0 to 255 once clamped.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let byte = |value: i32| value.clamp(0, 255) as u8;
-        let mut luma = Vec::with_capacity(width * height);
-        for y in 0..height {
-            for x in 0..width {
-                let [r, g, b] = pixel(x, y);
-                luma.push(byte(16 + ((yr * r + yg * g + yb * b + 32_768) >> 16)));
-            }
-        }
-        let mut chroma = Vec::with_capacity(width * height / 2);
-        for y in (0..height).step_by(2) {
-            for x in (0..width).step_by(2) {
-                // The four pixels that share a colour, added up.
-                let mut sum = [0; 3];
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let [r, g, b] = pixel(x + dx, y + dy);
-                    sum = [sum[0] + r, sum[1] + g, sum[2] + b];
-                }
-                let [r, g, b] = sum;
-                chroma.push(byte(128 + ((ur * r + ug * g + ub * b + 131_072) >> 18)));
-                chroma.push(byte(128 + ((vr * r + vg * g + vb * b + 131_072) >> 18)));
-            }
-        }
-        (luma, chroma)
-    }
 }
 
 /// A group of things, under its name.
@@ -1243,28 +898,5 @@ mod tests {
         assert!(!is_here("192.0.2.1"));
         assert!(!is_here("127.0.0.1"));
         assert!(!is_here("armand-desktop"));
-    }
-
-    #[test]
-    fn a_picture_becomes_nv12_in_the_narrow_range() {
-        use leto_host::camera::Seen;
-
-        // White, black, red and grey, two pixels wide and two high each.
-        let colours = [[255, 255, 255], [0, 0, 0], [255, 0, 0], [128, 128, 128]];
-        let mut rgba = Vec::new();
-        for _row in 0..2 {
-            for colour in colours {
-                for _ in 0..2 {
-                    rgba.extend_from_slice(&[colour[0], colour[1], colour[2], 255]);
-                }
-            }
-        }
-        let seen = Seen { width: 8, height: 2, rgba };
-        let (luma, chroma) = apps::nv12(&seen, 8, 2);
-        assert_eq!(luma.len(), 16);
-        assert_eq!(chroma.len(), 8);
-        // BT.601, as for every picture under 720 lines.
-        assert_eq!(&luma[..8], &[235, 235, 16, 16, 81, 81, 126, 126]);
-        assert_eq!(chroma, [128, 128, 128, 128, 90, 240, 128, 128]);
     }
 }

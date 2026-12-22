@@ -49,7 +49,7 @@ fn free_port() -> u16 {
         let port = *next;
         *next += 64;
         let free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
-        if free(port) && free(port - 5) && free(port + 21) {
+        if free(port) && free(port - 5) && free(port + 13) && free(port + 21) {
             return port;
         }
     }
@@ -149,6 +149,12 @@ fn the_app_pairs_renames_and_forgets_a_device_of_a_host_apart_from_it() {
     assert_eq!(now.devices.len(), 1);
     assert_eq!((now.devices[0].name.as_str(), now.devices[0].streaming), ("Salon", false));
     let key = now.devices[0].key.clone();
+
+    // The output for its microphone, as the person chose it in the app.
+    let plays_on = || running(&link).received.expect("it takes a camera").cable;
+    assert_eq!(plays_on(), None);
+    link.choose_cable(Some("CABLE Input")).unwrap();
+    assert_eq!(plays_on().as_deref(), Some("CABLE Input"));
 
     // Renamed, then forgotten.
     assert!(link.rename(&key, "Bureau").unwrap());

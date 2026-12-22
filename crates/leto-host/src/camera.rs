@@ -327,7 +327,7 @@ impl Cameras {
 
     /// `device` says that it stopped sending what the key of this number
     /// sealed, or whatever it sends. What was agreed since stays.
-    fn close(&self, device: &[u8], key_id: Option<u32>) {
+    pub(crate) fn close(&self, device: &[u8], key_id: Option<u32>) {
         let mut state = self.state();
         let meant = state.receiving.as_ref().is_some_and(|receiving| {
             receiving.device == device && key_id.is_none_or(|id| id == receiving.key_id)

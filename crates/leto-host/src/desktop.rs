@@ -9,7 +9,9 @@
 //! in a folder, and announces itself on the network as hosts do.
 //!
 //! The keyboard and the mouse of a device become the PC's own, and its
-//! gamepads are plugged into the PC ([`Controlled`]).
+//! gamepads are plugged into the PC ([`Controlled`]). Its camera and its
+//! microphone are handed to the apps of the PC
+//! ([`received`](crate::received)).
 //!
 //! Only Windows captures its screen and its sound, lets its keyboard and
 //! mouse be moved and has gamepads plugged, for now. What a shared PC does
@@ -17,8 +19,8 @@
 //! are those of [`apps`].
 
 use std::{
-    io,
-    path::Path,
+    fs, io,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
@@ -36,6 +38,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use crate::apps;
 use crate::files::FilesTo;
 use crate::invite;
+use crate::received::{Received, Report};
 use crate::server::{
     Card, Clipboard, Host, Options, Tune,
     source::{
@@ -54,6 +57,15 @@ pub use crate::apps::DESKTOP;
 
 /// How long a device may wait for its PIN to be typed on the PC.
 const PIN_PATIENCE: Duration = Duration::from_secs(300);
+
+/// The largest picture of a device's camera this PC takes, as beside an
+/// Apollo.
+const LARGEST_CAMERA: (u32, u32) = (1920, 1080);
+
+/// The file, beside what the host keeps, with the sound output the person
+/// chose for a device's microphone: the host of the service plays on it
+/// before the app is ever opened.
+const CABLE: &str = "microphone-output.txt";
 
 /// How often a screen that could not be captured is tried again: while
 /// Windows asks for a password or for an administrator, it hands nothing
@@ -304,10 +316,10 @@ pub fn options(
         encrypt_rtsp: true,
         encrypt_video: true,
         permissions: None,
-        // The microphone and the camera of a device stay with the
-        // companion for now, beside Apollo.
+        // The microphone is asked for on Leto's API, like the camera, and
+        // not inside the stream: see `Received`.
         microphone: false,
-        camera: None,
+        camera: Some(LARGEST_CAMERA),
         // On the desktop of the person signed in, from any paired device.
         files: Some(sharing.files.clone()),
         encodes,
@@ -376,6 +388,11 @@ fn new_id() -> io::Result<String> {
 
 /// This PC, shared by Leto itself, for as long as this lives.
 pub struct Shared {
+    /// The camera and the microphone of a device, on their way to the apps
+    /// of this PC. Goes before the host does.
+    received: Option<Received>,
+    /// The folder of what the host keeps.
+    folder: PathBuf,
     host: Host,
     name: String,
     encodes: Codecs,
@@ -422,13 +439,21 @@ impl Shared {
         controls: Option<Arc<dyn Controls>>,
     ) -> io::Result<Self> {
         let host = Host::start(options(folder, sharing, encodes, screen, sound, controls)?)?;
+        let received = host.cameras().map(|cameras| Received::start(cameras, kept_cable(folder)));
         let announced = sharing.announce.then(|| announce(&sharing.name, host.port())).flatten();
         log::info!(
             "this PC is shared by Leto itself as \"{}\" on port {}, encoding {encodes:?}",
             sharing.name,
             host.port()
         );
-        Ok(Self { host, name: sharing.name.clone(), encodes, _announced: announced })
+        Ok(Self {
+            received,
+            folder: folder.to_owned(),
+            host,
+            name: sharing.name.clone(),
+            encodes,
+            _announced: announced,
+        })
     }
 
     /// The host that answers the devices: its PIN, its paired devices, its
@@ -457,6 +482,30 @@ impl Shared {
         Ok(invitation)
     }
 
+    /// What arrives of the camera and the microphone of a device. `None`
+    /// when the port they come to was taken: this PC takes neither then.
+    pub fn received(&self) -> Option<Report> {
+        let (received, cameras) = (self.received.as_ref()?, self.host.cameras()?);
+        Some(received.report(cameras))
+    }
+
+    /// Plays a device's microphone on this sound output from now on, or on
+    /// the first virtual cable Leto knows with `None`, and remembers it.
+    pub fn choose_cable(&self, output: Option<&str>) {
+        let Some(received) = &self.received else { return };
+        if kept_cable(&self.folder).as_deref() != output {
+            let kept = self.folder.join(CABLE);
+            let done = match output {
+                Some(output) => fs::write(&kept, output),
+                None => fs::remove_file(&kept),
+            };
+            if let Err(error) = done {
+                log::warn!("the output for the microphone is not remembered: {error}");
+            }
+        }
+        received.choose_cable(output);
+    }
+
     /// The name devices see.
     pub fn name(&self) -> &str {
         &self.name
@@ -466,6 +515,12 @@ impl Shared {
     pub fn encodes(&self) -> Codecs {
         self.encodes
     }
+}
+
+/// The sound output chosen for a device's microphone, as kept in `folder`.
+fn kept_cable(folder: &Path) -> Option<String> {
+    let kept = fs::read_to_string(folder.join(CABLE)).ok()?;
+    Some(kept.trim().to_owned()).filter(|output| !output.is_empty())
 }
 
 /// Shares this PC as [`Shared::start`] does. With `LETO_HOST_SCREEN=card`

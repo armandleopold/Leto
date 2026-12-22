@@ -298,6 +298,15 @@ Progress:
   the sound, the keyboard and mouse of a real PC and a gamepad plugged
   through the driver were never run. See
   [architecture.md](architecture.md#a-pc-shared-by-leto-itself).
+- Done: Leto's own host takes the camera and the microphone of a device, as
+  the companion does and with the same code (`leto_host::received`): on
+  Leto's API, thirteen ports above its own, from every paired device. The
+  camera goes to OBS's virtual camera and the microphone to a virtual
+  cable, whether the host runs in the app or in Leto's service, and "This
+  PC" shows both. The output chosen for the microphone is kept beside the
+  host, for the service to use before the app is opened. Checked in the
+  container from one Leto to another, both ways of running the host: never
+  run on Windows, where the service hands them over as the system.
 - Done: the apps of the PC, with their covers. Where an Apollo or a
   Sunshine is installed, Leto's own host offers the apps its owner set up
   there (`apps.json`) with the same covers, and otherwise the desktop and

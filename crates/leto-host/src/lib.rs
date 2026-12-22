@@ -19,6 +19,8 @@
 //!   starting one runs on the PC.
 //! - [`desktop`] is that host with the screen of this PC and what it plays:
 //!   a PC shared by Leto itself, being tried beside Apollo.
+//! - [`received`] hands the camera and the microphone that arrive to the
+//!   apps of the PC, beside an Apollo and without.
 //! - [`files`] puts the files a device sends on that PC's desktop.
 //! - [`service`] runs that host apart from the app, as Windows' service
 //!   does from the moment the PC starts, and [`link`] is what the app says
@@ -34,6 +36,7 @@ pub mod files;
 pub mod invite;
 pub mod link;
 pub mod pages;
+pub mod received;
 pub mod server;
 pub mod service;
 

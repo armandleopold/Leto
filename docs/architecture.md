@@ -703,8 +703,9 @@ samples as `opus-decoder`.
 The camera of the device that watches is meant to appear on the PC as a
 webcam: see [return-channel.md](return-channel.md). What exists is the side
 of the device: capturing it, showing it to the person, and sending it to a PC
-that takes one. No Sunshine or Apollo does, and Leto's own host is not written
-yet, so the only PC that takes it today is the stand-in host of the tests.
+that takes one. No Sunshine or Apollo does. Leto on the PC does, beside an
+Apollo and when it streams the PC itself, and hands it to the apps there
+(`leto_host::received`).
 
 - **A section of its own.** "Camera & microphone", in the settings, which
   the camera's button on the list of PCs opens, shows what the camera sees
@@ -1418,12 +1419,12 @@ What it does not do yet:
 - Capture the screens Windows keeps to itself, where it asks for a password
   or for an administrator, unless Leto's service streams the PC: the last
   picture stays, and the screen is asked for again every second.
-- Make a screen for a device, start apps, take a microphone or a camera
-  (the companion still does, beside Apollo), HDR, surround sound, or
-  more than the main screen.
+- Make a screen for a device, HDR, surround sound, or more than the main
+  screen.
 - Let a device do less than everything. Apollo grants what a device may
   see, hear and control one by one; here a paired device sees the screen,
-  hears the PC and uses its keyboard, its mouse and its gamepads.
+  hears the PC, uses its keyboard, its mouse and its gamepads, and sends it
+  its camera, its microphone and files.
 
 Of all this, the pipeline runs what needs no card of a maker: on Windows'
 card made of software, a screen is drawn as brightness and colours and

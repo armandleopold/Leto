@@ -1,7 +1,9 @@
 # The return channel: microphone and camera, from client to host
 
-Status: **design draft** for the host side, of which nothing exists yet. The
-client side is there:
+Status: the host side is there, in the companion beside an Apollo and in
+Leto's own host, but for a camera and a microphone under Leto's own name
+(see [below](#companion-mode-the-return-channel-next-to-apollo)). So is the
+client side:
 
 - the microphone, in the desktop app and the web client (see
   [architecture.md](architecture.md#the-microphone)): an existing protocol,
@@ -12,8 +14,7 @@ client side is there:
   (`leto-return`). The web client encodes its camera and hands the pictures
   to its bridge, which speaks that protocol for it.
 
-No Sunshine or Apollo takes a camera, so until Leto's host exists the camera
-of a device reaches the stand-in host and nothing else.
+No Sunshine or Apollo takes a camera: it takes Leto on the PC.
 
 ## Goal
 
@@ -110,8 +111,8 @@ come from a driver. Options:
 | VB-CABLE or another virtual cable | Separate installer | Works the same way: write to its playback side, apps record from its capture side |
 | A Leto audio driver | Shipped with Leto | Best experience, but a kernel driver needs an EV certificate and Microsoft attestation signing |
 
-Version 1, in the companion: the app decodes Opus and plays the voice on the
-output side of a virtual cable (`leto_media::cable`). It finds VB-CABLE
+Version 1, in the companion and in Leto's own host: Leto decodes Opus and
+plays the voice on the output side of a virtual cable (`leto_media::cable`). It finds VB-CABLE
 ("CABLE Input") and Steam Streaming Microphone by name, looks again every
 five seconds while there is none, and "This PC" says what to install and
 which microphone to pick in the apps of the PC. A PC without a cable takes no
@@ -288,7 +289,7 @@ This is the riskiest piece of the whole return channel: a custom media source
 is unusual code, it runs inside a Windows service, and it has to be written
 with `unsafe` COM calls. It gets its own crate and an early prototype.
 
-Until that exists, the app borrows the camera OBS Studio installs: it writes
+Until that exists, Leto borrows the camera OBS Studio installs: it writes
 the decoded pictures, as NV12, in the shared memory OBS's own virtual camera
 reads (`OBSVirtualCamVideo`, `leto-system::vcam`). Apps then see them as "OBS
 Virtual Camera". It needs OBS installed, and only one program can feed that
@@ -385,7 +386,8 @@ two virtual devices.
   writing: the list of paired client certificates (`sunshine_state.json`) and
   the host certificate and key (`credentials/`). It can then present the same
   identity as Apollo and accept exactly the devices Apollo has paired.
-- When the Leto host is complete, the companion's code is simply part of it.
+- Leto's own host answers the same API with the same code, thirteen ports
+  above its own (48102), from every device paired with it.
 
 The companion exists for the camera: the crate `leto-host`, which the Leto
 app runs from its "This PC" screen, and `leto-cli companion` without a
@@ -414,7 +416,7 @@ window. Where it had to choose:
 | Client | Sunshine, stock Apollo | Apollo with the microphone patch | Apollo + Leto companion | Leto host |
 |---|---|---|---|---|
 | Moonlight, Artemis | Stream | Stream | Stream | Stream |
-| Super Artemis | Stream | Stream + microphone | Stream | Stream + microphone |
+| Super Artemis | Stream | Stream + microphone | Stream | Stream (the microphone inside the session is not taken yet) |
 | Leto | Stream | Stream + microphone | Stream + microphone + camera | Stream + microphone + camera, files |
 
 ## Permissions and privacy
