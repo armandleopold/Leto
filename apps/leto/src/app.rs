@@ -478,6 +478,7 @@ impl LetoApp {
 
 impl eframe::App for LetoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        theme::hear(raw_input);
         // A text field chosen, with a remote or a finger, shows the keyboard
         // on the screen where the system has one, and puts it away once it
         // is left.

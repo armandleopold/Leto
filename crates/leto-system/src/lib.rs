@@ -6,7 +6,8 @@
 //! and which packets go first there, and waiting for
 //! one that comes. On a PC that is shared, its keyboard and its
 //! mouse moved for a device, and the service of Windows that shares it
-//! before anyone signs in. On Android, the clipboard.
+//! before anyone signs in. Whether apps are to be light or dark. On
+//! Android, the clipboard.
 //!
 //! Only Windows is asked for the rest for now. Elsewhere these find nothing, and a stream
 //! gets the keys its window gets.
@@ -39,6 +40,7 @@ pub mod input_desktop;
 pub mod instance;
 pub mod keyboard;
 pub mod link;
+pub mod look;
 #[cfg(target_os = "android")]
 pub mod opus;
 pub mod orientation;
