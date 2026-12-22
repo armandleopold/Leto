@@ -918,3 +918,21 @@ fn web_state() {
         ],
     );
 }
+
+#[test]
+fn leto_pace() {
+    test_packet(
+        PacketDirection::ServerBound,
+        sunshine_gen_7_enc_config(),
+        ControlPacket::LetoPace {
+            kbps: 12_000,
+            spread: true,
+        },
+        &[
+            0x01, 0x4C, // ty
+            5, 0, // len
+            0xE0, 0x2E, 0, 0, // kbps
+            1, // spread
+        ],
+    );
+}

@@ -76,6 +76,13 @@ Progress:
   buttons and wheel, gamepad
   buttons, silence in the background and statistics. Leto keeps them. See
   [architecture.md](architecture.md#a-stream).
+- Done: a bit rate that follows the network ("Adaptive bitrate", on by
+  default), by the kind of link, its speed and how steady it is, and input
+  sent before sound and sound before pictures. With Leto's own host the rate
+  changes while the stream plays. Sunshine and Apollo cannot, and get a
+  careful start. Tested against the stand-in host losing packets, never on a
+  real Wi-Fi or mobile network, nor on a real graphics card. See
+  [architecture.md](architecture.md#a-bit-rate-that-follows-the-network).
 - Being tried: on Windows, a picture decoded on the graphics card stays
   there until the window draws it, instead of coming through memory. Behind
   a setting under Advanced, off by default, and never run on a real graphics

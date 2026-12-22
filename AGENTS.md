@@ -60,6 +60,10 @@ shares the PC's: `clipboard` shows what is on it, and `clipboard <text>`
 copies text there, as if copied on the PC. With `--apollo` only as far as
 the device is allowed, as on Apollo, which `allow` does.
 
+Type `lose 20` to lose that many of a hundred video packets, as a poor
+network does (`lose 0` stops), and `rate` to see the bit rate the stream is
+at: with "Adaptive bitrate" on, the client brings it down.
+
 With `--clear-pictures` it does not offer to encrypt its pictures, like a
 Sunshine or an Apollo on a local network as they are installed: the padlock
 of the stream's bar is open, and the log says so.
@@ -329,8 +333,11 @@ those notes, builds Windows, Linux, macOS, the web client and the Android APK
   goes in `backend/`, and `ui/` only draws. See `docs/architecture.md`.
 - What the app asks of the operating system beyond what egui does (the
   keyboard below the window, the mode of a screen) goes in `leto-system`,
-  and the app asks for it through `window.rs`. The engine asks it for one
-  thing, a clock that counts finely while a stream runs.
+  and the app asks for it through `window.rs`. The engine asks it for a
+  clock that counts finely while a stream runs, for the link a PC is reached
+  over (`link`), and to mark packets so that input goes before sound and
+  sound before pictures (`priority`). A socket of a stream that is added
+  gets its class there.
 - `leto-client` hands a stream over still encoded and `leto-media` decodes
   it. Neither depends on the other, outside the tests of `leto-client`: the
   app's backend joins them. The camera goes the other way under the same

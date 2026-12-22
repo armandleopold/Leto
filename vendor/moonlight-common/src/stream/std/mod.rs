@@ -2,7 +2,7 @@ use sans_io_time::Instant as SInstant;
 use std::{
     any::Any,
     io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{TcpStream, ToSocketAddrs, UdpSocket},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -260,6 +260,16 @@ impl MoonlightStream {
         info!("started moonlight stream");
 
         Ok(Self { inner })
+    }
+
+    /// Leto: the sockets of the control stream and of the microphone, for a
+    /// system that is told which of a program's data goes first.
+    pub fn urgent_sockets(&self) -> (&UdpSocket, Option<&UdpSocket>) {
+        let streams = &self.inner.streams;
+        (
+            streams.control.socket(),
+            streams.foundation_mic.as_ref().map(SyncUdpDriver::socket),
+        )
     }
 
     /// Leto: what arrived of the video so far.

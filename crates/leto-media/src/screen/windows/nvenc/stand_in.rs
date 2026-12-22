@@ -58,6 +58,8 @@ pub struct Plan {
     pub room: bool,
     /// It packs H.264 the tighter way.
     pub cabac: bool,
+    /// It takes another rate while it encodes.
+    pub rates: bool,
     /// It says when a picture is encoded.
     pub signals: bool,
     /// The picture, counted from none, it never says is encoded.
@@ -76,6 +78,7 @@ impl Plan {
         largest: (8192, 8192),
         room: true,
         cabac: true,
+        rates: true,
         signals: true,
         late: None,
         empty: None,
@@ -126,6 +129,9 @@ pub struct Told {
     pub wrong: Vec<String>,
     pub started: Option<Rc<Started>>,
     pub given: Vec<Given>,
+    /// The rates it was told after it was started, in bits a second, each
+    /// with the room for bits that came with it.
+    pub rates: Vec<(u32, u32)>,
 }
 
 /// One session, and what the encoder holds of it.
@@ -208,7 +214,13 @@ thread_local! {
     static DRIVER: RefCell<Driver> = const {
         RefCell::new(Driver {
             plan: Plan::WORKS,
-            told: Told { calls: Vec::new(), wrong: Vec::new(), started: None, given: Vec::new() },
+            told: Told {
+                calls: Vec::new(),
+                wrong: Vec::new(),
+                started: None,
+                given: Vec::new(),
+                rates: Vec::new(),
+            },
             sessions: Vec::new(),
         })
     };
@@ -282,6 +294,7 @@ fn list() -> Box<api::NV_ENCODE_API_FUNCTION_LIST> {
     calls.nvEncGetEncodeCaps = Some(can);
     calls.nvEncGetEncodePresetConfigEx = Some(proposed);
     calls.nvEncInitializeEncoder = Some(start);
+    calls.nvEncReconfigureEncoder = Some(again);
     calls.nvEncRegisterAsyncEvent = Some(signal);
     calls.nvEncUnregisterAsyncEvent = Some(no_signal);
     calls.nvEncCreateBitstreamBuffer = Some(output);
@@ -326,6 +339,7 @@ enum Of {
     Preset,
     Config,
     Start,
+    Again,
     Event,
     Output,
     Shown,
@@ -340,6 +354,7 @@ const fn starts_with(words: u32, of: Of) -> u32 {
         Of::Preset => (0xF004_000B, 0xF004_000C),
         Of::Config => (0xF007_000B, 0xF008_000C),
         Of::Start => (0xF005_000B, 0xF005_000C),
+        Of::Again => (0xF001_000B, 0xF001_000C),
         Of::Shown => (0x7003_000B, 0x7004_000C),
         Of::Mapped => (0x7004_000B, 0x7004_000C),
         Of::Picture => (0xF004_000B, 0xF006_000C),
@@ -541,6 +556,7 @@ unsafe extern "C" fn can(
             api::NV_ENC_CAPS_HEIGHT_MAX => plan.largest.1,
             api::NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE => i32::from(plan.room),
             api::NV_ENC_CAPS_SUPPORT_CABAC => i32::from(plan.cabac),
+            api::NV_ENC_CAPS_SUPPORT_DYN_BITRATE_CHANGE => i32::from(plan.rates),
             api::NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT => i32::from(plan.signals),
             other => {
                 told.wrong.push(format!("asked whether it can do {other}, which it knows not"));
@@ -677,6 +693,73 @@ unsafe extern "C" fn start(
             decides: asked.enablePTD == 1,
             config,
         }));
+        Ok(())
+    })
+}
+
+unsafe extern "C" fn again(
+    session: *mut c_void,
+    asked: *mut api::NV_ENC_RECONFIGURE_PARAMS,
+) -> api::NVENCSTATUS {
+    answer("nvEncReconfigureEncoder", |plan, told, sessions| {
+        let session = of(sessions, told, session)?;
+        // SAFETY: the encoder's own structure.
+        let asked = unsafe { &*asked };
+        let start = &asked.reInitEncodeParams;
+        hold!(
+            told,
+            session.started && plan.rates,
+            "an encoder told another rate that is not started, or cannot take one"
+        );
+        hold!(
+            told,
+            session.waiting.is_empty() && !session.locked,
+            "an encoder told another rate while it has a picture"
+        );
+        hold!(
+            told,
+            asked.version == starts_with(session.words, Of::Again)
+                && start.version == starts_with(session.words, Of::Start),
+            "another rate told with structures that start with {:#x} and {:#x}",
+            asked.version,
+            start.version
+        );
+        hold!(
+            told,
+            asked.resetEncoder() == 0 && asked.forceIDR() == 0,
+            "another rate that costs a whole picture"
+        );
+        let Some(started) = told.started.clone() else {
+            return Err(api::NV_ENC_ERR_INVALID_CALL);
+        };
+        // The header: what a session was started with may not change, but
+        // for a few settings, of which the rate is one.
+        hold!(
+            told,
+            start.encodeGUID == started.codec
+                && start.presetGUID == started.preset
+                && start.tuningInfo == started.tuning
+                && (start.encodeWidth, start.encodeHeight) == started.size
+                && (start.darWidth, start.darHeight) == started.shape
+                && (start.frameRateNum, start.frameRateDen) == started.rate
+                && (start.enableEncodeAsync == 1) == started.signals
+                && (start.enablePTD == 1) == started.decides,
+            "an encoder told something else than another rate"
+        );
+        hold!(told, !start.encodeConfig.is_null(), "another rate with no settings");
+        // SAFETY: the settings the encoder points at, which it keeps until
+        // this call returns.
+        let config = unsafe { &*start.encodeConfig };
+        hold!(
+            told,
+            config.version == starts_with(session.words, Of::Config)
+                && config.gopLength == started.config.gopLength
+                && config.frameIntervalP == started.config.frameIntervalP
+                && config.rcParams.rateControlMode == started.config.rcParams.rateControlMode
+                && config.rcParams.averageBitRate > 0,
+            "other settings than another rate"
+        );
+        told.rates.push((config.rcParams.averageBitRate, config.rcParams.vbvBufferSize));
         Ok(())
     })
 }

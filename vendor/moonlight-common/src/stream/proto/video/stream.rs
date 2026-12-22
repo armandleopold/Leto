@@ -54,6 +54,11 @@ pub struct VideoArrivals {
     /// How many times the host was asked for a keyframe because no picture
     /// came in time.
     pub keyframes_asked: u64,
+    /// Packets that never came, by the numbers of those that did. One that
+    /// comes late counts as missing until it is there.
+    pub missing: u64,
+    /// What came from the host, in bytes.
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -128,7 +133,10 @@ impl VideoStream {
 
     /// Leto: what arrived so far.
     pub fn arrivals(&self) -> VideoArrivals {
-        self.arrivals
+        VideoArrivals {
+            missing: self.depayloader.missing(),
+            ..self.arrivals
+        }
     }
 
     fn do_idr_request(&mut self) -> Result<(), Error> {
@@ -294,6 +302,7 @@ impl UdpStream for VideoStream {
             self.first_packet = Some(now);
         }
         self.arrivals.packets += 1;
+        self.arrivals.bytes += receive.data.len() as u64;
 
         self.depayloader.handle_packet(receive.data)?;
 

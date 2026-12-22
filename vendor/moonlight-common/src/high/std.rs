@@ -192,6 +192,12 @@ where
         self.server_info(|info| info.leto_clipboard)
     }
 
+    /// Leto: whether the host is Leto's own and changes the bit rate of a
+    /// stream while it plays.
+    pub fn changes_bitrate(&self) -> Result<bool, Error> {
+        self.server_info(|info| info.leto_bitrate)
+    }
+
     pub fn host_name(&self) -> Result<String, Error> {
         self.server_info(|info| info.host_name.clone())
     }

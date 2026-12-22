@@ -100,6 +100,11 @@ where
         f(&mut guard)
     }
 
+    /// Leto: the socket the stream goes through.
+    pub fn socket(&self) -> &UdpSocket {
+        &self.socket
+    }
+
     pub fn run(&self) -> Result<(), Error> {
         if self.is_stopped() {
             return Ok(());

@@ -19,6 +19,7 @@
 //! It does not compile for the web: browsers have no sockets. The web client
 //! reaches hosts through a bridge instead.
 
+mod adaptive;
 mod camera;
 mod describe;
 pub mod discovery;
@@ -34,7 +35,7 @@ pub mod wake;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt, io,
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr, ToSocketAddrs as _},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
@@ -42,7 +43,6 @@ use std::{
 };
 
 pub use camera::{CameraLink, CameraRefusal, CameraSettings, ReturnOffer, VoiceLink};
-use leto_core::model::{DEFAULT_HOST_PORT, LETO_HOST_PORT};
 pub use leto_core::{
     engine::{self, StartStep},
     input,
@@ -51,6 +51,10 @@ pub use leto_core::{
         AppSummary, Encrypted, HostId, HostKind, HostSummary, Pin, Reachability, TunnelSummary,
         VoiceCoding, join_address, parse_address,
     },
+};
+use leto_core::{
+    engine::{Link, LinkKind},
+    model::{DEFAULT_HOST_PORT, LETO_HOST_PORT},
 };
 use moonlight_common::{
     AppId, ServerState, ServerType,
@@ -120,6 +124,12 @@ const FILES_PATIENCE: Duration = Duration::from_secs(30);
 /// The largest video packet through the tunnel, which must carry it whole
 /// with its own headers: what Moonlight uses for a PC far away.
 const TUNNEL_PACKET: u32 = 1024;
+/// How long Leto counts on what the way to a PC carried: networks change
+/// with the hour.
+const CARRIED_FOR: Duration = Duration::from_secs(3600);
+/// Where to look for the way out when a PC is behind Leto's tunnel, whose
+/// other end only the tunnel knows. Nothing is sent there.
+const FAR_AWAY: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 type ProtocolError = moonlight_common::error::Error;
 
 /// What can go wrong, in words meant for the person using Leto.
@@ -292,6 +302,9 @@ pub struct Client {
     /// When Leto last looked for PCs inside its tunnel, by the port it
     /// knocked at.
     tunnel_searched: Mutex<HashMap<u16, Instant>>,
+    /// The bit rate that got through to each PC lately, by the kind of
+    /// link, and when: where the next stream starts.
+    carried: Mutex<HashMap<(HostId, LinkKind), (u32, Instant)>>,
 }
 
 impl Client {
@@ -371,6 +384,7 @@ impl Client {
             names_asked: Mutex::new(None),
             looked_around: Mutex::new(BTreeSet::new()),
             tunnel_searched: Mutex::new(HashMap::new()),
+            carried: Mutex::new(HashMap::new()),
         })
     }
 
@@ -879,6 +893,47 @@ impl Client {
         self.play_told(id, app, settings, video, audio, ended, &mut |_| {})
     }
 
+    /// The way from this device to a host, as it is now: which link it
+    /// starts with, and whether the host is far away.
+    pub(crate) fn way_to(&self, id: &HostId) -> adaptive::Way {
+        let (address, port, door, near) = {
+            let hosts = self.lock();
+            let Some(entry) = hosts.get(id) else {
+                return adaptive::Way { link: Link::default(), distant: false };
+            };
+            let summary = &entry.summary;
+            (summary.address.clone(), summary.port, entry.door.is_some(), summary.lan)
+        };
+        let address = if door {
+            FAR_AWAY
+        } else {
+            // A name is looked up, which the system remembers.
+            (address.as_str(), port)
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut found| found.next())
+                .map_or(FAR_AWAY, |found| found.ip())
+        };
+        adaptive::Way {
+            link: leto_system::link::towards(address),
+            distant: !near && !address.is_loopback(),
+        }
+    }
+
+    /// The bit rate that got through to a host lately over a link of this
+    /// kind.
+    pub(crate) fn carried(&self, id: &HostId, kind: LinkKind) -> Option<u32> {
+        let carried = self.carried.lock().unwrap_or_else(PoisonError::into_inner);
+        let (kbps, when) = carried.get(&(id.clone(), kind))?;
+        (when.elapsed() < CARRIED_FOR).then_some(*kbps)
+    }
+
+    /// Notes that a stream from this host goes on at `kbps`.
+    pub(crate) fn carries(&self, id: &HostId, kind: LinkKind, kbps: u32) {
+        let mut carried = self.carried.lock().unwrap_or_else(PoisonError::into_inner);
+        carried.insert((id.clone(), kind), (kbps, Instant::now()));
+    }
+
     /// [`Client::play`], telling `step` what the stream waits for as it
     /// gets there, for the person who waits with it.
     #[allow(clippy::too_many_arguments)]
@@ -901,6 +956,7 @@ impl Client {
         // A host runs one app at a time. Resuming would show the other one.
         handle.update()?;
         let answered = asked.elapsed();
+        let steered = handle.changes_bitrate()?;
         let running = handle.current_game()?;
         if running != 0 && running != app {
             return Err(Error::OtherAppRunning);
@@ -984,7 +1040,7 @@ impl Client {
         };
         let ended = move |reason| ended(witness.confirm(reason));
         let connecting = Instant::now();
-        let session = Session::connect(config, protocol, video, audio, ended)?;
+        let session = Session::connect(config, protocol, video, audio, ended, steered)?;
         log::info!(
             "the stream connected {} ms after it was asked for: the PC answered in {} ms, {} \
              the app in {} ms, and the stream opened in {} ms",

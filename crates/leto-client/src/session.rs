@@ -6,6 +6,8 @@
 //! command line counts them, the app shows and plays them.
 
 use std::{
+    iter,
+    net::IpAddr,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -19,6 +21,7 @@ use leto_core::{
     input::{GamepadButtons, GamepadKind, Input, InputAllowed, MouseButton},
     model::Encrypted,
 };
+use leto_system::priority::{self, Class, Marked};
 use moonlight_common::{
     error::Error as ProtocolError,
     http::server_info::ApolloPermissions,
@@ -325,6 +328,10 @@ pub struct Session {
     sideways_wheel: bool,
     /// The host takes the microphone of this device.
     microphone: bool,
+    /// The host changes the bit rate while the stream plays.
+    steered: bool,
+    /// What this device sends goes before anything else on the way.
+    _first: Vec<Marked>,
     /// The stream waits a few milliseconds at a time, in the engine, in the
     /// decoders and in the sound: the system counts them finely meanwhile.
     _clock: leto_system::clock::Fine,
@@ -338,6 +345,7 @@ impl Session {
         video: impl VideoSink,
         audio: impl AudioSink,
         ended: impl FnOnce(Ended) + Send + 'static,
+        steered: bool,
     ) -> Result<Self, moonlight_common::error::Error> {
         // Before the first wait of the stream.
         let clock = leto_system::clock::fine();
@@ -349,6 +357,7 @@ impl Session {
         let microphone = config.foundation_enable_mic;
 
         let formats = settings.supported_video_formats;
+        let host: Option<IpAddr> = config.address.parse().ok();
         let stream = MoonlightStream::connect(
             config,
             settings,
@@ -370,8 +379,25 @@ impl Session {
         if control.keyframe_wanted_early.swap(false, Ordering::SeqCst) {
             control.request_keyframe();
         }
-        let session =
-            Self { stream, leaving, input_allowed, sideways_wheel, microphone, _clock: clock };
+        // Keys and the mouse first, then the voice: this device sends
+        // nothing else on a stream.
+        let (input, voice) = stream.urgent_sockets();
+        let first = host.map_or_else(Vec::new, |host| {
+            iter::once((input, Class::Input))
+                .chain(voice.map(|voice| (voice, Class::Sound)))
+                .map(|(socket, class)| priority::mark(socket, host, class))
+                .collect()
+        });
+        let session = Self {
+            stream,
+            leaving,
+            input_allowed,
+            sideways_wheel,
+            microphone,
+            steered,
+            _first: first,
+            _clock: clock,
+        };
         // Said every time: a stream that comes back may come back another
         // way. Leto asked for everything, and the PC decides what it offers.
         let encrypted = session.encrypted();
@@ -399,6 +425,28 @@ impl Session {
             packets: arrivals.packets,
             pictures: arrivals.pictures,
             keyframes_asked: arrivals.keyframes_asked,
+            missing: arrivals.missing,
+            bytes: arrivals.bytes,
+        }
+    }
+
+    /// Whether the PC changes the bit rate while the stream plays: Leto's
+    /// own host does, Sunshine and Apollo do not.
+    pub fn steered(&self) -> bool {
+        self.steered
+    }
+
+    /// Asks the PC to keep the stream to `kbps` kilobits per second from
+    /// now on, and to send each picture a few packets at a time when
+    /// `spread`, for the sound and the input to get through between them.
+    /// Does not wait. A PC that is not [steered](Self::steered) is not
+    /// asked.
+    pub fn set_bitrate(&self, kbps: u32, spread: bool) {
+        if !self.steered {
+            return;
+        }
+        if let Err(error) = self.stream.send_input_raw(ControlPacket::LetoPace { kbps, spread }) {
+            log::debug!("the PC was not told another bit rate: {error}");
         }
     }
 
@@ -516,6 +564,10 @@ pub struct Arrived {
     /// How many times the PC was asked for a picture to start from, because
     /// none came in time.
     pub keyframes_asked: u64,
+    /// Packets that never came. One that comes late is taken off again.
+    pub missing: u64,
+    /// What came, in bytes.
+    pub bytes: u64,
 }
 
 impl Drop for Session {
@@ -944,6 +996,7 @@ mod tests {
             optimize_games: false,
             sound_on_pc: true,
             codecs: Codecs::of(Codec::Av1).with(Codec::H264),
+            ..Choices::default()
         };
         let settings = StreamSettings::chosen(Some(native), chosen);
         assert_eq!((settings.width, settings.height, settings.fps), (2560, 1440, 144));

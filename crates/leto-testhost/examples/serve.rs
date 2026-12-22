@@ -29,6 +29,10 @@
 //! Leto's own host share the PC's: type `clipboard` to see what is on it,
 //! and `clipboard <text>` to put text there, as if copied on the PC.
 //!
+//! Type `lose 20` to lose that many of a hundred video packets on the way,
+//! as a poor network does, `lose 0` to stop, and `rate` to see the bit rate
+//! the stream is at and how many times the client changed it.
+//!
 //! With `--clear-pictures` it does not offer to encrypt its pictures, like a
 //! Sunshine or an Apollo on a local network as they are installed.
 
@@ -199,6 +203,9 @@ fn main() -> ExitCode {
 
     println!("Pair from a client, then type the PIN it shows here and press Enter.");
     println!("Type \"close\" to close the running app, \"drop\" to break the stream.");
+    println!(
+        "Type \"lose 10\" to lose a tenth of the pictures' packets, \"rate\" for the bit rate."
+    );
     println!("Type \"busy\" to start no stream for now, \"free\" to start them again.");
     println!("Type \"blank\" for the next stream to bring no pictures.");
     println!("Type \"allow\" or \"restrict\" to change what paired devices may do.");
@@ -240,6 +247,24 @@ fn main() -> ExitCode {
                 host.refuse_streams(false);
                 println!("The host starts streams again.");
             }
+            losing if losing.starts_with("lose ") => {
+                match losing.trim_start_matches("lose ").trim().parse() {
+                    Ok(percent) => {
+                        host.lose_packets(percent);
+                        println!("Of a hundred packets of pictures, {percent} do not leave.");
+                    }
+                    Err(_) => println!("Type how many of a hundred: \"lose 10\"."),
+                }
+            }
+            "rate" => match host.stream_report() {
+                Some(report) => println!(
+                    "The client asks for {} kbit/s, changed {} times, pictures {}.",
+                    report.bitrate_kbps,
+                    report.bitrate_changes,
+                    if report.spread { "spread out" } else { "sent at once" }
+                ),
+                None => println!("No stream was started."),
+            },
             "allow" => {
                 host.set_permissions(Some(permission::ALL));
                 println!("Paired devices may do everything.");

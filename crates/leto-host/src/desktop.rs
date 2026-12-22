@@ -107,6 +107,14 @@ struct Shots {
 }
 
 impl Pictures for Shots {
+    fn set_bitrate(&mut self, kbps: u32) {
+        // A screen that comes back is encoded at the rate of now.
+        self.wanted.bitrate_kbps = kbps;
+        if let Some(stream) = &mut self.stream {
+            stream.set_bitrate(kbps);
+        }
+    }
+
     fn next(&mut self, keyframe: bool, _: Watching<'_>) -> Option<Picture<'_>> {
         if self.stream.is_none() {
             // The stream goes on with the last picture a device has, and
@@ -316,6 +324,7 @@ pub fn options(
         keeps_attempts: false,
         takes_pin: true,
         clipboard: Some(Arc::new(PcClipboard)),
+        changes_bitrate: true,
     })
 }
 

@@ -83,6 +83,11 @@ impl Shell for Browser {
     fn sends_camera(&self) -> bool {
         true
     }
+
+    /// Pictures pile up here when the browser's network is too slow.
+    fn waiting(&self) -> usize {
+        self.outbox.pictures_waiting()
+    }
 }
 
 /// Serves one browser until it leaves.
@@ -90,7 +95,7 @@ pub async fn serve<S>(mut socket: WebSocketStream<S>, shared: Arc<Shared>)
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (outbox, mut parcels) = Outbox::new();
+    let (outbox, parcels) = Outbox::new();
     // The engine at work for this browser, once it is let in.
     let mut service: Option<Arc<Service<Browser>>> = None;
     // Packets of this browser's microphone that left for a PC.
@@ -145,9 +150,7 @@ where
                     _ => {}
                 }
             }
-            parcel = parcels.recv() => {
-                // The outbox lives as long as this function: never `None`.
-                let Some(parcel) = parcel else { break };
+            parcel = parcels.next() => {
                 outbox.sent(&parcel);
                 let message = match parcel {
                     Parcel::Text(text) => Message::text(text),
