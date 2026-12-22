@@ -70,7 +70,9 @@ function Assert-Installed {
 function Wait-ForUpdate([int] $Seconds) {
   $until = (Get-Date).AddSeconds($Seconds)
   while ((Get-Date) -lt $until) {
-    $done = Select-String -Path "$folder\install.log" -Pattern "^Done" -Quiet -ErrorAction Ignore
+    # Not there until the installer runs, and maybe held while it does.
+    $done = $false
+    try { $done = (Get-Content "$folder\install.log") -contains "Done" } catch { }
     $runs = Get-Process | Where-Object { $_.Path -like "$folder\update\*" }
     if ($done -and -not $runs) { return $true }
     Start-Sleep 1
