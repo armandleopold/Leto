@@ -352,6 +352,13 @@ pub struct PairedDevice {
     pub name: String,
     /// It is streaming at this moment.
     pub streaming: bool,
+    /// It is sending its camera at this moment. A host of an earlier
+    /// version takes neither this nor the next.
+    #[serde(default)]
+    pub sends_camera: bool,
+    /// It is sending its microphone at this moment.
+    #[serde(default)]
+    pub sends_microphone: bool,
 }
 
 /// What a device called itself when it asked to pair, as far as it is
@@ -769,12 +776,17 @@ impl Host {
                 .then(|| playing.device.clone())
                 .flatten()
         };
+        let cameras = self.shared.cameras.as_ref();
+        let sender = cameras.and_then(|cameras| cameras.sender());
+        let speaker = cameras.and_then(|cameras| cameras.speaker());
         lock(&self.shared.paired)
             .iter()
             .map(|device| PairedDevice {
                 key: key_of(&device.certificate),
                 name: device.name.clone(),
                 streaming: streaming.as_deref() == Some(device.certificate.as_slice()),
+                sends_camera: sender.as_deref() == Some(device.certificate.as_slice()),
+                sends_microphone: speaker.as_deref() == Some(device.certificate.as_slice()),
             })
             .collect()
     }
@@ -803,6 +815,11 @@ impl Host {
         };
         let Some(forgotten) = forgotten else { return false };
         self.shared.keep_devices();
+        // Its camera and its microphone too: what it was told to seal them
+        // with no longer opens anything.
+        if let Some(cameras) = &self.shared.cameras {
+            cameras.close(&forgotten.certificate, None);
+        }
         let mut playing = lock(&self.shared.playing);
         if playing.device.as_deref() == Some(forgotten.certificate.as_slice()) {
             playing.end_stream(true);
@@ -818,7 +835,10 @@ impl Host {
     /// itself a moment later.
     pub fn end_stream_of(&self, key: &str) {
         let mut playing = lock(&self.shared.playing);
-        if playing.device.as_deref().is_some_and(|device| key_of(device) == key) {
+        if let Some(device) = playing.device.clone().filter(|device| key_of(device) == key) {
+            if let Some(cameras) = &self.shared.cameras {
+                cameras.close(&device, None);
+            }
             playing.end_stream(true);
             self.shared.closed(playing.app.take());
         }
@@ -935,13 +955,19 @@ impl Host {
         self.shared.cameras.as_ref().map(|cameras| cameras.port())
     }
 
-    /// What the camera of a client did: the one that is sending, or the last
-    /// one that did.
     /// What arrived of the files devices put on the PC.
     pub fn files_report(&self) -> FilesReport {
         self.shared.files.as_ref().map(Files::report).unwrap_or_default()
     }
 
+    /// What arrives of the cameras and the microphones of the devices, to
+    /// keep and to watch, when the host takes a camera.
+    pub fn cameras(&self) -> Option<&Arc<camera::Cameras>> {
+        self.shared.cameras.as_ref()
+    }
+
+    /// What the camera of a client did: the one that is sending, or the last
+    /// one that did.
     pub fn camera_report(&self) -> CameraReport {
         self.shared.cameras.as_ref().map(|cameras| cameras.report()).unwrap_or_default()
     }
@@ -1052,7 +1078,14 @@ fn listen(options: &Options) -> io::Result<Listening> {
             Ok((cameras, api)) => return Ok((http, cameras, api)),
             // A port that was asked for by number stays: when the one above
             // it is taken, the host takes neither camera nor files.
-            Err(_) if options.port != 0 => return Ok((http, None, None)),
+            Err(error) if options.port != 0 => {
+                log::warn!(
+                    "no device sends its camera, its microphone or files here: the port {} above \
+                     the host's own could not be opened: {error}",
+                    camera::OFFSET
+                );
+                return Ok((http, None, None));
+            }
             // Any port would do: another one, then.
             Err(_) => {}
         }

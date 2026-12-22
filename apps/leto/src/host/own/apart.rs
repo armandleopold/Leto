@@ -65,6 +65,9 @@ pub struct Apart {
     seen: Mutex<(Seen, Instant)>,
     orders: Mutex<Sender<Order>>,
     since: Instant,
+    /// The sound output the person chose for a device's microphone, once
+    /// the app said it.
+    cable: Mutex<Option<Option<String>>>,
 }
 
 impl Apart {
@@ -77,6 +80,7 @@ impl Apart {
             seen: Mutex::new((Seen::Nothing, Instant::now())),
             orders: Mutex::new(orders),
             since: Instant::now(),
+            cable: Mutex::new(None),
         });
         let looking = {
             let (apart, ctx) = (Arc::downgrade(&apart), ctx.clone());
@@ -132,6 +136,14 @@ impl Apart {
         self.order(Order::Forget { key: key.to_owned() });
     }
 
+    /// Has a device's microphone play on this sound output. Told whenever
+    /// the host plays it elsewhere: it may not have started yet, or start
+    /// again.
+    pub fn choose_cable(&self, output: Option<&str>) {
+        *self.cable.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(output.map(str::to_owned));
+    }
+
     pub fn end_stream_of(&self, key: &str) {
         self.order(Order::EndStream { key: key.to_owned() });
     }
@@ -174,6 +186,13 @@ fn look(
             }
             _ => None,
         };
+        // Only a host that takes a microphone knows what it plays on.
+        let plays_on = match &seen {
+            Seen::Status(Status::Running(running)) => {
+                running.received.as_ref().map(|received| received.cable.clone())
+            }
+            _ => None,
+        };
         // Held for the time of a look: the app lets go of the host when
         // the person turns it off, not when this thread next wakes.
         let Some(apart) = apart.upgrade() else { return };
@@ -183,7 +202,14 @@ fn look(
             *kept = (seen, Instant::now());
             changed
         };
+        let cable = apart.cable.lock().unwrap_or_else(PoisonError::into_inner).clone();
         drop(apart);
+        if let (Some(cable), Some(plays_on)) = (cable, plays_on)
+            && cable != plays_on
+            && let Err(error) = link.choose_cable(cable.as_deref())
+        {
+            log::warn!("the host of the service did not take the output chosen: {error}");
+        }
         if changed {
             ctx.request_repaint();
         }

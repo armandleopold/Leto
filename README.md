@@ -30,7 +30,7 @@ home through a WireGuard tunnel of its own.
 On the PC, Leto runs beside Apollo or Sunshine: it receives the camera and
 the microphone of a device, and shows the devices Apollo is paired with and
 what each may do. Leto also has a host of its own, which can take their
-place: it has streamed the screen of a real Windows PC, and its other parts
+place and receives both too: it has streamed the screen of a real Windows PC, and its other parts
 were checked only against the tests.
 
 Tried on real devices: the Windows app with a Windows 11 PC that runs
