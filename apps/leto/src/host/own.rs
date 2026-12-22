@@ -62,10 +62,14 @@ use crate::{
 /// the devices paired with it.
 const FOLDER: &str = "host";
 
+/// That folder, for the person this program runs as.
+pub fn kept() -> Option<std::path::PathBuf> {
+    apart::places().map(|(_, kept)| kept)
+}
+
 /// What the card says on a PC without the driver that plugs gamepads.
 const NO_GAMEPADS: &str = "Gamepads are not passed on: this PC lacks the ViGEmBus driver that \
-                           plugs them. Apollo and Sunshine install it; so does its own installer, \
-                           at github.com/nefarius/ViGEmBus/releases. Stream again once it is there.";
+                           plugs them. Leto's installer for Windows adds it, from leto.re. Stream again once it is there.";
 
 /// How often the card looks at what changed while nobody touches it.
 const GLANCE: Duration = Duration::from_millis(250);
@@ -571,7 +575,7 @@ impl Own {
         }
         log::info!("Leto's service is asked to change: {what:?}");
         self.unchanged = None;
-        let kept = apart::places().map(|(_, kept)| kept);
+        let kept = kept();
         self.changing = Some(Changing::start(what, kept, ctx));
     }
 

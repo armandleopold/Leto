@@ -268,13 +268,57 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path $env:ARCHIVE -DestinationPath "$env:ARCHIVE.zip"
+      # The drivers it brings are for Intel and AMD PCs only.
+      - name: Make the installer
+        if: matrix.platform == 'windows-x86_64'
+        shell: bash
+        run: |
+          if [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ]; then
+            choco install nsis --yes --no-progress
+          fi
+          cargo xtask installer "${{ needs.version.outputs.version }}" "$ARCHIVE" "$ARCHIVE-setup.exe"
+      # Signed apart from the programs in it, which are signed already, once
+      # SignPath has a configuration for it: docs/signing.md.
+      - name: Hand the installer to SignPath
+        id: unsigned-installer
+        if: matrix.platform == 'windows-x86_64' && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_INSTALLER_CONFIGURATION != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-unsigned-installer
+          path: ${{ env.ARCHIVE }}-setup.exe
+          if-no-files-found: error
+      - name: Sign it (approve the request on signpath.io)
+        if: steps.unsigned-installer.outputs.artifact-id != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'leto' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 86400
+          output-artifact-directory: signed-installer
+      - name: Use the signed installer
+        if: steps.unsigned-installer.outputs.artifact-id != ''
+        shell: pwsh
+        run: |
+          Copy-Item "signed-installer\$env:ARCHIVE-setup.exe" . -Force
+          $signature = Get-AuthenticodeSignature "$env:ARCHIVE-setup.exe"
+          if ($signature.Status -ne 'Valid') {
+            Write-Output "::error::The installer is not signed."
+            exit 1
+          }
       - name: Pack (tar.gz)
         if: runner.os != 'Windows'
         run: tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
-          path: ${{ env.ARCHIVE }}.*
+          path: |
+            ${{ env.ARCHIVE }}.*
+            ${{ env.ARCHIVE }}-setup.exe
           if-no-files-found: error
 
   # The same build on macOS, in a job of its own: GitHub can leave a macOS

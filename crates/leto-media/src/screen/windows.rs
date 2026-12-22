@@ -927,6 +927,13 @@ mod tests {
     fn the_screen_of_this_pc_is_encoded_where_windows_hands_one_over() {
         let Some((_turn, mut shown)) = captured(wanted(640, 360)) else { return };
         println!("the screen is encoded by {}", shown.encoder());
+        // Where the pipeline has the driver for it, the screen is one Leto
+        // made.
+        let made = shown.own.as_ref().map(virtual_screen::Shown::name);
+        println!("the screen Leto made: {made:?}");
+        if std::env::var_os("LETO_HOST_VIRTUAL_SCREEN").is_some() {
+            assert!(made.is_some(), "Leto made no screen");
+        }
         let mut decoder = VideoDecoder::new().expect("a decoder");
         let mut picture = Picture::default();
         let started = Instant::now();
@@ -942,6 +949,47 @@ mod tests {
         }
         assert_eq!(pictures, 5, "a still screen is sent again ten times a second");
         assert_eq!((picture.width, picture.height), (640, 360));
+    }
+
+    /// The black screen of a PC that has none: a screen Leto made has to
+    /// show what Windows puts on it. The pipeline tries it where Leto's
+    /// installer put the driver in.
+    #[test]
+    fn the_screen_of_this_pc_shows_a_window_when_leto_made_it() {
+        if std::env::var_os("LETO_HOST_VIRTUAL_SCREEN").is_none() {
+            return;
+        }
+        let Some((_turn, mut shown)) = captured(wanted(640, 360)) else { return };
+        let name = shown.own.as_ref().expect("a screen Leto made").name().to_owned();
+        // A red window over all of that screen, for half a minute at most.
+        let window = format!(
+            "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+             $screen = [Windows.Forms.Screen]::AllScreens | Where-Object DeviceName -eq '{name}'; \
+             $form = New-Object Windows.Forms.Form -Property @{{ FormBorderStyle = 'None'; \
+             StartPosition = 'Manual'; Bounds = $screen.Bounds; TopMost = $true; \
+             BackColor = 'Red' }}; \
+             $timer = New-Object Windows.Forms.Timer -Property @{{ Interval = 30000 }}; \
+             $timer.add_Tick({{ $form.Close() }}); $timer.Start(); [void] $form.ShowDialog()"
+        );
+        let mut window = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &window])
+            .spawn()
+            .expect("a window is asked for");
+        let mut decoder = VideoDecoder::new().expect("a decoder");
+        let mut picture = Picture::default();
+        let started = Instant::now();
+        let (mut first, mut red) = (true, false);
+        while !red && started.elapsed() < Duration::from_secs(25) {
+            let Some(shot) = shown.next(first).expect("the screen is captured") else { continue };
+            first = false;
+            decoder.decode(shot.data, &mut picture).expect("the picture is decoded");
+            // The decoder may want more than one before it gives the first.
+            red = picture.width == 640 && shows(&picture, (320, 180), RED);
+        }
+        let _ = window.kill();
+        let _ = window.wait();
+        assert!(red, "{name} never showed the window: {:?}", picture.rgba.get(..4));
+        println!("{name}, made by Leto, showed the window after {:?}", started.elapsed());
     }
 
     #[test]

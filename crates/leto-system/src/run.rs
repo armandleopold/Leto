@@ -43,6 +43,18 @@ pub fn start(line: &str, folder: Option<&Path>) -> io::Result<Running> {
     imp::start(line, folder).map(|inner| Running { inner })
 }
 
+/// Starts the program at `program` as the person signed in to this PC,
+/// with their ordinary rights, and leaves it: what the installer, which
+/// runs as an administrator or as the system, opens the app with.
+///
+/// # Errors
+///
+/// When nobody is signed in where this runs, or the system refuses. It is
+/// never started with the rights of this program instead.
+pub fn open(program: &Path) -> io::Result<()> {
+    imp::open(program)
+}
+
 /// What `cmd.exe` is given for `line`: an address is opened with `start`,
 /// as a double click would, and anything else runs as written. With `/s`,
 /// `cmd.exe` takes away the outer quotes alone, whatever quotes `line` has.
@@ -85,6 +97,10 @@ mod imp {
         command.spawn().map(Running)
     }
 
+    pub fn open(program: &Path) -> io::Result<()> {
+        Command::new(program).spawn().map(drop)
+    }
+
     impl Running {
         pub fn wait(&mut self, patience: Duration) -> bool {
             let until = Instant::now() + patience;
@@ -120,6 +136,10 @@ mod imp {
 
     use windows_sys::Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        Security::{
+            DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+            TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+        },
         System::{
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
             JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject},
@@ -128,10 +148,12 @@ mod imp {
             Threading::{
                 CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
                 CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-                PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
+                CreateProcessWithTokenW, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+                PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
                 WaitForSingleObject,
             },
         },
+        UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId},
     };
 
     /// A handle of Windows, closed with it.
@@ -180,6 +202,117 @@ mod imp {
         // SAFETY: the session on the screen, and where its token goes.
         let given = unsafe { WTSQueryUserToken(WTSGetActiveConsoleSessionId(), &raw mut token) };
         (given != 0).then(|| Owned(token))
+    }
+
+    /// The token of the desktop of the session this runs in, copied so that
+    /// a program can be started with it: the person's, with the rights
+    /// they have before Windows asks them for more. An administrator may.
+    fn desktop() -> io::Result<Owned> {
+        // SAFETY: plain questions, with room for the answers; the handles
+        // are closed with their owners.
+        unsafe {
+            let mut id = 0;
+            let window = GetShellWindow();
+            if window.is_null() || GetWindowThreadProcessId(window, &raw mut id) == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "nobody is signed in on the screen",
+                ));
+            }
+            let shell = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+            if shell.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let shell = Owned(shell);
+            let mut own = ptr::null_mut();
+            if OpenProcessToken(shell.0, TOKEN_DUPLICATE, &raw mut own) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let own = Owned(own);
+            let mut token = ptr::null_mut();
+            let rights = TOKEN_QUERY
+                | TOKEN_ASSIGN_PRIMARY
+                | TOKEN_DUPLICATE
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID;
+            if DuplicateTokenEx(
+                own.0,
+                rights,
+                ptr::null(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &raw mut token,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Owned(token))
+        }
+    }
+
+    pub fn open(program: &Path) -> io::Result<()> {
+        // The system may ask for the person's token; an administrator
+        // takes the one of their desktop.
+        let (token, system) = match person() {
+            Some(token) => (token, true),
+            None => (desktop()?, false),
+        };
+        let file = wide(program.as_os_str());
+        let mut command = wide(crate::service::quoted(&program.to_string_lossy()));
+        let folder = program.parent().map(|folder| wide(folder.as_os_str()));
+        let folder = folder.as_ref().map_or(ptr::null(), |folder| folder.as_ptr());
+        let mut desktop = wide("winsta0\\default");
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: desktop.as_mut_ptr(),
+            ..Default::default()
+        };
+        let mut started = PROCESS_INFORMATION::default();
+        // Their own variables: this program's would name its own folders.
+        let mut environment = ptr::null_mut();
+        // SAFETY: the person's token, and where the block goes.
+        if unsafe { CreateEnvironmentBlock(&raw mut environment, token.0, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the texts end with a zero and outlive the call, the
+        // command line may be written to, and the rest is described.
+        let done = unsafe {
+            if system {
+                CreateProcessAsUserW(
+                    token.0,
+                    file.as_ptr(),
+                    command.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    0,
+                    CREATE_UNICODE_ENVIRONMENT,
+                    environment,
+                    folder,
+                    &raw const startup,
+                    &raw mut started,
+                )
+            } else {
+                CreateProcessWithTokenW(
+                    token.0,
+                    0,
+                    file.as_ptr(),
+                    command.as_mut_ptr(),
+                    CREATE_UNICODE_ENVIRONMENT,
+                    environment,
+                    folder,
+                    &raw const startup,
+                    &raw mut started,
+                )
+            }
+        };
+        let error = io::Error::last_os_error();
+        // SAFETY: the block made above, which the program copied.
+        unsafe { DestroyEnvironmentBlock(environment) };
+        if done == 0 {
+            return Err(error);
+        }
+        drop((Owned(started.hProcess), Owned(started.hThread)));
+        Ok(())
     }
 
     pub fn start(line: &str, folder: Option<&Path>) -> io::Result<Running> {

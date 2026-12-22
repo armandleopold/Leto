@@ -1162,7 +1162,8 @@ pairs with as with a Sunshine. It is made of four parts.
   the size and the pace the device asked for. Windows still tells programs
   of a screen then, on which it draws nothing: Leto asks Windows which of
   its screens have a monitor at their end, as Apollo does, and when none has,
-  asks the SudoVDA driver, which Apollo installs, for one. A stream whose
+  asks the SudoVDA driver, which Leto's installer and Apollo's put in,
+  for one. A stream whose
   screen goes away on the way, as when an Apollo takes back the one it had
   made, gets one too. It stays thirty seconds after the last stream, so that
   one that comes back finds its windows as they were, and is then taken
@@ -1242,8 +1243,8 @@ pairs with as with a Sunshine. It is made of four parts.
   administrator: Leto started as administrator does.
 - The gamepads of a device are plugged into the PC (`leto_system::pads`).
   Windows lets no ordinary program be a gamepad: the ViGEmBus driver is one
-  for it, the driver Sunshine and Apollo use and install, which Leto talks
-  to itself. Each gamepad of the device becomes an Xbox 360 gamepad, which
+  for it, the driver Sunshine and Apollo use, which Leto's installer puts
+  in as theirs do, and which Leto talks to itself. Each gamepad of the device becomes an Xbox 360 gamepad, which
   every game understands, when it arrives or at the first thing it does,
   and is unplugged when it leaves and when the stream ends. Without the
   driver nothing is plugged, and the card of "This PC" says so. A
@@ -1428,6 +1429,38 @@ Windows runner, which is an administrator, it sets the service up, pairs a
 device through the link when the runner's screen can be streamed, and takes
 the service away (`LETO_TRY_SERVICE`). None of it ran on a PC someone looks
 at yet.
+
+Leto's installer for Windows (`installer/leto.nsi`, made by `cargo xtask
+installer`) puts in what a PC needs to be streamed without Apollo: Leto in
+`C:\Program Files\Leto`, its service, SudoVDA and ViGEmBus, each to be left
+out, or only what watches other PCs. What takes more than copying files is
+Leto's own (`apps/leto/src/modes.rs`):
+
+- `--make-way`, run from a copy elsewhere, stops the service and ends every
+  Leto that runs from that folder, so that its files can be replaced;
+- `--install-service --signed-in` sets the service up for the person signed
+  in, who may not be the administrator that lent their rights, and takes
+  over the host of their app when it is them. A service that is there keeps
+  its owner;
+- `--install-screen-driver` puts SudoVDA in (`leto_system::screen_driver`),
+  unless one that answers is there. Its author signs it with a certificate
+  of their own, which Windows has to trust first, as Apollo's installer has
+  it do: the installer says so. The files are those of Apollo 0.4.6, kept in
+  `installer/sudovda`. ViGEmBus has its own installer, fetched when Leto's is
+  made; both are held to the SHA-256 they had when they were chosen;
+- `--open` opens the app as the person signed in, never as an administrator
+  or the system.
+
+Run again, it brings an installed Leto to its version, and `/S` asks
+nothing: it installs everything the first time and keeps what was chosen
+after that. `/S /OPEN` also opens the app, which is how Leto can update
+itself. It ends with 0 when it is done; a driver that Windows refuses is
+said in `install.log`, beside `leto.exe`, and is no failure. The uninstaller,
+`uninstall.exe` there, hands the paired devices back to the person's app, and
+asks before it takes SudoVDA away, which an Apollo may use; ViGEmBus stays,
+in Windows' list of apps. The pipeline installs, updates and takes it away
+on a real Windows (`installer/try.ps1`), and streams there a screen that
+SudoVDA made.
 
 What it does not do yet:
 

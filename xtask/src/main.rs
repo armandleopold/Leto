@@ -4,6 +4,7 @@
 //! `cargo xtask ci` locally means a green pipeline.
 
 mod android;
+mod installer;
 
 use std::{
     env, fs, io,
@@ -75,6 +76,8 @@ Commands:
   targets   Check that the code compiles for every supported target
   web       Build the web client into dist/web
   android   Lint the Android app and build it into dist/android/leto.apk
+  installer <version> <folder> <installer.exe>
+            Make the Windows installer from the files of a release, with NSIS
 ";
 
 fn main() -> ExitCode {
@@ -90,6 +93,7 @@ fn main() -> ExitCode {
         "targets" => targets(),
         "web" => web(),
         "android" => android::apk(),
+        "installer" => installer::make(&env::args().skip(2).collect::<Vec<_>>()),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::FAILURE;

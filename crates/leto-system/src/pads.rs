@@ -127,12 +127,14 @@ impl Pads {
                 if report == pad.told {
                     return;
                 }
-                pad.told = report;
                 if let Some(bus) = &self.bus
                     && let Err(error) = bus.tell(pad.serial, report)
                 {
+                    // Told again with the next thing it does, even the same.
                     log::trace!("gamepad {number} was not heard by the driver: error {error}");
+                    return;
                 }
+                pad.told = report;
             }
             Input::GamepadLeft { number } => self.unplug(number),
             Input::Key { .. }
@@ -212,7 +214,10 @@ impl Drop for Pads {
 mod system {
     use std::fmt;
 
-    use windows_sys::{Win32::Foundation::ERROR_INVALID_PARAMETER, core::GUID};
+    use windows_sys::{
+        Win32::Foundation::{ERROR_DEVICE_HARDWARE_ERROR, ERROR_INVALID_PARAMETER},
+        core::GUID,
+    };
 
     use super::Report;
     use crate::driver::{self, Device, NotFound};
@@ -336,6 +341,13 @@ mod system {
                 match self.ask(WAIT_READY, &ready) {
                     // A driver from before it could be asked that.
                     Ok(()) | Err(ERROR_INVALID_PARAMETER) => {}
+                    // The driver waits for a second, and Windows may take
+                    // longer for the first gamepad a PC ever sees: it looks
+                    // for what drives one. It stays plugged, and is heard
+                    // once Windows is done.
+                    Err(ERROR_DEVICE_HARDWARE_ERROR) => {
+                        log::info!("Windows is still getting the gamepad ready");
+                    }
                     Err(error) => {
                         let _ = self.unplug(serial);
                         return Err(error);
@@ -475,9 +487,11 @@ mod tests {
     }
 
     /// How many gamepads `asked` for are plugged where this runs: all of
-    /// them where a driver answers, and none on a Windows without it, as
-    /// on the pipeline.
+    /// them where a driver answers, and none on a Windows without it. The
+    /// pipeline has it only where Leto's installer was tried, which
+    /// `LETO_TRY_DRIVERS` says: it must answer then.
     fn expected(asked: usize) -> usize {
+        assert!(std::env::var_os("LETO_TRY_DRIVERS").is_none() || driver(), "no driver");
         if cfg!(windows) && !driver() { 0 } else { asked }
     }
 
@@ -501,6 +515,45 @@ mod tests {
         // And the next stream plugs its own.
         pads.take(Input::GamepadArrived { number: 3, kind: GamepadKind::PlayStation });
         assert_eq!(pads.plugged(), expected(1));
+    }
+
+    /// What a game asks Windows, on a PC that has the driver: the pipeline
+    /// has it where Leto's installer was tried, which `LETO_TRY_DRIVERS`
+    /// says.
+    #[cfg(windows)]
+    #[test]
+    fn a_game_sees_what_a_gamepad_does() {
+        use std::time::{Duration, Instant};
+
+        use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+
+        if std::env::var_os("LETO_TRY_DRIVERS").is_none() {
+            return;
+        }
+        // Windows 10 and 11 have it. A Windows Server, which the runners
+        // are, does not: a gamepad is plugged there, and nothing drives it.
+        if !std::path::Path::new(r"C:\Windows\INF\xusb22.inf").exists() {
+            println!("not tried: this Windows has no driver for the gamepads of an Xbox");
+            return;
+        }
+        let held = || {
+            (0..4).any(|user| {
+                let mut seen = XINPUT_STATE::default();
+                // SAFETY: room for what the gamepad does.
+                let there = unsafe { XInputGetState(user, &raw mut seen) } == 0;
+                there && seen.Gamepad.wButtons & 0x1000 != 0
+            })
+        };
+        let mut pads = Pads::new();
+        let since = Instant::now();
+        while !held() {
+            // Windows gets the first gamepad it ever sees ready first.
+            assert!(since.elapsed() < Duration::from_secs(40), "no game sees the button");
+            pads.take(Input::Gamepad { number: 0, state: state(GamepadButtons::NONE) });
+            pads.take(Input::Gamepad { number: 0, state: state(GamepadButtons::A) });
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("a game sees the button after {} ms", since.elapsed().as_millis());
     }
 
     #[test]

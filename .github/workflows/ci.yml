@@ -66,6 +66,53 @@ jobs:
           # is set up on it, tried, and taken away (apps/leto/tests).
           LETO_TRY_SERVICE: "1"
 
+  # Leto's installer, on a PC that has nothing of it: installed, brought to
+  # a new version while Leto runs, and taken away. The drivers it puts in
+  # are on no other runner, so what needs them is tried here too: a stream
+  # of a screen Leto makes, and gamepads.
+  installer:
+    name: Installer (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # What fails here is seldom the build, which is the long part.
+          cache-on-failure: true
+      - name: Install NSIS
+        run: choco install nsis --yes --no-progress
+      - name: Build Leto
+        run: cargo build --locked --package leto --package leto-cli
+      - name: Make the installer
+        shell: bash
+        run: |
+          mkdir -p files/dist/web
+          cp target/debug/leto.exe target/debug/leto-cli.exe files/
+          cp LICENSE files/LICENSE.txt
+          cp .github/release/README.txt files/
+          echo "the web client" > files/dist/web/index.html
+          cargo xtask installer 0.0.1 files out/leto-setup.exe
+      - name: Install, update and look
+        shell: pwsh
+        run: ./installer/try.ps1 -Setup out/leto-setup.exe -Step install
+      # Each tells something of its own, whatever came before.
+      - name: Plug gamepads and make a screen
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --package leto-system --lib -- --nocapture --test-threads=1 virtual_screen pads
+        env:
+          LETO_TRY_DRIVERS: "1"
+      - name: Stream a screen Leto makes
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --package leto-media --lib -- --nocapture --test-threads=1 the_screen_of_this_pc
+        env:
+          LETO_HOST_VIRTUAL_SCREEN: "1"
+      - name: Take it away
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./installer/try.ps1 -Setup out/leto-setup.exe -Step uninstall
+
   # The same tests on Windows on Arm (Snapdragon X and the like), which
   # gets a build of its own. The runner may come without rustup.
   windows-arm:

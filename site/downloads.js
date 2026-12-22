@@ -5,7 +5,8 @@
   "use strict";
 
   var platforms = [
-    { suffix: "-windows-x86_64.zip", label: "Windows", detail: "Windows 10 and 11, 64-bit", tried: true },
+    { suffix: "-windows-x86_64-setup.exe", label: "Windows", detail: "Installer, Windows 10 and 11, 64-bit" },
+    { suffix: "-windows-x86_64.zip", label: "Windows, without installing", detail: "Windows 10 and 11, 64-bit", tried: true },
     { suffix: "-windows-arm64.zip", label: "Windows on Arm", detail: "Windows 11 on Snapdragon and other Arm PCs" },
     { suffix: "-macos-arm64.tar.gz", label: "macOS", detail: "Mac with Apple silicon" },
     { suffix: "-linux-x86_64.tar.gz", label: "Linux", detail: "64-bit, glibc 2.35 or newer" },

@@ -17,4 +17,10 @@ rustflags = ["--cfg", "aes_armv8", "--cfg", "polyval_armv8"]
 # (Snapdragon, Microsoft SQ) has the cryptography extension (AES, SHA).
 # Cargo adds these flags to the ones above.
 [target.aarch64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+v8.1a,+aes,+sha2"]
+rustflags = ["-C", "target-feature=+v8.1a,+aes,+sha2,+crt-static"]
+
+# Windows comes without VCRUNTIME140.dll, which a program built with Visual
+# Studio's compiler asks for: a PC on which nothing brought it yet would not
+# start Leto. With this it is in the program itself.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

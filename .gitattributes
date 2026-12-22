@@ -4,3 +4,5 @@
 *.png binary
 *.ico binary
 *.wasm binary
+# The driver of virtual screens: signed as it is, to the byte.
+installer/sudovda/[Ss]udo* binary
