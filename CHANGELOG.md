@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.2](https://github.com/armandleopold/Leto/compare/v0.2.1...v0.2.2) (2026-12-22)
+
+
+### Features
+
+* full colour (4:4:4) by default ([#151](https://github.com/armandleopold/Leto/issues/151)) ([b688939](https://github.com/armandleopold/Leto/commit/b688939030a581f34680bc1829217cb5cd514efc))
+* Leto keeps itself up to date ([#154](https://github.com/armandleopold/Leto/issues/154)) ([6ef162c](https://github.com/armandleopold/Leto/commit/6ef162ca1bc5b79efcb535cb0f5536f2401a4fe4))
+* **windows:** an installer with Leto's service and the drivers a host needs ([#153](https://github.com/armandleopold/Leto/issues/153)) ([ef193b5](https://github.com/armandleopold/Leto/commit/ef193b5ac3e32b84a2158613345692f7a1a9e4e7))
+
+
+### Bug fixes
+
+* follow Windows when a program turns its apps light or dark ([#150](https://github.com/armandleopold/Leto/issues/150)) ([d6d6ed8](https://github.com/armandleopold/Leto/commit/d6d6ed80352055fc91b5ab983db26497aab80e3c))
+* **host:** give a PC with no screen one of its own for a stream ([#149](https://github.com/armandleopold/Leto/issues/149)) ([cf1d291](https://github.com/armandleopold/Leto/commit/cf1d291247d80020978ea09770624912b9693579))
+* keep NVIDIA's encoder and AV1 when a game fills the card ([#155](https://github.com/armandleopold/Leto/issues/155)) ([01ddccb](https://github.com/armandleopold/Leto/commit/01ddccbd3a807793fe773620af524f3d902cf633))
+* send large pictures whole, for clean H.265 from Windows' encoder ([#156](https://github.com/armandleopold/Leto/issues/156)) ([b512450](https://github.com/armandleopold/Leto/commit/b512450deab1d8021b988f49de5cdc1b3e3c72f5))
+
 ## [0.2.1](https://github.com/armandleopold/Leto/compare/v0.2.0...v0.2.1) (2026-12-22)
 
 
