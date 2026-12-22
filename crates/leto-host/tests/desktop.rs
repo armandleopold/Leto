@@ -70,13 +70,16 @@ impl Drop for Folder {
 }
 
 /// A port with room around it for the others of a host: five below, and
-/// thirteen and twenty-one above.
+/// thirteen and twenty-one above. All below 32768: from there up, Linux hands
+/// ports out to any socket that asks for none in particular (Windows and
+/// macOS from 49152), and the client of another test could sit on one that
+/// this host only opens as its stream starts.
 fn free_port() -> u16 {
     // Each test looks from where the one before stopped: two that run at
     // once never settle on the same port.
-    static NEXT: Mutex<u16> = Mutex::new(42_000);
+    static NEXT: Mutex<u16> = Mutex::new(20_000);
     let mut next = NEXT.lock().unwrap();
-    while *next < 52_000 {
+    while *next < 26_000 {
         let port = *next;
         *next += 64;
         let free = |port: u16| TcpListener::bind(("127.0.0.1", port)).is_ok();
