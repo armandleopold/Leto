@@ -135,6 +135,15 @@ Each is marked with a comment that starts with `Leto:`.
   was gone for it.
 - `src/stream/std/mod.rs` (`urgent_sockets`): the sockets that carry the
   input and the microphone, which Leto marks as the ones that go first.
+- `src/stream/proto/video/stream.rs` (`late_since`): a picture is late, and
+  a keyframe asked for in its place, a tenth of a second after some of its
+  packets, or those of a later one, came. The commit counted from the last
+  picture, lost or not: a still screen, which Leto's own host sends ten
+  times a second and Apollo down to six, had good pictures thrown away and
+  keyframes asked for over and over, each blurred until the next pictures
+  made up for it (Armand, 2026-12-22). After a second with nothing at all a
+  keyframe is still asked for, and the next picture is taken all the same.
+  Tested in `crates/leto-client/tests/stream.rs`.
 
 ## Updating
 

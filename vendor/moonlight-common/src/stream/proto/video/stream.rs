@@ -80,6 +80,9 @@ pub struct VideoStream {
     current_frame: Option<FrameIndex>,
     frames_first_seen: HashMap<FrameIndex, Instant>,
     idr_deadline: Instant,
+    /// Leto: since when the picture due next is known to be late: packets of
+    /// it came and not all, or packets of one after it did.
+    late_since: Option<Instant>,
     events: VecDeque<VideoStreamEvent>,
     /// Leto: see [`VideoArrivals`].
     arrivals: VideoArrivals,
@@ -112,6 +115,7 @@ impl VideoStream {
             current_frame: None,
             last_frame: now,
             idr_deadline: now + IDR_REQUEST_TIMEOUT,
+            late_since: None,
             events: Default::default(),
             arrivals: VideoArrivals::default(),
             encrypted,
@@ -144,8 +148,11 @@ impl VideoStream {
             // move idr deadline forward
             self.idr_deadline = self.last_now + IDR_REQUEST_TIMEOUT;
 
-            // unsync video stream
-            self.current_frame = None;
+            // Leto: unsync the video stream, unless nothing says that a
+            // picture was lost: the next one then still builds on the last.
+            if self.late_since.take().is_some() {
+                self.current_frame = None;
+            }
 
             info!(now = ?self.last_now, waiting_for_idr_since = ?self.idr_deadline, "requesting idr and unsyncing video stream");
 
@@ -191,6 +198,18 @@ impl VideoStream {
             // If we're synced just use the current frame
             if self.depayloader.is_frame_available(current_frame) {
                 frame_to_return = Some(current_frame);
+            } else if self.late_since.is_none()
+                && self
+                    .depayloader
+                    .known_frames()
+                    .any(|known_frame| known_frame >= current_frame)
+            {
+                // Leto: only now is a picture late. A host whose screen stays
+                // still sends few pictures, and the time since the last one
+                // says nothing: Leto's own host sends ten a second then, and
+                // Apollo down to six.
+                self.late_since = Some(now);
+                self.idr_deadline = now + FULL_FRAME_RECEIVE_TIMEOUT;
             }
         } else {
             // Search for idrs, if we're waiting for one, or we're not in sync
@@ -216,7 +235,10 @@ impl VideoStream {
             }
 
             self.last_frame = now;
-            self.idr_deadline = self.last_now + FULL_FRAME_RECEIVE_TIMEOUT;
+            // Leto: asked for after a silence this long, in case the last
+            // picture before it was lost and the host sends no other.
+            self.idr_deadline = now + IDR_REQUEST_TIMEOUT;
+            self.late_since = None;
 
             self.current_frame = Some(FrameIndex(frame_index.0 + 1));
 
