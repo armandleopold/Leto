@@ -61,7 +61,11 @@ pub fn make(arguments: &[String]) -> Result<(), String> {
     check(&vigembus, VIGEMBUS_SHA256)?;
 
     let mut nsis = Command::new(makensis());
-    nsis.current_dir(&work).args(["-V3", "-WX"]).arg(format!("-DVERSION={version}"));
+    // On Windows makensis reads a script in the system's own code page unless
+    // told, and the accents of the French texts come out wrong.
+    nsis.current_dir(&work)
+        .args(["-V3", "-WX", "-INPUTCHARSET", "UTF8"])
+        .arg(format!("-DVERSION={version}"));
     // A build made on Linux needs libraries of its own beside it.
     let has_libraries = fs::read_dir(work.join("leto"))
         .map_err(because("read the files of Leto"))?
