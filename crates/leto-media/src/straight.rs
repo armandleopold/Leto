@@ -809,9 +809,9 @@ mod tests {
 
         // One with a colour for every pixel, in stripes one pixel wide, in
         // a picture twice as high: each has its own, up to the edges.
-        let source = stripes(&device);
+        let striped = stripes(&device);
         let tall = (64, 128, DXGI_FORMAT_NV12);
-        assert!(straight.draw(&device, &source, 0, tall, (64, 64), true).expect("a drawing"));
+        assert!(straight.draw(&device, &striped, 0, tall, (64, 64), true).expect("a drawing"));
         for at in [(0, 0), (30, 31), (62, 63)] {
             let (even, odd) =
                 (pixel(&device, &straight, at), pixel(&device, &straight, (at.0 + 1, at.1)));
