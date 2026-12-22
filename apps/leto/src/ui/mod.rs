@@ -9,6 +9,7 @@ pub mod gate;
 pub mod icons;
 pub mod pairing;
 pub mod pcs;
+pub mod scan;
 pub mod settings;
 pub mod stream;
 pub mod tunnel;

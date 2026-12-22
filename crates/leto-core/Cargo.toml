@@ -13,7 +13,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# Covers travel as text between the bridge and a browser.
+# Covers travel as text between the bridge and a browser, and so does what
+# proves an invitation to pair in its QR code.
 base64 = "0.22"
 serde = { workspace = true }
 

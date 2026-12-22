@@ -17,7 +17,7 @@ use crate::{
         client::blocking_client::RequestClient,
         launch::{ClientStreamRequest, LaunchEndpoint},
         pair::{
-            PairEndpoint, PairPin, PairRequest, PairingCryptoBackend,
+            Invited, PairEndpoint, PairPin, PairRequest, PairingCryptoBackend,
             client::{ClientPairing, ClientPairingOutput},
             phase2::PairPhase2Request,
         },
@@ -297,6 +297,7 @@ where
         client_secret: &ClientSecret,
         device_name: String,
         pin: PairPin,
+        invited: Option<&Invited<'_>>,
         crypto_provider: Crypto,
     ) -> Result<(), Error>
     where
@@ -318,14 +319,19 @@ where
         // pairing then goes on with the certificate of that earlier one, so
         // its last step is refused. A step out of order makes them drop it;
         // with nothing to drop they answer that the id is unknown.
-        let _ = client.send_http::<PairEndpoint>(
-            client_info.clone(),
-            &http_address,
-            &PairRequest::Phase2(PairPhase2Request {
-                device_name: device_name.clone(),
-                encrypted_challenge: vec![0; 16],
-            }),
-        );
+        // Leto's own host keeps none, and with an invitation that turns out
+        // to be over, the device that waits there for its PIN goes on.
+        let by_leto = self.server_info(|info| info.leto_takes_pin)?;
+        if !(by_leto && invited.is_some()) {
+            let _ = client.send_http::<PairEndpoint>(
+                client_info.clone(),
+                &http_address,
+                &PairRequest::Phase2(PairPhase2Request {
+                    device_name: device_name.clone(),
+                    encrypted_challenge: vec![0; 16],
+                }),
+            );
+        }
 
         let mut pairing = ClientPairing::new(
             client_identifier.clone(),
@@ -336,7 +342,10 @@ where
             crypto_provider,
         )?;
         // Leto: Leto's own host shows the PIN beside an Accept button.
-        if self.server_info(|info| info.leto_takes_pin)? {
+        // Invited by the host, nobody is asked for the PIN.
+        if let Some(invited) = invited {
+            pairing.be_invited(invited, by_leto)?;
+        } else if by_leto {
             pairing.offer_pin();
         }
 

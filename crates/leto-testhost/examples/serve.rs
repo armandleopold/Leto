@@ -41,14 +41,16 @@
 use std::{
     fs,
     io::{self, BufRead},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use image::{ImageFormat, Rgb, RgbImage};
 use leto_core::model::Pin;
+use leto_host::pages::ONE_TIME_LASTS;
 use leto_testhost::{
     ApolloPages, App, Clipboard, FakeHost, FilesTo, HOST_ID, KeptText, Options, permission,
 };
@@ -174,7 +176,7 @@ fn main() -> ExitCode {
     }
 
     let name = options.name.clone();
-    let host = FakeHost::start_with(options);
+    let host = Arc::new(FakeHost::start_with(options));
     println!("Stand-in host \"{name}\" is listening on port {}.", host.port());
     match host.camera_port() {
         Some(port) => println!("It takes a camera, asked for on port {port}."),
@@ -364,6 +366,7 @@ fn main() -> ExitCode {
                             "Apollo's pages answer on port {}: sign in as {PAGES_NAME} with the password {PAGES_PASSWORD}.",
                             started.port()
                         );
+                        started.give_one_time_pins_to(one_time_pins(&host, folder));
                         pages = Some(started);
                     }
                     Err(error) => println!("Apollo's pages did not start: {error}"),
@@ -444,4 +447,26 @@ fn app(id: u32, title: &str, hdr: bool, top: [u8; 3], bottom: [u8; 3]) -> App {
     let mut cover = io::Cursor::new(Vec::new());
     image.write_to(&mut cover, ImageFormat::Png).expect("a PNG can be written to memory");
     App { id, title: title.to_owned(), hdr, cover: cover.into_inner() }
+}
+
+/// What the pages do with a one-time PIN: the host pairs with it, and the
+/// folder says so once it has, as Apollo's own file does.
+fn one_time_pins(host: &Arc<FakeHost>, folder: &str) -> impl Fn(Pin, &str) + Send + 'static {
+    let (host, folder) = (Arc::clone(host), PathBuf::from(folder));
+    move |pin, passphrase| {
+        host.invite(pin, passphrase, ONE_TIME_LASTS);
+        let (host, folder, before) = (Arc::clone(&host), folder.clone(), host.paired_clients());
+        thread::spawn(move || {
+            let start = Instant::now();
+            while host.paired_clients() == before {
+                if start.elapsed() > ONE_TIME_LASTS {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            if let Err(error) = host.write_apollo_folder(&folder, Some(permission::ALL)) {
+                println!("Could not write in {}: {error}", folder.display());
+            }
+        });
+    }
 }

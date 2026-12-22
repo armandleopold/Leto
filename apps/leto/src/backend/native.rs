@@ -154,7 +154,8 @@ fn chimed(speaker: &mut Speaker) -> bool {
 }
 
 /// Set to `card` in the environment, the camera is a test card: for trying
-/// the app on a device that has none.
+/// the app on a device that has none. Set to the path of a picture, it is
+/// that picture for as long as the camera looks for a QR code.
 const CAMERA: &str = "LETO_CAMERA";
 
 /// Whether the camera is the test card.
@@ -168,6 +169,14 @@ impl Backend {
 
 fn is_card() -> bool {
     std::env::var_os(CAMERA).is_some_and(|camera| camera == "card")
+}
+
+/// The picture that stands for what the camera sees, when there is one.
+fn made_up() -> Option<Seen> {
+    let path = std::env::var_os(CAMERA).filter(|_| !is_card())?;
+    let picture = image::open(path).ok()?.to_rgba8();
+    let size = [picture.width() as usize, picture.height() as usize];
+    Some(Seen { picture: egui::ColorImage::from_rgba_unmultiplied(size, &picture), size })
 }
 
 /// The camera that looks for a QR code: on a phone the first on its back,
@@ -657,6 +666,9 @@ impl Backend {
             self.leaves.borrow_mut().tried_camera.forget();
             return Ok(None);
         }
+        if scanning && let Some(seen) = made_up() {
+            return Ok(Some(seen));
+        }
         let chosen = self.chosen().camera;
         let chosen = if scanning { scanning_camera(chosen) } else { chosen };
         if camera.as_ref().is_some_and(|(_, opened_for)| *opened_for != chosen) {
@@ -776,6 +788,19 @@ impl Backend {
         let mut names = lock(&self.names).clone();
         names.cameras = leto_media::camera_names();
         Some(names)
+    }
+
+    /// Looks again at which cameras this device has: see
+    /// [`Backend::has_camera`].
+    pub fn look_for_cameras(&self) {
+        let ctx = self.ctx.clone();
+        leto_media::look_for_cameras(move || ctx.request_repaint());
+    }
+
+    /// This device has a camera that can read a QR code, as last looked at.
+    pub fn has_camera(&self) -> bool {
+        std::env::var_os(CAMERA).is_some()
+            || leto_media::camera_names().is_some_and(|names| !names.is_empty())
     }
 
     /// Looks again at which cameras, microphones and sound outputs this

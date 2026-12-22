@@ -277,7 +277,9 @@ Progress:
   are not spoken to.
 - Being tried: Leto's own host, beside Apollo. "Stream this PC with Leto
   itself" on "This PC" makes this PC a host of its own on port 48089: a
-  device pairs with a PIN typed there, sees the main screen and hears what
+  device pairs with a PIN typed there, or by scanning a QR code this PC
+  shows (never tried with a real camera, nor with a real Apollo, whose
+  devices can pair the same way), sees the main screen and hears what
   the PC plays. On Windows the screen is captured as the graphics card
   shows it and encoded by the card's own encoder (H.264, H.265): the one
   of an NVIDIA card is spoken to itself (NVENC), set as Apollo sets it for

@@ -9,7 +9,8 @@
 //!
 //! Read in `confighttp.cpp` and `pin.html` of Apollo, at commit `adc5c5a`:
 //! `/api/login`, `/api/clients/list`, `/api/clients/update`,
-//! `/api/clients/unpair`, `/api/clients/disconnect` and `/api/pin`.
+//! `/api/clients/unpair`, `/api/clients/disconnect`, `/api/pin` and
+//! `/api/otp`.
 //!
 //! Apollo keeps one sign-in at a time: signing in here signs a browser out
 //! of its pages, and the other way round. The password is used to sign in
@@ -24,6 +25,7 @@ use std::{
     time::Duration,
 };
 
+use leto_core::invite::Invitation;
 use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -32,10 +34,16 @@ use rustls::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::apollo::{Apollo, EVERY_RIGHT};
+use crate::{
+    apollo::{Apollo, EVERY_RIGHT},
+    invite, server,
+};
 
 /// How long Apollo, on this very computer, may take to answer.
 const PATIENCE: Duration = Duration::from_secs(3);
+
+/// How long a one-time PIN of Apollo works (`OTP_EXPIRE_DURATION`).
+pub const ONE_TIME_LASTS: Duration = Duration::from_secs(180);
 
 /// No answer of Apollo's pages is longer than this.
 const LONGEST_ANSWER: usize = 4 << 20;
@@ -213,6 +221,28 @@ impl Pages {
     pub fn pair(&self, pin: &str, name: &str) -> Result<bool, Error> {
         let said = self.said("POST", "/api/pin", Some(&json!({ "pin": pin, "name": name })))?;
         Ok(said.get("status").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    /// Has `apollo` let one device pair without a PIN typed on this PC, by
+    /// the QR code that holds the answer: Apollo's own one-time PIN, with a
+    /// passphrase nobody can guess. It works once, for [`ONE_TIME_LASTS`],
+    /// and the one before no longer does.
+    pub fn invite(&self, apollo: &Apollo) -> Result<Invitation, Error> {
+        let unexpected = |error: &dyn fmt::Display| Error::Unexpected(error.to_string());
+        let (_, passphrase) = invite::secrets().map_err(|error| unexpected(&error))?;
+        // No name for the device: Apollo keeps the one it gives itself.
+        let asked = json!({ "passphrase": passphrase, "deviceName": "" });
+        let said = self.said("POST", "/api/otp", Some(&asked))?;
+        let text = |field: &str| said.get(field).and_then(Value::as_str);
+        // Never the answer itself in an error: it has the PIN.
+        let pin = text("otp")
+            .and_then(|pin| pin.parse().ok())
+            .ok_or_else(|| Error::Unexpected("no one-time PIN".to_owned()))?;
+        let name = text("name").filter(|name| !name.is_empty()).unwrap_or("Apollo").to_owned();
+        let id = apollo.id().map_err(|error| unexpected(&error))?;
+        let fingerprint = server::sha256(apollo.certificate());
+        invite::to(id, name, apollo.port(), fingerprint, (pin, passphrase))
+            .map_err(|error| unexpected(&error))
     }
 
     /// Asks for something Apollo answers with whether it did it.

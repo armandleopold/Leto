@@ -48,7 +48,7 @@ use moonlight_common::{
     crypto::rustcrypto::RustCryptoBackend,
     http::{
         ClientIdentifier, ClientSecret, ServerIdentifier,
-        pair::{HashAlgorithm, PairingCryptoBackend},
+        pair::{HashAlgorithm, PairingCryptoBackend, apollo_proof, leto_proof},
     },
     stream::{AesIv, AesKey},
 };
@@ -433,11 +433,31 @@ struct Pairing {
     client_hash: Vec<u8>,
 }
 
+impl Pairing {
+    /// The PIN is there: the first step is done, and the key follows.
+    fn begin(&mut self, salt: &[u8], pin: Pin) {
+        let mut salted = salt.to_vec();
+        salted.extend(pin.to_string().bytes());
+        self.step = 1;
+        self.key.copy_from_slice(&sha256(&salted)[..16]);
+    }
+}
+
+/// An invitation the host gave: see [`Host::invite`].
+struct Given {
+    pin: Pin,
+    secret: String,
+    until: Instant,
+}
+
 struct Shared {
     identity: Mutex<HostIdentity>,
     /// The PIN typed on the host, once someone typed it, and the name
     /// typed with it for the device, or nothing.
     typed_pin: Mutex<Option<(Pin, String)>>,
+    /// The invitation a device can pair by, while there is one. Locked
+    /// after [`Shared::pairing`], never the other way round.
+    given: Mutex<Option<Given>>,
     pairing: Mutex<Pairing>,
     /// How the last pairing that got its PIN ended.
     outcome: Mutex<Option<Outcome>>,
@@ -584,6 +604,7 @@ impl Host {
         let shared = Arc::new(Shared {
             identity: Mutex::new(identity),
             typed_pin: Mutex::new(None),
+            given: Mutex::new(None),
             pairing: Mutex::new(Pairing::default()),
             outcome: Mutex::new(None),
             asked: AtomicU64::new(0),
@@ -677,6 +698,30 @@ impl Host {
         *pairing = Pairing::default();
         log::info!("a device that asked to pair was refused on this PC");
         true
+    }
+
+    /// Lets one device pair without anyone typing its PIN: the first that
+    /// proves, within `lasts`, that it knows `secret`, which it read on the
+    /// screen of this PC. It then pairs with `pin`. An earlier invitation is
+    /// over.
+    pub fn invite(&self, pin: Pin, secret: &str, lasts: Duration) {
+        let given = Given { pin, secret: secret.to_owned(), until: Instant::now() + lasts };
+        *lock(&self.shared.given) = Some(given);
+    }
+
+    /// The invitation given last is over, whether or not it was used.
+    pub fn withdraw_invitation(&self) {
+        *lock(&self.shared.given) = None;
+    }
+
+    /// Whether a device can still pair by the invitation given last.
+    pub fn invites(&self) -> bool {
+        lock(&self.shared.given).as_ref().is_some_and(|given| given.until > Instant::now())
+    }
+
+    /// The SHA-256 of the certificate the host shows, DER encoded.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        sha256(lock(&self.shared.identity).certificate.to_pem().contents())
     }
 
     /// Whether a device waits for its PIN to be typed here, at this
@@ -1675,6 +1720,53 @@ fn codec_mode_support(encodes: Codecs) -> u32 {
     bits
 }
 
+/// The answer to the first step of a pairing: the certificate of the host.
+fn shown_certificate(shared: &Shared) -> (&'static str, Vec<u8>) {
+    let plain = lock(&shared.identity).certificate_pem.replace("\r\n", "\n");
+    xml(&format!("<paired>1</paired><plaincert>{}</plaincert>", hex(plain.as_bytes())))
+}
+
+/// The PIN to pair with, for a device that comes with the proof that it was
+/// invited ([`Host::invite`]), or what to answer when the proof is no good.
+/// Nothing for a device that brings none.
+///
+/// Leto's own host takes a proof made over the certificate of the device
+/// too; the stand-in for an Apollo takes the one of Apollo's one-time PIN,
+/// and answers a bad one as Apollo does, as if a wrong PIN had been typed.
+fn by_invitation(
+    shared: &Shared,
+    query: &HashMap<&str, &str>,
+    salt: &[u8],
+    certificate: &[u8],
+) -> Option<Result<Pin, (&'static str, Vec<u8>)>> {
+    let by_leto = shared.options.takes_pin;
+    let proof = query.get(if by_leto { "letoinvite" } else { "otpauth" })?;
+    let mut given = lock(&shared.given);
+    if given.as_ref().is_some_and(|given| given.until <= Instant::now()) {
+        *given = None;
+    }
+    let proven = given.as_ref().is_some_and(|given| {
+        let expected = if by_leto {
+            leto_proof(&RustCryptoBackend, &given.secret, salt, certificate)
+        } else {
+            apollo_proof(&RustCryptoBackend, &given.pin.to_string(), salt, &given.secret)
+        };
+        // Told apart by their sums, so that the time it takes says nothing
+        // of how close a guess came.
+        expected.is_ok_and(|expected| sha256(expected.as_bytes()) == sha256(proof.as_bytes()))
+    });
+    if proven {
+        // It works once.
+        return given.take().map(|given| Ok(given.pin));
+    }
+    if by_leto {
+        return Some(Err(failure(503, "This invitation is over.")));
+    }
+    let mut random = [0; 4];
+    let pin = RustCryptoBackend.random_bytes(&mut random).map(|()| Pin::from_bytes(random));
+    Some(pin.map_err(|_| failure(503, "OTP auth not available.")))
+}
+
 /// The five pairing steps, as `nvhttp.cpp` does them.
 fn pair(
     shared: &Shared,
@@ -1703,6 +1795,16 @@ fn pair(
             query.get("clientcert").and_then(|hex| unhex(hex)),
         ) else {
             return failed();
+        };
+        // A device that read the code this PC shows proves it, and nobody
+        // is asked for its PIN.
+        let invited = match by_invitation(shared, query, &salt, &certificate) {
+            None => None,
+            Some(Ok(pin)) => Some(pin),
+            Some(Err(answer)) => {
+                log::warn!("{device} tried to pair by a QR code that is not valid, or no longer");
+                return answer;
+            }
         };
         let Ok(certificate) = pem::parse(certificate) else { return failed() };
         let keeps = shared.options.keeps_attempts;
@@ -1736,6 +1838,15 @@ fn pair(
                 };
                 *lock(&shared.typed_pin) = None;
             }
+            if let Some(pin) = invited {
+                pairing.waits = None;
+                pairing.number = mine;
+                pairing.said_name = said_name(query);
+                pairing.address = device.address;
+                pairing.begin(&salt, pin);
+                log::info!("{device} pairs with this PC by the QR code it shows");
+                return shown_certificate(shared);
+            }
             // The PIN answers the last request that asked for it, as on
             // Sunshine and Apollo: an earlier one that still waits is over.
             pairing.waits = Some(mine);
@@ -1761,12 +1872,9 @@ fn pair(
                     return failed();
                 }
                 if let Some((pin, name)) = lock(&shared.typed_pin).take() {
-                    let mut salted = salt;
-                    salted.extend(pin.to_string().bytes());
                     pairing.waits = None;
-                    pairing.step = 1;
                     pairing.name = name;
-                    pairing.key.copy_from_slice(&sha256(&salted)[..16]);
+                    pairing.begin(&salt, pin);
                     log::info!("the PIN typed on this PC goes to {device}");
                     break;
                 }
@@ -1790,8 +1898,7 @@ fn pair(
             thread::sleep(Duration::from_millis(10));
         }
 
-        let plain = lock(&shared.identity).certificate_pem.replace("\r\n", "\n");
-        return xml(&format!("<paired>1</paired><plaincert>{}</plaincert>", hex(plain.as_bytes())));
+        return shown_certificate(shared);
     }
 
     let mut pairing = lock(&shared.pairing);
@@ -1938,7 +2045,7 @@ fn pair(
     failed()
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     // SHA-256 of bytes in memory has no way to fail. Should it, the zeros
     // match nothing a client sends.
@@ -1988,6 +2095,18 @@ mod tests {
         assert_eq!(said("100%"), "100%");
         assert_eq!(said("%zz%4"), "%zz%4");
         assert_eq!(said("50%\u{e9}"), "50%\u{e9}");
+    }
+
+    #[test]
+    fn apollo_is_given_the_proof_its_source_asks_for() {
+        // SHA-256 of the PIN, the salt as the request writes it and the
+        // passphrase, computed apart from Leto.
+        let salt: [u8; 16] = std::array::from_fn(|at| at as u8);
+        let proof = apollo_proof(&RustCryptoBackend, "0482", &salt, "open sesame");
+        assert_eq!(
+            proof.expect("a proof"),
+            "69EE63F894B19B7876A4C662B795A89573BC14C60A69511CAAF534E1FA840794"
+        );
     }
 
     #[test]

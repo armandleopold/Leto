@@ -31,6 +31,7 @@ pub mod apps;
 pub mod camera;
 pub mod desktop;
 pub mod files;
+pub mod invite;
 pub mod link;
 pub mod pages;
 pub mod server;

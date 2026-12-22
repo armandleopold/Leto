@@ -59,6 +59,8 @@ pub struct LetoApp {
     was_open: bool,
     /// The page that chooses the devices was on screen in the last frame.
     was_choosing: bool,
+    /// The form that adds a PC was on screen in the last frame.
+    was_adding: bool,
     /// What the person chose, and what of it is kept already.
     settings: Settings,
     saved: Settings,
@@ -150,6 +152,7 @@ impl LetoApp {
             gate: gate::Form::default(),
             was_open: false,
             was_choosing: false,
+            was_adding: false,
             saved: settings.clone(),
             settings,
             settings_open: false,
@@ -360,6 +363,15 @@ impl LetoApp {
 }
 
 impl LetoApp {
+    /// The list of PCs is on screen, with no other page over it.
+    fn on_the_list(&self) -> bool {
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        let covered = self.host_open || self.client_open.is_some();
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+        let covered = false;
+        !covered && !self.settings_open && self.state.screen == Screen::Pcs
+    }
+
     /// The window to put away instead of closing it, while Leto goes on
     /// beside the clock because this PC is shared.
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -376,7 +388,7 @@ impl LetoApp {
     /// Runs the camera and the microphone of this device as `tried` has
     /// them, and no further: what is not on captures nothing. Returns how
     /// loud the microphone is while it captures. `scanning` when the camera
-    /// looks for the QR code of a WireGuard file instead.
+    /// looks for a QR code instead.
     fn try_devices(&mut self, ctx: &egui::Context, tried: &Devices, scanning: bool) -> Option<f32> {
         let watching = tried.camera == Trial::On || scanning;
         match self.backend.camera(watching, scanning) {
@@ -394,11 +406,13 @@ impl LetoApp {
             self.preview.clear();
         }
         self.read_scanned(scanning);
-        self.state.tunnel.camera = self
+        let seen = self
             .preview
             .texture()
             .filter(|_| scanning)
             .map(|texture| (texture.id(), self.preview.size()));
+        self.state.tunnel.camera = seen.filter(|_| self.state.tunnel.scanning);
+        self.state.add.camera = seen.filter(|_| self.state.add.scanning);
         let listening = tried.microphone == Trial::On;
         let heard = self.backend.hear(listening).unwrap_or_else(|why| {
             self.state.device_failed(Device::Microphone, why);
@@ -430,24 +444,33 @@ impl LetoApp {
             self.scanner = None;
             return;
         }
-        match self.scanner.as_mut().and_then(crate::qr::Scanner::take) {
-            Some(crate::qr::Found::WireGuard(file)) => {
-                self.state.scanned_tunnel(file);
-                self.scanner = None;
+        let Some(found) = self.scanner.as_mut().and_then(crate::qr::Scanner::take) else { return };
+        // The person may be showing the wrong code: the camera goes on
+        // looking, and says so.
+        if self.state.add.scanning {
+            match crate::qr::invitation(Some(found)) {
+                Ok(invitation) => {
+                    self.state.scanned_invitation(invitation);
+                    self.scanner = None;
+                }
+                Err(why) => self.state.add.error = Some(why),
             }
-            // The person may be showing the wrong code: the camera goes on
-            // looking, and says so.
-            Some(found @ crate::qr::Found::Other) => {
-                self.state.tunnel.refused = crate::qr::explain(Some(found)).err();
+        } else {
+            match crate::qr::explain(Some(found)) {
+                Ok(file) => {
+                    self.state.scanned_tunnel(file);
+                    self.scanner = None;
+                }
+                Err(why) => self.state.tunnel.refused = Some(why),
             }
-            None => {}
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl LetoApp {
-    /// A browser has no tunnel of its own, and nothing to scan for it.
+    /// A browser scans nothing: the tunnel and the paired PCs are the ones
+    /// of its bridge.
     fn scan(&mut self, _ctx: &egui::Context, _picture: &egui::ColorImage) {}
 
     fn read_scanned(&mut self, _scanning: bool) {}
@@ -603,13 +626,22 @@ impl eframe::App for LetoApp {
             self.state.stop_trying_devices();
         }
         let tried = self.state.devices.clone();
-        // The camera looks for a QR code only while the tunnel's card shows
-        // that it does.
+        // The camera looks for a QR code only while the tunnel's card, or
+        // the form that adds a PC, shows that it does.
         let scanning = section == Some(ui::settings::Section::Tunnel) && self.backend.has_tunnel();
         if !scanning {
             self.state.tunnel.scanning = false;
         }
-        let scanning = self.state.tunnel.scanning;
+        let adding = door == Door::Open && self.on_the_list() && self.state.add.open;
+        if adding && !self.was_adding {
+            self.backend.look_for_cameras();
+        }
+        self.was_adding = adding;
+        self.state.has_camera = adding && self.backend.has_camera();
+        if !adding {
+            self.state.add.scanning = false;
+        }
+        let scanning = self.state.tunnel.scanning || self.state.add.scanning;
         let heard = self.try_devices(ui.ctx(), &tried, scanning);
 
         // Closing the window leaves a connected stream first, as the person

@@ -10,13 +10,16 @@ use std::{
     fs,
     net::TcpListener,
     path::PathBuf,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use leto_client::Client;
 use leto_host::{
     apollo::{Apollo, EVERY_RIGHT, RIGHTS},
-    pages::{Error, Pages},
+    pages::{Error, ONE_TIME_LASTS, Pages},
 };
 use leto_testhost::{ApolloPages, Host, Options, permission};
 
@@ -55,7 +58,15 @@ fn apollo(devices: usize) -> (Host, Folder, ApolloPages, Vec<Folder>) {
         let Some(after) = port.checked_add(1) else { continue };
         let Ok(held) = TcpListener::bind(("127.0.0.1", after)) else { continue };
         drop(first);
-        let options = Options { port, camera: None, microphone: false, ..Options::default() };
+        let options = Options {
+            port,
+            camera: None,
+            microphone: false,
+            // As Apollo, which nobody can ask over plain HTTP to forget a
+            // device.
+            forgets_for_anyone: false,
+            ..Options::default()
+        };
         // Another test may have taken the port in between: another one, then.
         let Ok(host) = Host::start(options) else { continue };
         let folder = Folder::new("apollo");
@@ -227,4 +238,37 @@ fn a_sign_in_taken_over_elsewhere_asks_to_sign_in_again() {
     stand_in.sign_out();
     assert!(matches!(browser.clients(), Err(Error::SignedOut)));
     assert!(matches!(browser.unpair("anything"), Err(Error::SignedOut)));
+}
+
+#[test]
+fn a_device_pairs_with_apollo_by_the_qr_code_of_its_one_time_pin() {
+    let (host, folder, pages, _devices) = apollo(0);
+    let host = Arc::new(host);
+    pages.give_one_time_pins_to({
+        let host = Arc::clone(&host);
+        move |pin, passphrase| host.invite(pin, passphrase, ONE_TIME_LASTS)
+    });
+    let apollo = Apollo::read(&folder.0).unwrap();
+    let signed_in = Pages::sign_in(&apollo, "owner", "secret").unwrap();
+
+    let mut invitation = signed_in.invite(&apollo).unwrap();
+    assert_eq!(invitation.id, host.id());
+    assert_eq!(invitation.port, host.port());
+    // What the device reads in the QR code is all it is given.
+    invitation = invitation.to_string().parse().unwrap();
+    // The stand-in only listens on this very computer.
+    invitation.addresses = vec!["127.0.0.1".parse().unwrap()];
+
+    let device = Folder::new("device");
+    let client = Client::open(&device.0).unwrap();
+    let paired = client.join(&invitation).unwrap();
+    assert!(paired.paired);
+    assert_eq!(host.paired_clients(), 1);
+
+    // It works once: another device that reads the same code is refused.
+    let other = Folder::new("device");
+    let other = (Client::open(&other.0).unwrap(), other);
+    let refused = other.0.join(&invitation);
+    assert!(matches!(refused, Err(leto_client::Error::InvitationOver)), "{refused:?}");
+    assert_eq!(host.paired_clients(), 1);
 }

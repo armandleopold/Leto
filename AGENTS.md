@@ -102,6 +102,14 @@ name `leto`, password `leto`); `streaming <uuid>`, `await <pin>` and
 `sign out` typed there make them say a device streams, wait for a PIN, and
 forget who signed in. `crates/leto-host/tests/pages.rs` tries all of it.
 
+The page "Pair a device" also shows a QR code that pairs a device with a
+camera, made by Leto's own host or by Apollo's one-time PIN
+(`apps/leto/src/host/invite.rs`, `leto_core::invite`; the stand-in pages
+make one too). To try the scan without a camera, take a picture of the
+window that shows the code, start a second app with its own
+`XDG_CONFIG_HOME` and `LETO_CAMERA=<that picture>`, and choose "Add a PC",
+then "Scan a QR code". What the code holds is a secret: never log it.
+
 "Stream this PC with Leto itself", on the same screen, makes the app a host
 of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
 a Windows PC, its keyboard and mouse, and the gamepads of a device plugged
@@ -246,7 +254,9 @@ there says what arrived.
 The desktop app has a made-up camera too: with `LETO_CAMERA=card` in its
 environment, the screen "Camera and microphone" shows a test card instead of
 the system's camera, read and converted as a camera's pictures are. The same
-card is what the app and `leto-cli play --camera` then send to a PC.
+card is what the app and `leto-cli play --camera` then send to a PC. With the
+path of a picture instead, that picture is what the app's camera sees while
+it looks for a QR code.
 
 The window draws with OpenGL, and through wgpu (Direct3D 12 or Vulkan) where
 OpenGL cannot open it, as in a virtual machine with no 3D. To try the

@@ -6,7 +6,7 @@ use egui::{
 };
 use leto_core::model::{HostId, HostSummary, Reachability, Way, join_address};
 
-use super::{icons, widgets};
+use super::{icons, scan, widgets};
 use crate::{settings::ClientIcon, state::State, theme};
 
 const CARD_HEIGHT: f32 = 150.0;
@@ -51,7 +51,7 @@ pub enum Opened {
     /// The page of one device paired with Leto itself, where Leto streams
     /// this PC with no Apollo, by what Leto knows it by.
     Own(String),
-    /// The page that pairs one more with Apollo.
+    /// The page that pairs one more, with Leto itself or with Apollo.
     Pairing,
 }
 
@@ -106,9 +106,7 @@ pub fn show(ui: &mut Ui, state: &mut State, this_pc: ThisPc<'_>, now: f64) -> Op
         chosen
     };
     let chosen = match this_pc.clients {
-        // One more is paired from here with an Apollo, which takes the PIN
-        // on a page of its own. Leto itself asks for it when a device asks.
-        Some(clients) => chosen.or(registered(ui, clients, this_pc.shared)),
+        Some(clients) => chosen.or(registered(ui, clients)),
         None => chosen,
     };
 
@@ -394,8 +392,8 @@ fn own_card(ui: &mut Ui, host: &HostSummary, how: Own, size: Vec2, first: bool) 
 }
 
 /// The devices that reach this PC, each with its card, ending with the
-/// card that pairs one more where `pairs` says there is a page for it.
-fn registered(ui: &mut Ui, clients: &[Client], pairs: bool) -> Option<Chosen> {
+/// card that pairs one more.
+fn registered(ui: &mut Ui, clients: &[Client]) -> Option<Chosen> {
     ui.add_space(12.0);
     ui.label(RichText::new("Registered clients").size(21.0).color(theme::text()));
     let line = match clients.len() {
@@ -409,16 +407,14 @@ fn registered(ui: &mut Ui, clients: &[Client], pairs: bool) -> Option<Chosen> {
     let (columns, size) = grid(ui);
     let mut chosen = None;
     let mut slots: Vec<Option<&Client>> = clients.iter().map(Some).collect();
-    if pairs {
-        slots.push(None);
-    }
+    slots.push(None);
     for row in slots.chunks(columns) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             for slot in row {
                 let opened = match slot {
                     Some(client) => client_card(ui, client, size).then(|| client.opens.clone()),
-                    None => add_card(ui, size, false, "Pair a device", "by its PIN")
+                    None => add_card(ui, size, false, "Pair a device", "by its PIN or a QR code")
                         .then_some(Opened::Pairing),
                 };
                 chosen = chosen.take().or(opened.map(Chosen::Client));
@@ -553,13 +549,28 @@ fn add_form(ui: &mut Ui, state: &mut State) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(RichText::new("Add a PC by its address").size(18.0));
+            take_dropped(ui, state);
+            if state.add.scanning {
+                scan_form(ui, state);
+                return;
+            }
+            let title = if state.has_camera { "Add a PC" } else { "Add a PC by its address" };
+            ui.label(RichText::new(title).size(18.0));
             ui.add(
                 egui::Label::new(widgets::dim(
                     "Use the address of the PC on your network. It looks like 192.168.1.20.",
                 ))
                 .wrap(),
             );
+            if state.has_camera {
+                ui.add(
+                    egui::Label::new(widgets::dim(
+                        "Or scan the QR code the PC shows: in Leto, on the PC, open \
+                         \u{201c}Pair a device\u{201d}. There is no PIN to type then.",
+                    ))
+                    .wrap(),
+                );
+            }
             ui.add_space(8.0);
 
             let mut submit = false;
@@ -569,6 +580,9 @@ fn add_form(ui: &mut Ui, state: &mut State) {
                 let field = ui.add_enabled(
                     !state.add.busy,
                     egui::TextEdit::singleline(&mut state.add.address)
+                        // Its own name: a camera found meanwhile adds words
+                        // above it, and it has to keep the keyboard.
+                        .id(egui::Id::unique("address of the PC to add"))
                         .hint_text("192.168.1.20")
                         .desired_width(260.0_f32.min(ui.available_width() - 12.0))
                         .margin(egui::Margin::symmetric(12, 10)),
@@ -577,10 +591,16 @@ fn add_form(ui: &mut Ui, state: &mut State) {
                     field.request_focus();
                 }
                 submit = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                if state.add.busy {
+                if let Some((_, name)) = &state.add.joining {
+                    widgets::waiting(ui, &format!("Pairing with {name}…"));
+                } else if state.add.busy {
                     widgets::waiting(ui, "Asking the PC…");
                 } else {
                     submit |= widgets::primary_button(ui, "Add").clicked();
+                    if state.has_camera && widgets::quiet_button(ui, "Scan a QR code").clicked() {
+                        state.add.scanning = true;
+                        state.add.error = None;
+                    }
                     cancel |= widgets::quiet_button(ui, "Cancel").clicked();
                 }
             });
@@ -596,6 +616,47 @@ fn add_form(ui: &mut Ui, state: &mut State) {
             }
         });
 }
+
+/// What the camera sees while it looks for the QR code of a PC.
+fn scan_form(ui: &mut Ui, state: &mut State) {
+    ui.label(RichText::new("Scan the QR code of a PC").size(18.0));
+    ui.add(
+        egui::Label::new(widgets::dim(
+            "On the PC, in Leto, open \u{201c}Pair a device\u{201d}, and show its QR code to the \
+             camera. Leto reads it by itself, and pairs.",
+        ))
+        .wrap(),
+    );
+    ui.add_space(8.0);
+    scan::view(ui, state.add.camera);
+    if let Some(error) = &state.add.error {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(error).color(theme::problem())).wrap());
+    }
+    ui.add_space(8.0);
+    let back = widgets::back_asked(ui);
+    if widgets::quiet_button(ui, "Cancel").clicked() || back {
+        state.add.scanning = false;
+        state.add.camera = None;
+        state.add.error = None;
+    }
+}
+
+/// A picture of the QR code of a PC, dropped on the window, is as good as
+/// the code itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_dropped(ui: &Ui, state: &mut State) {
+    let dropped =
+        ui.input(|input| input.raw.dropped_files.first().map(|file| file.path().to_path_buf()));
+    let Some(path) = dropped.filter(|path| crate::qr::is_picture(path)) else { return };
+    match crate::qr::read_picture(&path).and_then(crate::qr::invitation) {
+        Ok(invitation) => state.scanned_invitation(invitation),
+        Err(why) => state.add.error = Some(why),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn take_dropped(_ui: &Ui, _state: &mut State) {}
 
 enum Dot {
     Full(egui::Color32),
@@ -689,5 +750,40 @@ impl Badge {
                 painter.galley(at, label, theme::dim());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Pos2, RawInput};
+
+    use super::*;
+
+    /// The cameras are looked for once the form is open: what they add to it
+    /// must not take the keyboard from the address.
+    #[test]
+    fn a_camera_found_while_the_address_is_typed_leaves_the_keyboard_there() {
+        let ctx = egui::Context::default();
+        let mut state = State::new();
+        state.add.open = true;
+        state.add.wants_keyboard = true;
+        let mut typed = |has_camera: bool, text: &str| {
+            state.has_camera = has_camera;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 900.0))),
+                events: vec![Event::Text(text.to_owned())],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| add_form(ui, &mut state));
+            // Nothing draws the frame: its textures go nowhere.
+            output.textures_delta.clear();
+            state.add.address.clone()
+        };
+        typed(false, "");
+        assert_eq!(typed(false, "10."), "10.");
+        typed(true, "");
+        assert_eq!(typed(true, "0."), "10.0.");
+        typed(false, "");
+        assert_eq!(typed(false, "2.2"), "10.0.2.2");
     }
 }

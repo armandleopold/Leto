@@ -21,6 +21,21 @@ pub struct PairPhase1Request {
     /// it to the person beside an Accept button. Never to another host: it
     /// travels in the clear.
     pub offered_pin: Option<OfferedPin>,
+    /// Leto Extension: the proof that this device was invited by the host,
+    /// which then asks nobody for the PIN.
+    pub proof: Option<InvitedProof>,
+}
+
+/// Leto Extension: what proves that this device holds the secret of an
+/// invitation, in upper case hexadecimal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InvitedProof {
+    /// For Apollo, as its one-time PIN wants it (`otpauth`): see
+    /// [`apollo_proof`](super::apollo_proof).
+    Apollo(String),
+    /// For Leto's own host (`letoinvite`): see
+    /// [`leto_proof`](super::leto_proof).
+    Leto(String),
 }
 
 /// Leto Extension: a PIN given with the first request, which no log shows.
@@ -71,6 +86,13 @@ impl Request for PairPhase1Request {
             })?;
         }
 
+        let (key, value) = match &self.proof {
+            Some(InvitedProof::Apollo(proof)) => ("otpauth", proof),
+            Some(InvitedProof::Leto(proof)) => ("letoinvite", proof),
+            None => return Ok(()),
+        };
+        query_builder.append(QueryParam { key, value })?;
+
         Ok(())
     }
 
@@ -110,6 +132,15 @@ impl Request for PairPhase1Request {
                 .get("letopin")
                 .ok()
                 .map(|pin| OfferedPin(pin.to_string())),
+            proof: query_map
+                .get("letoinvite")
+                .map(|proof| InvitedProof::Leto(proof.to_string()))
+                .or_else(|_| {
+                    query_map
+                        .get("otpauth")
+                        .map(|proof| InvitedProof::Apollo(proof.to_string()))
+                })
+                .ok(),
         })
     }
 }

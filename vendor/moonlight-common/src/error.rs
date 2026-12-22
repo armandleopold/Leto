@@ -44,6 +44,10 @@ pub enum Error {
     PairingFailedWrongPin,
     #[error("failed")]
     PairingFailed,
+    /// Leto: the host shows another certificate than the one of the
+    /// invitation this device was given.
+    #[error("the host is not the one that invited this device")]
+    PairingFailedOtherHost,
     #[error("this action requires pairing")]
     NotPaired,
     // -- Moonlight Shared

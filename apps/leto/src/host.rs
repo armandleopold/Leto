@@ -31,6 +31,7 @@ use crate::{
     },
 };
 
+mod invite;
 mod own;
 mod registered;
 
@@ -65,6 +66,9 @@ pub struct Sharing {
     own_host: own::Own,
     /// Apollo's devices and what each may do, as the screen shows them.
     registered: registered::Registered,
+    /// Where both share this PC, a device is paired with Apollo rather than
+    /// with Leto itself.
+    pairs_with_apollo: bool,
     /// What the camera that is being sent sees, and how many pictures had
     /// arrived when it was last drawn.
     camera: Option<(TextureHandle, u64)>,
@@ -90,6 +94,7 @@ impl Default for Sharing {
             devices_read: Instant::now(),
             own_host: own::Own::default(),
             registered: registered::Registered::default(),
+            pairs_with_apollo: false,
             camera: None,
             wanted: false,
             streamed: false,
@@ -118,6 +123,7 @@ impl Sharing {
     ) {
         self.wanted = wanted;
         self.own_host.follow(stream, window, ctx);
+        self.registered.follow(ctx);
         self.streamed = *stream;
         if self.cable.as_deref() != cable {
             self.cable = cable.map(str::to_owned);
@@ -266,17 +272,19 @@ impl Sharing {
             ui.ctx().request_repaint_after(GLANCE);
             return self.own_host.page(ui, key, icons) || back;
         }
+        if *opened == Opened::Pairing {
+            let back = widgets::back_button(ui, back_to).clicked();
+            ui.add_space(4.0);
+            ui.ctx().request_repaint_after(GLANCE);
+            return self.pairing(ui) || back;
+        }
         let State::Beside(companion, ..) = &self.state else { return true };
         let back = widgets::back_button(ui, back_to).clicked();
         ui.add_space(4.0);
         ui.ctx().request_repaint_after(GLANCE);
         match opened {
             // Shown above.
-            Opened::Own(_) => true,
-            Opened::Pairing => {
-                self.registered.pairing(ui, companion.apollo());
-                back
-            }
+            Opened::Own(_) | Opened::Pairing => true,
             Opened::Client(key) => {
                 let (sender, speaker) = (companion.sender(), companion.speaker());
                 let doing = self
@@ -291,6 +299,37 @@ impl Sharing {
                 back || gone
             }
         }
+    }
+
+    /// The page that pairs one more device: with Leto itself, with Apollo,
+    /// or with the one the person chooses where both share this PC. Returns
+    /// whether there is nothing to show.
+    fn pairing(&mut self, ui: &mut Ui) -> bool {
+        widgets::title(ui, "Pair a device");
+        ui.add_space(8.0);
+        let by_leto = self.own_host.id().is_some();
+        let State::Beside(companion, ..) = &self.state else {
+            return self.own_host.pairing(ui);
+        };
+        if by_leto {
+            // As high as its buttons, for the words to be in line with them.
+            let row = Layout::left_to_right(Align::Center);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), row, |ui| {
+                ui.label(widgets::dim("Pair it with"));
+                for (name, apollo) in [("Leto itself", false), ("Apollo", true)] {
+                    let chosen = self.pairs_with_apollo == apollo;
+                    if ui.add(registered::small_button(name, chosen)).clicked() {
+                        self.pairs_with_apollo = apollo;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            if !self.pairs_with_apollo {
+                return self.own_host.pairing(ui);
+            }
+        }
+        self.registered.pairing(ui, companion.apollo());
+        false
     }
 
     /// The screen, which shows how this PC is shared: its switches and

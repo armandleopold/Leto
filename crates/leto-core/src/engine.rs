@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
     input::InputAllowed,
+    invite::Invitation,
     model::{AppSummary, Encrypted, HostId, HostSummary, Pin, TunnelSummary},
 };
 
@@ -23,6 +24,12 @@ pub enum Request {
     Add(String),
     Pair {
         host: HostId,
+        attempt: u64,
+    },
+    /// Find the PC whose QR code this device read, and pair with it: nobody
+    /// types anything. Answered with [`Event::PairingEnded`].
+    Join {
+        invitation: Invitation,
         attempt: u64,
     },
     /// Load the apps of a PC, then their covers.

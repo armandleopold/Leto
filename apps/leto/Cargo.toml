@@ -44,7 +44,7 @@ rxing = { version = "0.8.6", default-features = false, features = ["encoding_rs"
 # A stand-in PC to stream from in tests.
 leto-testhost = { workspace = true }
 # Makes the QR codes the tests read back.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { workspace = true }
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 # The window draws with OpenGL. Where no graphics card gives OpenGL, as in a
@@ -59,6 +59,8 @@ gilrs = { version = "0.11", default-features = false, features = ["wgi"] }
 arboard = { version = "3.6", default-features = false }
 # This PC as a host: for now, the companion beside Apollo.
 leto-host = { workspace = true }
+# The QR code this PC shows to pair a device.
+qrcode = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # The icon beside the clock while this PC is shared.

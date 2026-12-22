@@ -2653,6 +2653,7 @@ version = "0.1.2"
 dependencies = [
  "arboard",
  "gethostname",
+ "if-addrs",
  "leto-client",
  "leto-core",
  "leto-media",
@@ -2730,6 +2731,7 @@ dependencies = [
  "mdns-sd",
  "opus-rs",
  "pem 3.0.6",
+ "ring",
  "rustls",
  "serde_json",
 ]

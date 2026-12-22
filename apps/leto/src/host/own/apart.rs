@@ -25,6 +25,7 @@ use leto_host::{
 use leto_system::service::State;
 
 use super::{GLANCE, Raiser};
+use crate::host::invite::Answer;
 
 /// How often the app looks at what Windows says of the service.
 const SERVICE_EVERY: Duration = Duration::from_secs(2);
@@ -55,6 +56,8 @@ enum Order {
     Rename { key: String, name: String },
     Forget { key: String },
     EndStream { key: String },
+    Invite { told: Sender<Answer> },
+    Withdraw,
 }
 
 /// The host apart from the app, as the app sees it.
@@ -132,6 +135,16 @@ impl Apart {
     pub fn end_stream_of(&self, key: &str) {
         self.order(Order::EndStream { key: key.to_owned() });
     }
+
+    /// Asks for the QR code a device pairs by, and hands it to `told`.
+    pub fn invite(&self, told: Sender<Answer>) {
+        self.order(Order::Invite { told });
+    }
+
+    /// The QR code is no longer on screen.
+    pub fn withdraw_invitation(&self) {
+        self.order(Order::Withdraw);
+    }
 }
 
 /// Hands the host what the person asks, and looks at it a few times a
@@ -189,6 +202,15 @@ fn hand(link: &Link, order: Order) {
         Order::Rename { key, name } => link.rename(&key, &name).map(drop),
         Order::Forget { key } => link.forget(&key).map(drop),
         Order::EndStream { key } => link.end_stream(&key),
+        Order::Invite { told } => {
+            let answer = link.invite();
+            let _ = told.send(match &answer {
+                Ok(invitation) => Ok(invitation.clone()),
+                Err(error) => Err(format!("{error}.")),
+            });
+            answer.map(drop)
+        }
+        Order::Withdraw => link.withdraw_invitation(),
     };
     if let Err(error) = done {
         log::warn!("the host of the service did not take what was asked: {error}");

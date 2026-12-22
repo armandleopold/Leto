@@ -18,10 +18,10 @@ mod apart;
 use std::{
     collections::BTreeMap,
     io,
-    net::{IpAddr, UdpSocket},
+    net::IpAddr,
     sync::{
         Arc,
-        mpsc::{self, Receiver, TryRecvError},
+        mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -34,13 +34,18 @@ use egui::{
 use leto_core::model::Pin;
 use leto_host::{
     desktop::{self, Shared, Sharing},
+    invite::{LASTS, main_address},
     link::{Running, Status},
     server::{Asking, Outcome},
 };
 use leto_system::pads;
 
 use self::apart::{Apart, Change, Changed, Changing, Seen, Service};
-use super::{card, dot, registered};
+use super::{
+    card, dot,
+    invite::{Answer, Code, Host},
+    registered,
+};
 use crate::{
     settings::ClientIcon,
     theme,
@@ -165,6 +170,24 @@ impl Hosting<'_> {
         match self {
             Self::Here(shared) => shared.host().end_stream_of(key),
             Self::Apart(apart) => apart.end_stream_of(key),
+        }
+    }
+
+    /// Asks for the QR code a device pairs by, and hands it to `told`.
+    fn invite(&self, told: Sender<Answer>) {
+        match self {
+            Self::Here(shared) => {
+                let _ = told.send(shared.invite().map_err(|error| format!("{error}.")));
+            }
+            Self::Apart(apart) => apart.invite(told),
+        }
+    }
+
+    /// The QR code is no longer on screen: it no longer works.
+    fn withdraw_invitation(&self) {
+        match self {
+            Self::Here(shared) => shared.host().withdraw_invitation(),
+            Self::Apart(apart) => apart.withdraw_invitation(),
         }
     }
 }
@@ -351,6 +374,8 @@ pub struct Own {
     changing: Option<Changing>,
     /// The last change of the service that was not made, and why.
     unchanged: Option<(Change, Changed)>,
+    /// The QR code a device pairs by, on the page that pairs one.
+    code: Code,
 }
 
 impl Default for Own {
@@ -365,6 +390,7 @@ impl Default for Own {
             service: Service::default(),
             changing: None,
             unchanged: None,
+            code: Code::default(),
         }
     }
 }
@@ -376,6 +402,11 @@ impl Own {
     /// which comes back when a device asks to pair.
     pub fn follow(&mut self, wanted: &mut bool, window: Option<isize>, ctx: &egui::Context) {
         self.service.look(false);
+        if self.code.follow(ctx)
+            && let Some(hosting) = hosting(&self.state)
+        {
+            hosting.withdraw_invitation();
+        }
         if let Some(changing) = &self.changing
             && let Some(changed) = changing.over()
         {
@@ -429,7 +460,7 @@ impl Own {
     }
 
     fn start(&mut self) {
-        self.address = address_here();
+        self.address = main_address();
         let (tell, told) = mpsc::channel();
         let spawned = thread::Builder::new().name("leto-host start".to_owned()).spawn(move || {
             let started = leto_client::default_directory()
@@ -466,7 +497,7 @@ impl Own {
         self.off();
         let Some((at, _)) = apart::places() else { return };
         log::info!("this PC is streamed by the host apart from the app: the app only shows it");
-        self.address = address_here();
+        self.address = main_address();
         self.gamepads = gamepads();
         self.state = State::Apart(Apart::start(at, window, ctx));
     }
@@ -729,6 +760,30 @@ impl Own {
             name: device.name,
         });
         Some(devices.collect())
+    }
+
+    /// The cards that pair one more device with Leto itself: by the PIN it
+    /// shows, which Leto asks for when the device does, and by a QR code.
+    /// Returns whether there is nothing to show: Leto does not stream this
+    /// PC itself.
+    pub fn pairing(&mut self, ui: &mut Ui) -> bool {
+        let Some(hosting) = hosting(&self.state) else { return true };
+        let Some(now) = hosting.now() else { return true };
+        card(ui, "Its PIN", |ui| {
+            ui.add(
+                egui::Label::new(widgets::dim(
+                    "On the device, in Leto, add this PC and ask to pair: Leto then comes in \
+                     front here, and asks for the PIN the device shows.",
+                ))
+                .wrap(),
+            );
+        });
+        // Each pairing has its number, so the last that worked is enough.
+        let paired = now.outcome.filter(|outcome| outcome.paired);
+        let paired = paired.map(|outcome| outcome.number.to_string()).into_iter().collect();
+        let host = Host { paired: &paired, invites: now.invites, lasts: LASTS };
+        self.code.show(ui, &host, |told| hosting.invite(told));
+        false
     }
 
     /// The page of the device Leto knows as `key`. Returns whether there is
@@ -1352,16 +1407,6 @@ const fn digit_of(key: Key) -> Option<char> {
         Key::Num9 => '9',
         _ => return None,
     })
-}
-
-/// The address of this PC on the network it reaches the others through.
-/// Nothing is sent: the system is only asked which of its addresses it
-/// would use.
-fn address_here() -> Option<IpAddr> {
-    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
-    socket.connect(("192.0.2.1", 9)).ok()?;
-    let address = socket.local_addr().ok()?.ip();
-    (!address.is_loopback() && !address.is_unspecified()).then_some(address)
 }
 
 #[cfg(test)]

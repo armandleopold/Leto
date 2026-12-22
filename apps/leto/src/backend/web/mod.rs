@@ -461,6 +461,13 @@ impl Backend {
 
     pub fn look_for_devices(&self) {}
 
+    pub fn look_for_cameras(&self) {}
+
+    /// None that reads a QR code: a browser scans nothing.
+    pub fn has_camera(&self) -> bool {
+        false
+    }
+
     pub fn choose_devices(&self, _chosen: &crate::settings::DeviceChoices) {}
 
     pub fn test_sound(&self) {}

@@ -1246,6 +1246,39 @@ its code, with its certificate. The stand-in host of the tests keeps it as
 they do (`Options::keeps_attempts`), since a client has to get past that
 on a real PC.
 
+A device with a camera pairs without a code typed anywhere. The page "Pair
+a device", behind the last card under the devices, shows a QR code under
+the PIN (`apps/leto/src/host/invite.rs`), and "Add a PC", on the device,
+offers to scan it once a camera was found there. The code is an address of
+its own, `leto://pair?…` (`leto_core::invite`), with all the device needs:
+the id and the name of the PC, the addresses it has at that moment (IPv4,
+a VPN's among them), its port, the SHA-256 of its certificate, a PIN, and
+a secret of 128 random bits. The device asks at every address at once,
+keeps the answer of the PC of that id, and pairs with the proof that it
+read the code; the pairing goes on as any other, each side proving that it
+holds the PIN and the key of its certificate. What the proof is depends on
+who hosts the PC:
+
+- Leto's own host takes it as `letoinvite` in the first request: a SHA-256
+  over the secret, the salt and the certificate of the device
+  (`leto_proof` in moonlight-common), so that nobody between the two can
+  put a certificate of their own in its place. The host asks nobody
+  (`Host::invite`). The secret works once, for five minutes.
+- Apollo takes it as `otpauth`: its own one-time PIN, which Leto asks for
+  on Apollo's pages (`/api/otp`) once the owner signed in, with the secret
+  as its passphrase. It works once, for three minutes. The proof does not
+  cover the certificate of the device: that is Apollo's protocol.
+
+Either way the device stops at the first answer when the certificate is
+not the one of the code (`PairingFailedOtherHost`). Where a typed PIN
+trusts the certificate that arrives, a scanned code has said which one to
+expect. The page makes another code before one ends, or once one was used,
+and Leto's own host takes the last one back when the page is left. A
+picture of the code dropped on the form of "Add a PC" is read as well.
+Whoever photographs the code while it is on screen can pair in the place
+of the device it was meant for, and is then in the list of devices. A
+browser scans nothing: the paired device would be its bridge.
+
 A paired device has a card on the first screen, under the PCs, with those
 of the devices Apollo is paired with: its name, an icon, and whether it
 streams. Its page renames it, ends its stream, and unpairs it, which ends
@@ -1397,7 +1430,9 @@ talks to a PC that presents exactly that certificate, and the PC only answers
 a client it knows. `leto-client` has its own HTTPS transport for this, because
 the ones shipped with moonlight-common-rust accept any certificate. A PC that
 was reinstalled therefore has to be paired again, and something else on the
-network cannot pass for it.
+network cannot pass for it. A PC paired by its QR code is held to its
+certificate from the very first request: see
+[above](#a-pc-shared-by-leto-itself).
 
 Every HTTPS connection to a PC is a full TLS handshake, in which the client
 shows its certificate again: the transport never resumes a session. Apollo

@@ -7,6 +7,7 @@
 use leto_core::{
     engine::{Choices, Rate, ScreenMode, Sending, WireGuardFile},
     input::InputAllowed,
+    invite::Invitation,
     model::{AppSummary, Encrypted, HostId, HostSummary, Pin, Reachability, TunnelSummary},
 };
 
@@ -185,6 +186,13 @@ pub struct AddForm {
     /// The backend is trying the address.
     pub busy: bool,
     pub error: Option<String>,
+    /// The camera looks for the QR code of a PC.
+    pub scanning: bool,
+    /// What the camera shows while it looks, and the size it captures at.
+    pub camera: Option<(egui::TextureId, [usize; 2])>,
+    /// The PC whose QR code was read, by its name, and the attempt that
+    /// pairs with it.
+    pub joining: Option<(u64, String)>,
 }
 
 /// Leto's own WireGuard tunnel, as the settings show it, and the form that
@@ -227,6 +235,8 @@ pub struct State {
     /// The last search could listen on the network.
     pub network_searched: bool,
     pub add: AddForm,
+    /// This device has a camera, which can read the QR code of a PC.
+    pub has_camera: bool,
     pub notice: Option<String>,
     /// The PCs asked to wake up, until they answer or Leto gives up.
     pub waking: Vec<HostId>,
@@ -250,6 +260,7 @@ impl State {
             searched: false,
             network_searched: true,
             add: AddForm::default(),
+            has_camera: false,
             notice: None,
             waking: Vec::new(),
             tunnel: TunnelForm::default(),
@@ -509,6 +520,24 @@ impl State {
         self.add.error = None;
     }
 
+    /// The camera, or a picture, gave the QR code a PC shows: that says all
+    /// there is to know, and Leto pairs with that PC at once.
+    // A browser scans nothing: see `docs/architecture.md`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn scanned_invitation(&mut self, invitation: Invitation) {
+        let form = &mut self.add;
+        if form.busy {
+            return;
+        }
+        self.attempts += 1;
+        form.scanning = false;
+        form.camera = None;
+        form.error = None;
+        form.busy = true;
+        form.joining = Some((self.attempts, invitation.name.clone()));
+        self.requests.push(Request::Join { invitation, attempt: self.attempts });
+    }
+
     /// The person confirmed the address in the form.
     pub fn submit_address(&mut self) {
         let address = self.add.address.trim().to_owned();
@@ -578,6 +607,12 @@ impl State {
 
     /// The camera could not look for a QR code, for `why`.
     pub fn scan_failed(&mut self, why: String) {
+        if self.add.scanning {
+            self.add.scanning = false;
+            self.add.camera = None;
+            self.add.error = Some(why);
+            return;
+        }
         let form = &mut self.tunnel;
         form.scanning = false;
         form.camera = None;
@@ -645,6 +680,23 @@ impl State {
                     && pairing.attempt == attempt
                 {
                     pairing.step = PairingStep::ShowingPin { pin, since: now };
+                }
+            }
+            Event::PairingEnded { attempt, result }
+                if self.add.joining.as_ref().is_some_and(|(joining, _)| *joining == attempt) =>
+            {
+                match result {
+                    Ok(host) => {
+                        self.add = AddForm::default();
+                        if self.screen == Screen::Pcs {
+                            self.show_apps(host);
+                        }
+                    }
+                    Err(message) => {
+                        self.add.busy = false;
+                        self.add.joining = None;
+                        self.add.error = Some(message);
+                    }
                 }
             }
             Event::PairingEnded { attempt, result } => {
@@ -1060,6 +1112,58 @@ mod tests {
         state.apply(Event::Added(Ok(salon.clone())), 2.0);
         assert_eq!(state.add, AddForm::default());
         assert!(matches!(&state.screen, Screen::Pairing(pairing) if pairing.host == salon));
+    }
+
+    fn invitation() -> Invitation {
+        Invitation {
+            id: "id-Salon".to_owned(),
+            name: "Salon".to_owned(),
+            addresses: vec!["192.168.1.20".parse().expect("an address")],
+            port: 48_089,
+            fingerprint: [7; 32],
+            pin: pin(),
+            secret: "AAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_qr_code_of_a_pc_pairs_with_it_and_shows_its_apps() {
+        let mut state = state_with(Vec::new());
+        state.open_add_form();
+        state.add.scanning = true;
+        state.scanned_invitation(invitation());
+        assert!(!state.add.scanning && state.add.busy);
+        assert_eq!(state.add.joining, Some((1, "Salon".to_owned())));
+        // A second look at the same code asks for nothing more.
+        state.scanned_invitation(invitation());
+        assert_eq!(state.take_requests(), [Request::Join { invitation: invitation(), attempt: 1 }]);
+
+        let salon = host("Salon", true, Reachability::Online);
+        state.apply(Event::PairingEnded { attempt: 1, result: Ok(salon.clone()) }, 2.0);
+        assert_eq!(state.add, AddForm::default());
+        assert!(matches!(&state.screen, Screen::Apps(view) if view.host == salon));
+        assert_eq!(state.take_requests(), [Request::Apps(salon.id)]);
+    }
+
+    #[test]
+    fn a_qr_code_that_does_not_pair_says_why_and_another_can_be_scanned() {
+        let mut state = state_with(Vec::new());
+        state.open_add_form();
+        state.scanned_invitation(invitation());
+        state.apply(Event::PairingEnded { attempt: 1, result: Err("Too old.".into()) }, 2.0);
+        assert!(state.add.open && !state.add.busy);
+        assert_eq!(state.add.error.as_deref(), Some("Too old."));
+        state.take_requests();
+
+        state.add.scanning = true;
+        state.scan_failed("The camera is in use.".to_owned());
+        assert!(!state.add.scanning);
+        assert_eq!(state.add.error.as_deref(), Some("The camera is in use."));
+        assert_eq!(state.tunnel.refused, None);
+
+        state.scanned_invitation(invitation());
+        assert_eq!(state.add.error, None);
+        assert_eq!(state.take_requests(), [Request::Join { invitation: invitation(), attempt: 2 }]);
     }
 
     #[test]

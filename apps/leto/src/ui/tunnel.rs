@@ -1,10 +1,10 @@
 //! Leto's own WireGuard tunnel, in the settings: the file it comes from,
 //! how it is doing, and taking it away again.
 
-use egui::{Align, Color32, Layout, Rect, RichText, Sense, TextStyle, Ui, vec2};
+use egui::{Align, Color32, Layout, RichText, Sense, TextStyle, Ui, vec2};
 use leto_core::model::TunnelSummary;
 
-use super::widgets;
+use super::{scan, widgets};
 use crate::{state::TunnelForm, theme};
 
 /// What the person asked for about the tunnel.
@@ -34,8 +34,6 @@ const HOW: &str = "Paste the text of a WireGuard file, drop the file or a pictur
                    other off.";
 const SCAN: &str = "Show the camera the QR code of a WireGuard file, as your WireGuard server \
                     or the WireGuard app shows it. Leto reads it by itself.";
-/// Widest the camera's picture gets in the card.
-const VIEW_WIDTH: f32 = 420.0;
 const HINT: &str = "[Interface]\nPrivateKey = …\nAddress = 10.8.0.2/24\n\n[Peer]\nPublicKey = \
                     …\nEndpoint = home.example.org:51820\nAllowedIPs = 10.8.0.0/24";
 
@@ -177,36 +175,7 @@ fn scan_button(ui: &mut Ui, form: &mut TunnelForm) {
 fn scan(ui: &mut Ui, form: &mut TunnelForm) {
     ui.add(egui::Label::new(widgets::dim(SCAN).size(theme::SMALL)).wrap());
     ui.add_space(6.0);
-    let width = ui.available_width().min(VIEW_WIDTH);
-    let (view, _) =
-        ui.allocate_exact_size(vec2(width, (width * 3.0 / 4.0).round()), Sense::hover());
-    ui.painter().rect_filled(view, theme::CONTROL_RADIUS, theme::ground());
-    match form.camera {
-        Some((texture, [w, h])) if w > 0 && h > 0 => {
-            // The whole picture, as it is: a code read in a mirror does not
-            // look like the one on the other screen.
-            let size = vec2(w as f32, h as f32);
-            let scale = (view.width() / size.x).min(view.height() / size.y);
-            let shown = Rect::from_center_size(view.center(), size * scale);
-            egui::Image::new((texture, shown.size()))
-                .corner_radius(theme::CONTROL_RADIUS)
-                .paint_at(ui, shown);
-            let side = shown.width().min(shown.height()) * 0.7;
-            let aim = Rect::from_center_size(shown.center(), vec2(side, side));
-            let stroke = egui::Stroke::new(2.0, theme::sun());
-            ui.painter().rect_stroke(aim, theme::CONTROL_RADIUS, stroke, egui::StrokeKind::Middle);
-        }
-        _ => {
-            let mut inside = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(view.shrink(16.0))
-                    .layout(Layout::top_down(Align::Center)),
-            );
-            inside.add_space((view.height() / 2.0 - 24.0).max(0.0));
-            inside.add(egui::Spinner::new().size(22.0).color(theme::sun()));
-            inside.label(widgets::dim("Waiting for the camera…"));
-        }
-    }
+    scan::view(ui, form.camera);
     ui.add_space(4.0);
     if let Some(why) = &form.refused {
         ui.add(egui::Label::new(RichText::new(why).color(theme::problem())).wrap());
@@ -268,7 +237,7 @@ fn take_dropped(ui: &Ui, form: &mut TunnelForm) {
         return;
     };
     if crate::qr::is_picture(&path) {
-        match crate::qr::read_picture(&path) {
+        match crate::qr::read_picture(&path).and_then(crate::qr::explain) {
             Ok(text) => {
                 form.draft.0 = text;
                 form.refused = None;

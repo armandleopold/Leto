@@ -23,6 +23,7 @@ use leto_core::{
         Sending, StreamEnd, WireGuardFile,
     },
     input::Input,
+    invite::Invitation,
     model::VoiceCoding,
 };
 
@@ -251,6 +252,7 @@ impl<S: Shell> Service<S> {
                 shell.tell(Event::Added(added));
             }
             Request::Pair { host, attempt } => pair(&client, &*shell, &host, attempt),
+            Request::Join { invitation, attempt } => join(&client, &*shell, &invitation, attempt),
             Request::Apps(host) => apps(&client, &*shell, &host, &apps_asked),
             Request::Forget(host) => {
                 if let Err(error) = client.forget(&host) {
@@ -566,6 +568,19 @@ fn pair(client: &Client, shell: &impl Shell, host: &HostId, attempt: u64) {
     });
     shell.tell(Event::Hosts(client.hosts()));
     shell.tell(Event::PairingEnded { attempt, result: result.map_err(|error| explain(&error)) });
+}
+
+fn join(client: &Client, shell: &impl Shell, invitation: &Invitation, attempt: u64) {
+    let result = client.join(invitation).map_err(|error| match error {
+        Error::Offline => format!(
+            "{} did not answer. This device has to be on the same network as that PC, or reach \
+             it through a VPN.",
+            invitation.name
+        ),
+        error => explain(&error),
+    });
+    shell.tell(Event::Hosts(client.hosts()));
+    shell.tell(Event::PairingEnded { attempt, result });
 }
 
 fn apps(client: &Client, shell: &impl Shell, host: &HostId, apps_asked: &AtomicU64) {
@@ -1211,6 +1226,12 @@ fn words(error: &Error) -> String {
             "Another device is pairing with this PC right now. Try again in a moment.".to_owned()
         }
         Error::PairingFailed => "The PC refused the pairing.".to_owned(),
+        Error::InvitationOver => "This QR code was used already, or is too old. Scan the one the \
+                                  PC shows now."
+            .to_owned(),
+        Error::OtherHost => "A PC answered, but it is not the one that shows this QR code. \
+                             Check that this device is on the same network as that PC."
+            .to_owned(),
         Error::NotPaired => {
             "This PC no longer knows this device. Pair again to continue.".to_owned()
         }
@@ -1312,6 +1333,8 @@ mod tests {
             Error::PinTimeout,
             Error::PairingBusy,
             Error::PairingFailed,
+            Error::InvitationOver,
+            Error::OtherHost,
             Error::NotPaired,
             Error::UnknownHost,
             Error::OtherAppRunning,
