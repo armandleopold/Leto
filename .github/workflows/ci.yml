@@ -100,8 +100,10 @@ jobs:
       # Each tells something of its own, whatever came before.
       - name: Stream a screen Leto makes, and plug gamepads
         if: ${{ !cancelled() }}
+        # Which stops at the first that fails, as PowerShell does not.
+        shell: bash
         run: |
-          cargo test --locked --package leto-system --lib -- --nocapture virtual_screen pads
+          cargo test --locked --package leto-system --lib -- --nocapture --test-threads=1 virtual_screen pads
           cargo test --locked --package leto-media --lib -- --nocapture the_screen_of_this_pc
         env:
           LETO_TRY_DRIVERS: "1"

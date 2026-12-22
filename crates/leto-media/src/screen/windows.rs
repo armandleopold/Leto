@@ -907,6 +907,13 @@ mod tests {
     fn the_screen_of_this_pc_is_encoded_where_windows_hands_one_over() {
         let Some((_turn, mut shown)) = captured(wanted(640, 360)) else { return };
         println!("the screen is encoded by {}", shown.encoder());
+        // Where the pipeline has the driver for it, the screen is one Leto
+        // made.
+        let made = shown.own.as_ref().map(virtual_screen::Shown::name);
+        println!("the screen Leto made: {made:?}");
+        if std::env::var_os("LETO_HOST_VIRTUAL_SCREEN").is_some() {
+            assert!(made.is_some(), "Leto made no screen");
+        }
         let mut decoder = VideoDecoder::new().expect("a decoder");
         let mut picture = Picture::default();
         let started = Instant::now();
@@ -921,6 +928,8 @@ mod tests {
             pictures += 1;
         }
         assert_eq!(pictures, 5, "a still screen is sent again ten times a second");
+        let brightest = picture.rgba.chunks(4).flat_map(|pixel| &pixel[..3]).max();
+        println!("the brightest colour of the picture: {brightest:?}");
         assert_eq!((picture.width, picture.height), (640, 360));
     }
 

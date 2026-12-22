@@ -53,6 +53,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# What a game asks of a gamepad, to see one plugged through the driver.
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_XboxController"] }
+
 [target.'cfg(unix)'.dependencies]
 # Marks the packets that go first. On Android, also the name of a video
 # decoder, looked for so that Android 8 still starts.
