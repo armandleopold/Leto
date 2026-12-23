@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.9](https://github.com/armandleopold/Leto/compare/v0.2.8...v0.2.9) (2026-12-23)
+
+
+### Bug fixes
+
+* keep the bitrate up when a phone changes network or its link trembles ([#184](https://github.com/armandleopold/Leto/issues/184)) ([0c583c2](https://github.com/armandleopold/Leto/commit/0c583c2b187716b906ef377129f3541c9d81944c))
+
 ## [0.2.8](https://github.com/armandleopold/Leto/compare/v0.2.7...v0.2.8) (2026-12-23)
 
 

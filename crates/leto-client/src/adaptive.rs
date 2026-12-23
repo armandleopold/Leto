@@ -11,11 +11,17 @@
 //! is filling up: that one comes first, and heeding it costs no picture.
 //! How it reads them depends on the link. Wi-Fi loses a packet now and then
 //! with nobody to blame, a cable does not; a mobile network takes its time
-//! and changes from one second to the next.
+//! and changes from one second to the next. So one bad moment on those is an
+//! accident, and only trouble that goes on is heeded. Neither is a stream
+//! that hardly uses its rate blamed for what the network does.
 //!
-//! It goes down at once and up slowly, and remembers the rate it had to
-//! leave: it comes near that one again only after a while, and after a
-//! longer one each time it was wrong.
+//! It goes up fast to what is known to work, or until it meets a limit, and
+//! remembers the rate it had to leave: it comes near that one again only
+//! after a while, and after a longer one each time it was wrong.
+//!
+//! A link that dies takes everything with it, and looks like one that
+//! carries less and less. What was learnt then says nothing of the next one:
+//! a stream that comes back starts as any other on its link.
 //!
 //! Leto's own host takes another rate while the stream plays. Sunshine and
 //! Apollo take one only when a stream starts, so there it matters most to
@@ -49,19 +55,42 @@ const MUCH_MISSING: f64 = 5.0;
 const SOME_PACKETS: u64 = 3;
 const MANY_PACKETS: u64 = 5;
 
-/// What is left of the rate when pictures are lost, when they are lost
-/// although the stream used less than half of it, and when the network only
-/// starts to fill up.
+/// What is left of the rate when pictures are lost, when less than half of
+/// what was sent arrives, and when the network only starts to fill up.
 const LOST: f64 = 0.7;
-const LOST_UNUSED: f64 = 0.5;
+const LOST_MOST: f64 = 0.5;
 const FILLING: f64 = 0.85;
 
 /// How much more is asked for at a time: more while no limit was met.
 const MORE: f64 = 1.08;
-const MORE_UNLIMITED: f64 = 1.15;
+const MORE_UNLIMITED: f64 = 1.25;
+
+/// How near the rate that failed the steps get smaller, and the waits
+/// longer.
+const NEAR_LIMIT: f64 = 0.85;
 
 /// The longest wait before the rate that failed is tried again.
-const LONGEST_WAIT: Duration = Duration::from_secs(120);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+/// Over a link that has accidents, the last looks that are judged together,
+/// how many of them have to be bad, and how many in a row have to find slow
+/// answers.
+const LOOKS_JUDGED: usize = 6;
+const LOOKS_LOST: usize = 2;
+const LOOKS_SLOW: u32 = 4;
+
+/// Answers this much later than at their best are no trembling: something
+/// is full, however little the stream sends just now.
+const FAR_TOO_SLOW: Duration = Duration::from_millis(300);
+
+/// Answers that are only a little late do not bring the rate below this
+/// much of what a stream starts with on the link: when less did not help by
+/// then, the stream is not what makes them late.
+const FILLING_LEAVES: u32 = 3;
+
+/// How many looks ago a stream may have used its rate, and still be what
+/// fills the network.
+const LOOKS_USED: u32 = 6;
 
 /// The best round trip is that of the last while: twice this at most.
 const BEST_KEPT: Duration = Duration::from_secs(30);
@@ -82,8 +111,8 @@ const STARTED_TIMES: u32 = 3;
 
 /// What the governor starts with on a mobile network, and towards a PC
 /// that is not on the local network, before it knows better.
-const CELLULAR_START_KBPS: u32 = 8_000;
-const DISTANT_START_KBPS: u32 = 15_000;
+const CELLULAR_START_KBPS: u32 = 15_000;
+const DISTANT_START_KBPS: u32 = 20_000;
 
 /// What arrived so far, each number counted from the start of the stream.
 #[derive(Debug, Clone, Copy, Default)]
@@ -182,12 +211,19 @@ impl Way {
         Self { link: self.link.weaker(link), distant }
     }
 
+    /// Whether it loses packets and answers late now and then, with nobody
+    /// to blame: everything but a cable at home.
+    const fn trembles(self) -> bool {
+        !matches!(self.link.kind, LinkKind::Wired) || self.distant
+    }
+
     /// How long everything has to be fine before more is asked for.
     const fn calm(self) -> Duration {
         match self.link.kind {
-            LinkKind::Wired if !self.distant => Duration::from_secs(3),
-            LinkKind::Cellular => Duration::from_secs(10),
-            LinkKind::Wired | LinkKind::Wifi | LinkKind::Unknown => Duration::from_secs(5),
+            LinkKind::Wired if !self.distant => Duration::from_secs(2),
+            LinkKind::Wired | LinkKind::Wifi | LinkKind::Cellular | LinkKind::Unknown => {
+                Duration::from_secs(3)
+            }
         }
     }
 
@@ -202,11 +238,10 @@ impl Way {
     /// How much longer than at its best an answer takes when something on
     /// the way fills up.
     fn slower(self, best: Duration) -> Duration {
-        let least = match self.link.kind {
-            LinkKind::Cellular => Duration::from_millis(30),
-            _ => Duration::from_millis(15),
-        };
-        least.max(best / 2)
+        if self.distant || self.link.kind == LinkKind::Cellular {
+            return Duration::from_millis(60).max(best * 3 / 4);
+        }
+        Duration::from_millis(15).max(best / 2)
     }
 
     /// The most this link carries of a stream, whatever is asked: half and
@@ -264,12 +299,18 @@ pub struct Governor {
     best_since: Option<Instant>,
     /// Looks in a row at which answers were slow.
     slow: u32,
+    /// How much later than at its best the last answer came.
+    late: Duration,
     /// Nothing is judged before this moment.
     settles: Option<Instant>,
     /// Since when everything is fine, and whether the stream has used most
     /// of its rate meanwhile.
     calm: Option<Instant>,
     used: bool,
+    /// Looks since the stream last sent at least half of its rate, and
+    /// whether less than half of the rate arrived of that.
+    unused_for: u32,
+    choked: bool,
     limit: Option<Limit>,
     /// Whether pictures were lost, at each of the last looks.
     bad: VecDeque<bool>,
@@ -277,6 +318,8 @@ pub struct Governor {
     /// when it last connected.
     started_again: u32,
     connected: Option<Instant>,
+    /// The stream is being started again for the rate it has now.
+    on_purpose: bool,
 }
 
 impl Governor {
@@ -284,7 +327,10 @@ impl Governor {
     /// `known` is what this way carried last time.
     pub fn new(way: Way, most: u32, known: Option<u32>) -> Self {
         let least = LEAST_KBPS.min(most);
-        let start = known.map_or_else(|| way.start(most), |known| known.min(way.carries()));
+        let start = way.start(most);
+        // What was too much an hour ago may have been so for a minute only:
+        // it makes for a careful start, not for a blurred one.
+        let start = known.map_or(start, |known| known.min(way.carries()).max(start / 2));
         Self {
             way,
             most,
@@ -295,13 +341,17 @@ impl Governor {
             best: (None, None),
             best_since: None,
             slow: 0,
+            late: Duration::ZERO,
             settles: None,
             calm: None,
             used: false,
+            unused_for: 0,
+            choked: false,
             limit: None,
             bad: VecDeque::new(),
             started_again: 0,
             connected: None,
+            on_purpose: false,
         }
     }
 
@@ -328,6 +378,17 @@ impl Governor {
         self.slow > 0 || (self.calm.is_none() && self.last.is_some())
     }
 
+    /// The stream is asked for, on `way`, for the first time or again. What a link carried as it
+    /// died is not what this one carries: the stream starts no lower than a
+    /// new one, unless it was stopped for that very rate.
+    pub fn again(&mut self, way: Way, now: Instant) {
+        self.moved(way, now);
+        if !std::mem::take(&mut self.on_purpose) && self.connected.is_some() {
+            self.limit = None;
+            self.set(self.kbps.max(way.start(self.most)));
+        }
+    }
+
     /// The stream connected, for the first time or again. `live` when its
     /// PC changes the rate as it plays.
     pub fn connected(&mut self, now: Instant, live: bool) {
@@ -337,6 +398,7 @@ impl Governor {
         self.settles = None;
         self.calm = Some(now);
         self.used = false;
+        self.unused_for = 0;
         self.bad.clear();
         self.connected = Some(now);
     }
@@ -356,7 +418,7 @@ impl Governor {
             self.best_since = None;
             self.slow = 0;
             self.calm = Some(now);
-            return self.set(self.kbps.min(way.start(self.most)));
+            return self.set(way.start(self.most));
         }
         self.set(self.kbps.min(way.carries()))
     }
@@ -375,10 +437,19 @@ impl Governor {
         match verdict {
             Verdict::Losing | Verdict::Filling => {
                 let left = match verdict {
-                    Verdict::Losing if !self.used => LOST_UNUSED,
+                    Verdict::Losing if self.choked => LOST_MOST,
                     Verdict::Losing => LOST,
                     _ => FILLING,
                 };
+                let mut next = share(self.kbps, left);
+                if verdict == Verdict::Filling && self.late < FAR_TOO_SLOW {
+                    let enough = self.way.start(self.most) / FILLING_LEAVES;
+                    next = next.max(enough.min(self.kbps));
+                }
+                if next == self.kbps {
+                    self.calm = None;
+                    return None;
+                }
                 self.limit = Some(Limit {
                     kbps: self.kbps,
                     times: match self.limit {
@@ -389,7 +460,7 @@ impl Governor {
                 self.calm = None;
                 self.settles = Some(now + SETTLES_IN);
                 self.slow = 0;
-                self.set(share(self.kbps, left))
+                self.set(next)
             }
             Verdict::Unsure => {
                 self.calm = None;
@@ -397,20 +468,31 @@ impl Governor {
             }
             Verdict::Fine => {
                 let calm = *self.calm.get_or_insert(now);
-                let more = if self.limit.is_some() { MORE } else { MORE_UNLIMITED };
-                let next = share(self.kbps, more).min(self.way.carries()).min(self.most);
+                let next = self.next();
                 if next <= self.kbps || now.duration_since(calm) < self.wait(next) {
                     return None;
                 }
                 self.calm = Some(now);
                 self.used = false;
-                if self.limit.is_some_and(|limit| next > share(limit.kbps, 1.1)) {
-                    // It was past that before, and is well past it now.
+                if self.limit.is_some_and(|limit| self.kbps >= limit.kbps) {
+                    // It holds what was too much before.
                     self.limit = None;
                 }
                 self.set(next)
             }
         }
+    }
+
+    /// What to ask for once everything is fine: a big step up to where a
+    /// limit was met, and small ones from there.
+    fn next(&self) -> u32 {
+        let near = self.limit.map(|limit| share(limit.kbps, NEAR_LIMIT));
+        let next = match near {
+            Some(near) if self.kbps >= near => share(self.kbps, MORE),
+            Some(near) => share(self.kbps, MORE_UNLIMITED).min(near.max(self.kbps + 100)),
+            None => share(self.kbps, MORE_UNLIMITED),
+        };
+        next.min(self.way.carries()).min(self.most)
     }
 
     /// How long everything has to be fine before `next` is asked for.
@@ -419,12 +501,12 @@ impl Governor {
         if !self.used {
             // A still screen proves nothing: what it does not use was not
             // tried.
-            wait *= 4;
+            wait *= 2;
         }
         if let Some(limit) = self.limit
-            && next >= share(limit.kbps, 0.9)
+            && next > share(limit.kbps, NEAR_LIMIT)
         {
-            wait *= 4 << limit.times.saturating_sub(1).min(5);
+            wait *= 2 << limit.times.saturating_sub(1).min(5);
         }
         wait.min(LONGEST_WAIT)
     }
@@ -444,9 +526,16 @@ impl Governor {
         // Bits by milliseconds make kilobits a second.
         let bits = look.bytes.saturating_sub(last.bytes) as f64 * 8.0;
         let arrived = bits / (now.duration_since(before).as_secs_f64() * 1000.0).max(1.0);
-        self.used |= arrived >= f64::from(self.kbps) / 2.0;
+        let sent = arrived * (packets + missing) as f64 / packets as f64;
+        let half = f64::from(self.kbps) / 2.0;
+        self.used |= arrived >= half;
+        self.unused_for = if sent >= half { 0 } else { self.unused_for.saturating_add(1) };
+        self.choked = sent >= half && arrived < half;
 
-        let slow = look.round_trip.is_some_and(|took| self.slow(now, took));
+        let late = look.round_trip.map_or(Duration::ZERO, |took| self.late(now, took));
+        self.late = late;
+        let best = look.round_trip.unwrap_or_default().saturating_sub(late);
+        let slow = late > self.way.slower(best);
         self.slow = if slow { self.slow + 1 } else { 0 };
 
         let losing = (broken && missing > 0)
@@ -455,6 +544,9 @@ impl Governor {
         self.bad.push_back(losing);
         if self.bad.len() > LOOKS_KEPT {
             self.bad.pop_front();
+        }
+        if self.way.trembles() && look.waiting < SOME_WAITING {
+            return Some(self.judge_trembling(losing, part));
         }
         Some(if losing {
             Verdict::Losing
@@ -471,9 +563,25 @@ impl Governor {
         })
     }
 
-    /// Whether an answer that `took` this long is slow, against the best
-    /// ones lately.
-    fn slow(&mut self, now: Instant, took: Duration) -> bool {
+    /// The verdict on a link that has accidents: only what goes on counts,
+    /// and only while the stream can be what causes it.
+    fn judge_trembling(&self, losing: bool, part: f64) -> Verdict {
+        let lately = self.bad.iter().rev().take(LOOKS_JUDGED).filter(|bad| **bad).count();
+        let to_blame = self.unused_for <= LOOKS_USED;
+        if losing && lately >= if to_blame { LOOKS_LOST } else { LOOKS_JUDGED - 1 } {
+            Verdict::Losing
+        } else if self.slow >= LOOKS_SLOW && (to_blame || self.late >= FAR_TOO_SLOW) {
+            Verdict::Filling
+        } else if part > self.way.telling() || self.slow >= 2 {
+            Verdict::Unsure
+        } else {
+            Verdict::Fine
+        }
+    }
+
+    /// How much later than the best ones lately an answer that `took` this
+    /// long came.
+    fn late(&mut self, now: Instant, took: Duration) -> Duration {
         let since = *self.best_since.get_or_insert(now);
         if now.duration_since(since) >= BEST_KEPT {
             self.best = (None, self.best.0);
@@ -481,7 +589,7 @@ impl Governor {
         }
         self.best.0 = Some(self.best.0.map_or(took, |best| best.min(took)));
         let best = self.best.0.into_iter().chain(self.best.1).min().unwrap_or(took);
-        took > best + self.way.slower(best)
+        took.saturating_sub(best)
     }
 
     /// For a PC that cannot be steered: the rate to start the stream again
@@ -501,6 +609,7 @@ impl Governor {
             return None;
         }
         self.started_again += 1;
+        self.on_purpose = true;
         self.bad.clear();
         self.set(share(self.kbps, STARTED_AT))
     }
@@ -614,6 +723,104 @@ mod tests {
         }
     }
 
+    /// Ten minutes over a mobile network that is stable and carries far more
+    /// than is asked, as a phone in bed on 5G. Its answers take 40 ms and,
+    /// for a second and a half of every seven, 45 ms longer; every eleventh
+    /// second the radio loses a few packets at once, and a picture with
+    /// them. The screen is `busy` that many seconds of twenty. Returns the
+    /// average rate of the last nine minutes, and the lowest.
+    fn over_steady_mobile(way: Way, busy: usize) -> (f64, u32) {
+        let mut network = Network::new(150_000, 40);
+        let mut governor = started(way, 40_000, &network);
+        let (mut sum, mut lowest, mut looks) = (0.0, u32::MAX, 0.0);
+        for look in 0..1_200_usize {
+            let uses = if look / 2 % 20 < busy { 1.0 } else { 0.1 };
+            let mut seen = network.plays(f64::from(governor.kbps()) * uses);
+            if look % 14 >= 11 {
+                seen.round_trip = seen.round_trip.map(|took| took + Duration::from_millis(45));
+            }
+            if look % 22 == 5 {
+                network.look.missing += 12;
+                network.look.broken += 1;
+                (seen.missing, seen.broken) = (network.look.missing, network.look.broken);
+            }
+            governor.look(network.now, seen);
+            if look >= 120 {
+                sum += f64::from(governor.kbps());
+                lowest = lowest.min(governor.kbps());
+                looks += 1.0;
+            }
+        }
+        (sum / looks, lowest)
+    }
+
+    #[test]
+    fn a_link_that_dies_says_nothing_of_the_next_one() {
+        // At home on Wi-Fi, which is turned off: less and less of the stream
+        // comes, and what the PC is asked no longer reaches it.
+        let mut network = Network::new(100_000, 5);
+        let mut governor = started(WIFI, 15_600, &network);
+        network.steered(&mut governor, 20);
+        network.carries = 200.0;
+        for _ in 0..20 {
+            let seen = network.plays(15_600.0);
+            governor.look(network.now, seen);
+        }
+        assert_eq!(governor.kbps(), LEAST_KBPS);
+        // The stream comes back over 5G as a new one would.
+        governor.again(MOBILE, network.now);
+        assert_eq!(governor.kbps(), 15_000);
+        // Over the same link too: it was away for a moment.
+        let mut network = Network::new(300, 5);
+        let mut governor = started(MOBILE, 30_000, &network);
+        network.steered(&mut governor, 30);
+        governor.again(MOBILE, network.now);
+        assert_eq!(governor.kbps(), 15_000);
+    }
+
+    #[test]
+    fn it_climbs_back_within_two_minutes_once_a_mobile_network_recovers() {
+        let mut network = Network::new(150_000, 40);
+        let mut governor = started(MOBILE, 33_000, &network);
+        network.carries = 4_000.0;
+        network.steered(&mut governor, 20);
+        assert!(governor.kbps() < 4_100, "{}", governor.kbps());
+        network.carries = 150_000.0;
+        network.steered(&mut governor, 60);
+        assert!(governor.kbps() > 12_000, "{}", governor.kbps());
+        network.steered(&mut governor, 60);
+        assert_eq!(governor.kbps(), 33_000);
+    }
+
+    #[test]
+    fn answers_that_stay_a_little_late_do_not_blur_the_picture() {
+        let mut network = Network::new(150_000, 40);
+        let mut governor = started(MOBILE, 33_000, &network);
+        network.steered(&mut governor, 20);
+        // Every other half minute they are late, whatever the stream sends.
+        for look in 0..600 {
+            let mut seen = network.plays(f64::from(governor.kbps()));
+            if look / 60 % 2 == 0 {
+                seen.round_trip = seen.round_trip.map(|took| took + Duration::from_millis(90));
+            }
+            governor.look(network.now, seen);
+            assert!(governor.kbps() >= 5_000, "{}", governor.kbps());
+        }
+    }
+
+    #[test]
+    fn a_mobile_network_that_only_trembles_is_not_to_blame() {
+        // Through a tunnel of the system the kind of link is not known.
+        let tunnel = Way { link: Link::default(), distant: true };
+        for way in [MOBILE, tunnel] {
+            for busy in [20, 10, 2] {
+                let (average, lowest) = over_steady_mobile(way, busy);
+                assert!(average > 36_000.0, "{way:?}, {busy}: {average}, {lowest}");
+                assert!(lowest > 25_000, "{way:?}, {busy}: {average}, {lowest}");
+            }
+        }
+    }
+
     fn started(way: Way, most: u32, network: &Network) -> Governor {
         let mut governor = Governor::new(way, most, None);
         governor.connected(network.now, true);
@@ -632,15 +839,18 @@ mod tests {
         assert_eq!(start(WIFI, 80_000), 80_000);
         let weak = Way { link: Link { speed_kbps: Some(72_000), ..WIFI.link }, ..WIFI };
         assert_eq!(start(weak, 80_000), 36_000);
-        assert_eq!(start(MOBILE, 80_000), 8_000);
-        assert_eq!(start(Way { distant: true, ..HOME }, 80_000), 15_000);
+        assert_eq!(start(MOBILE, 80_000), 15_000);
+        assert_eq!(start(Way { distant: true, ..HOME }, 80_000), 20_000);
         // Nothing is known of the link: as before.
         let unknown = Way { link: Link::default(), distant: false };
         assert_eq!(start(unknown, 80_000), 80_000);
         // Never more than the person chose, nor than was seen last time.
         assert_eq!(start(MOBILE, 5_000), 5_000);
         assert_eq!(start(MOBILE, 700), 700);
-        assert_eq!(Governor::new(HOME, 80_000, Some(30_000)).kbps(), 30_000);
+        assert_eq!(Governor::new(MOBILE, 80_000, Some(30_000)).kbps(), 30_000);
+        assert_eq!(Governor::new(MOBILE, 80_000, Some(9_000)).kbps(), 9_000);
+        // Which was a bad minute when it was next to nothing.
+        assert_eq!(Governor::new(MOBILE, 80_000, Some(1_000)).kbps(), 7_500);
         assert_eq!(Governor::new(HOME, 20_000, Some(30_000)).kbps(), 20_000);
     }
 
@@ -764,7 +974,7 @@ mod tests {
         let mut governor = started(WIFI, 60_000, &network);
         network.steered(&mut governor, 10);
         // Out of the house with a phone.
-        assert_eq!(governor.moved(MOBILE, network.now), Some(8_000));
+        assert_eq!(governor.moved(MOBILE, network.now), Some(15_000));
         assert_eq!(governor.moved(MOBILE, network.now), None);
         // The same Wi-Fi, further away.
         let mut governor = started(WIFI, 60_000, &network);
