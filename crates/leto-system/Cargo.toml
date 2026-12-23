@@ -18,6 +18,16 @@ leto-core = { workspace = true }
 log = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+# Windows' firewall and its list of networks are objects, which windows-sys
+# does not describe. The version leto-media already uses.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking_NetworkListManager",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",

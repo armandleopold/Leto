@@ -63,6 +63,7 @@ enum Order {
     RemoveApp { id: u32, told: Sender<Result<(), String>> },
     TakeApps { told: Sender<Result<usize, String>> },
     AppCover { id: u32, told: Sender<Option<Vec<u8>>> },
+    MakePrivate { id: String },
 }
 
 /// The host apart from the app, as the app sees it.
@@ -150,6 +151,11 @@ impl Apart {
 
     pub fn end_stream_of(&self, key: &str) {
         self.order(Order::EndStream { key: key.to_owned() });
+    }
+
+    /// Has Windows count a public network as private.
+    pub fn make_private(&self, id: String) {
+        self.order(Order::MakePrivate { id });
     }
 
     /// Asks for the QR code a device pairs by, and hands it to `told`.
@@ -258,6 +264,7 @@ fn hand(link: &Link, order: Order) {
             });
             answer.map(drop)
         }
+        Order::MakePrivate { id } => link.make_private(&id).map(drop),
         Order::Withdraw => link.withdraw_invitation(),
         // Whoever waits is told by its silence when the host did not answer.
         Order::PutApp { edit, told } => link.put_app(edit).map(|put| drop(told.send(put))),

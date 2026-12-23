@@ -25,6 +25,7 @@ use std::{
 };
 
 use leto_system::{
+    networks::{self, Tunnel},
     pipe,
     service::{self, State},
 };
@@ -87,6 +88,10 @@ pub const NO_ROOM: u8 = 2;
 /// How long a host that could not start waits before it tries again: a PC
 /// that is starting may show no screen yet.
 const AGAIN: Duration = Duration::from_secs(5);
+
+/// How often the networks of the PC are looked at: a tunnel that opens
+/// lets devices in within that time.
+const NETWORKS: Duration = Duration::from_secs(3);
 
 /// How long a program that ended is given to let go of its file.
 const LET_GO: Duration = Duration::from_secs(10);
@@ -156,8 +161,64 @@ pub fn run_host(settings: &Path) -> io::Result<()> {
     thread::Builder::new()
         .name("leto-host updates".to_owned())
         .spawn(move || updates::keep(updated.word(), || updated.streaming(), &store))?;
+    if cfg!(windows) {
+        let followed = Arc::clone(&served);
+        thread::Builder::new()
+            .name("leto-host networks".to_owned())
+            .spawn(move || follow_networks(&followed))?;
+    }
     link::serve(&listener, &served);
     Ok(())
+}
+
+/// Keeps Windows' firewall as the networks of this PC need it, and tells the
+/// app of those where devices do not reach it. The rule an earlier version
+/// made is replaced as the host starts.
+fn follow_networks(served: &Served) {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            log::warn!("Windows' firewall is left as it is: {error}");
+            return;
+        }
+    };
+    if let Err(error) = service::let_through_firewall(&program) {
+        log::warn!("devices may not reach the service through Windows' firewall: {error}");
+    }
+    let mut through: Option<Vec<Tunnel>> = None;
+    let mut public = Vec::new();
+    let mut failed = false;
+    loop {
+        let looked = networks::look().and_then(|now| {
+            if public != now.public {
+                for network in &now.public {
+                    log::warn!(
+                        "Windows counts the network \u{201c}{}\u{201d} as public: devices on it do \
+                         not reach this PC",
+                        network.name
+                    );
+                }
+                public.clone_from(&now.public);
+            }
+            served.on_public(now.public);
+            if through.as_ref() != Some(&now.tunnels) {
+                service::let_tunnels_through(&program, &now.tunnels)?;
+                for tunnel in &now.tunnels {
+                    log::info!("devices reach this PC through the tunnel {}", tunnel.name);
+                }
+                through = Some(now.tunnels);
+            }
+            Ok(())
+        });
+        // Said once, however long it lasts.
+        if let Err(error) = &looked
+            && !failed
+        {
+            log::warn!("the firewall does not follow the networks of this PC: {error}");
+        }
+        failed = looked.is_err();
+        thread::sleep(NETWORKS);
+    }
 }
 
 /// Starts streaming this PC, and tries again until it does.

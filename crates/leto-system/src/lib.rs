@@ -46,6 +46,7 @@ pub mod instance;
 pub mod keyboard;
 pub mod link;
 pub mod look;
+pub mod networks;
 #[cfg(target_os = "android")]
 pub mod opus;
 pub mod orientation;

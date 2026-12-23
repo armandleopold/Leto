@@ -23,6 +23,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::networks::Tunnel;
+
 /// The name Windows knows the service by.
 pub const NAME: &str = "Leto";
 
@@ -208,9 +210,15 @@ pub fn person_signed_in() -> io::Result<String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 const FIREWALL_RULE: &str = "Leto (service)";
 
+/// The one that lets them through the tunnels of WireGuard.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TUNNEL_RULE: &str = "Leto (WireGuard)";
+
 /// Lets devices reach `program` through Windows' firewall: it asks the
 /// person for an ordinary program the first time, and nobody for a
-/// service. An administrator does it.
+/// service. On the networks Windows counts as private and those of a
+/// company, and not on a public one. It takes the place of the rule of an
+/// earlier version, which was for all of them. An administrator does it.
 ///
 /// # Errors
 ///
@@ -224,7 +232,14 @@ pub fn let_through_firewall(program: &Path) -> io::Result<()> {
         let _ = windows::netsh("delete", &[name.as_str()]);
         windows::netsh(
             "add",
-            &[name.as_str(), "dir=in", "action=allow", program.as_str(), "enable=yes"],
+            &[
+                name.as_str(),
+                "dir=in",
+                "action=allow",
+                program.as_str(),
+                "profile=private,domain",
+                "enable=yes",
+            ],
         )
     }
     #[cfg(not(windows))]
@@ -234,14 +249,36 @@ pub fn let_through_firewall(program: &Path) -> io::Result<()> {
     }
 }
 
-/// Takes the rule of [`let_through_firewall`] away.
+/// Lets devices reach `program` through `tunnels`, whatever Windows counts
+/// them as, and through no other card: with none, there is no such rule. An
+/// administrator does it.
+///
+/// # Errors
+///
+/// When the firewall refuses.
+pub fn let_tunnels_through(program: &Path, tunnels: &[Tunnel]) -> io::Result<()> {
+    #[cfg(windows)]
+    return crate::networks::windows_only::let_through(TUNNEL_RULE, program, tunnels);
+    #[cfg(not(windows))]
+    {
+        let _ = (program, tunnels);
+        Err(unsupported())
+    }
+}
+
+/// Takes the rules of [`let_through_firewall`] and [`let_tunnels_through`]
+/// away.
 ///
 /// # Errors
 ///
 /// When the firewall refuses.
 pub fn close_firewall() -> io::Result<()> {
     #[cfg(windows)]
-    return windows::netsh("delete", &[format!("name=\"{FIREWALL_RULE}\"").as_str()]);
+    {
+        // There is none without a tunnel.
+        let _ = windows::netsh("delete", &[format!("name=\"{TUNNEL_RULE}\"").as_str()]);
+        windows::netsh("delete", &[format!("name=\"{FIREWALL_RULE}\"").as_str()])
+    }
     #[cfg(not(windows))]
     Err(unsupported())
 }
