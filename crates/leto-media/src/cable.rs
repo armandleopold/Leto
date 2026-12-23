@@ -86,7 +86,6 @@ fn chosen(output: &str) -> Found {
 pub struct Cable {
     decoder: SoundDecoder,
     speaker: Speaker,
-    stereo: Vec<f32>,
 }
 
 impl Cable {
@@ -98,8 +97,7 @@ impl Cable {
         }
         let cable = Self {
             decoder: SoundDecoder::new(VOICE_RATE, 1, 1, 0, &[0])?,
-            speaker: Speaker::open(VOICE_RATE, Some(output))?,
-            stereo: Vec::new(),
+            speaker: Speaker::open(VOICE_RATE, 1, Some(output))?,
         };
         *IN_USE.lock().unwrap_or_else(PoisonError::into_inner) = Some(output.to_owned());
         Ok(cable)
@@ -126,9 +124,7 @@ impl Cable {
             }
         };
         let loudest = samples.iter().fold(0.0f32, |loudest, sample| loudest.max(sample.abs()));
-        self.stereo.clear();
-        self.stereo.extend(samples.iter().flat_map(|sample| [*sample, *sample]));
-        self.speaker.play(&self.stereo);
+        self.speaker.play(samples);
         Some(loudest.min(1.0))
     }
 }

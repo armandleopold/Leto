@@ -12,16 +12,18 @@
 
 use std::time::{Duration, Instant};
 
-use leto_core::input::{GamepadButtons, Input};
-use leto_media::full;
+use leto_core::{
+    engine::SoundLayout,
+    input::{GamepadButtons, Input},
+};
+use leto_media::{SoundCoding, SoundEncoder, full};
 use openh264::{
     OpenH264API,
     encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, RateControlMode},
     formats::YUVSource,
 };
-use opus_rs::{Application, OpusEncoder};
 
-use super::source::{Packets, Picture, Pictures, SOUND_PACKET, Watching};
+use super::source::{Packets, Picture, Pictures, SOUND_PACKET, SOUND_RATE, Watching};
 use crate::camera::Seen;
 
 /// The largest picture the encoder accepts.
@@ -497,15 +499,19 @@ const NOTES: [f32; 8] = [220.0, 277.18, 329.63, 440.0, 554.37, 440.0, 329.63, 27
 /// How long each note lasts, in seconds.
 const NOTE: f32 = 0.25;
 
-/// The melody, encoded as Opus in stereo.
+/// The speakers a note goes round, by the place of their channel: from the
+/// front left clockwise. The bass speaker is not among them.
+const AROUND_FIVE: [usize; 5] = [0, 2, 1, 5, 4];
+const AROUND_SEVEN: [usize; 7] = [0, 2, 1, 7, 5, 4, 6];
+/// What the bass speaker plays all along, in hertz.
+const BASS: f32 = 55.0;
+
+/// The melody, encoded as Opus.
 pub(crate) struct Melody {
-    encoder: OpusEncoder,
-    rate: u32,
-    /// Samples in one packet, per channel.
-    samples: usize,
+    encoder: SoundEncoder,
+    layout: SoundLayout,
     position: u64,
     pcm: Vec<f32>,
-    packet: Vec<u8>,
     /// When the packet before this one was due.
     due: Option<Instant>,
 }
@@ -521,38 +527,41 @@ impl Packets for Melody {
 }
 
 impl Melody {
-    pub fn new(rate: u32, bitrate: i32, samples: usize) -> Option<Self> {
-        // Low delay and a constant bit rate, as a host encodes game sound.
-        let mut encoder = OpusEncoder::new(rate as i32, 2, Application::RestrictedLowDelay).ok()?;
-        encoder.bitrate_bps = bitrate;
-        encoder.use_cbr = true;
+    pub fn new(coding: SoundCoding) -> Option<Self> {
         Some(Self {
-            encoder,
-            rate,
-            samples,
+            encoder: SoundEncoder::new(coding).ok()?,
+            layout: coding.layout,
             position: 0,
-            pcm: vec![0.0; samples * 2],
-            packet: vec![0; 1500],
+            pcm: vec![0.0; SoundEncoder::SAMPLES * coding.layout.channels()],
             due: None,
         })
     }
 
     /// Encodes the next packet of sound.
     pub fn encode(&mut self) -> Option<&[u8]> {
-        for index in 0..self.samples {
-            let time = (self.position + index as u64) as f32 / self.rate as f32;
-            let note = (time / NOTE) as usize % NOTES.len();
+        for (index, moment) in self.pcm.chunks_exact_mut(self.layout.channels()).enumerate() {
+            let time = (self.position + index as u64) as f32 / SOUND_RATE as f32;
+            let count = (time / NOTE) as usize;
+            let note = count % NOTES.len();
             let into_note = time % NOTE;
             // A quick rise and a slow fall, so notes do not click.
             let envelope = (into_note / 0.01).min(1.0) * (1.0 - into_note / NOTE).powi(2);
             let phase = time * NOTES[note] * std::f32::consts::TAU;
             let sample = (phase.sin() + 0.3 * (phase * 2.0).sin()) * envelope * 0.25;
-            self.pcm[index * 2] = sample;
-            self.pcm[index * 2 + 1] = sample;
+            let around: &[usize] = match self.layout {
+                SoundLayout::Stereo => {
+                    moment.fill(sample);
+                    continue;
+                }
+                SoundLayout::Surround51 => &AROUND_FIVE,
+                SoundLayout::Surround71 => &AROUND_SEVEN,
+            };
+            moment.fill(0.0);
+            moment[around[count % around.len()]] = sample;
+            moment[3] = 0.1 * (time * BASS * std::f32::consts::TAU).sin();
         }
-        self.position += self.samples as u64;
-        let written = self.encoder.encode(&self.pcm, self.samples, &mut self.packet).ok()?;
-        Some(&self.packet[..written])
+        self.position += SoundEncoder::SAMPLES as u64;
+        self.encoder.encode(&self.pcm).ok()
     }
 }
 
@@ -630,9 +639,11 @@ mod tests {
 
     #[test]
     fn every_sound_packet_has_the_same_size() {
-        let mut melody = Melody::new(48_000, 96_000, 240).expect("the encoder starts");
-        for _ in 0..400 {
-            assert_eq!(melody.encode().expect("a packet").len(), 60);
+        for coding in SoundCoding::OFFERED {
+            let mut melody = Melody::new(coding).expect("the encoder starts");
+            for _ in 0..400 {
+                assert_eq!(melody.encode().expect("a packet").len(), coding.packet_bytes());
+            }
         }
     }
 }

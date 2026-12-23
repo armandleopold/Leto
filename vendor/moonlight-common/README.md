@@ -26,6 +26,13 @@ Each is marked with a comment that starts with `Leto:`.
   `a=rtpmap:98 AV1/90000`, which the commit read as an attribute named
   `rtpmap` and so never recognised. It is recognised now, as
   moonlight-common-c does: `AV1/90000` anywhere in that attribute.
+- `src/stream/proto/mod.rs` (`HIGH_QUALITY_AUDIO_KBPS`),
+  `src/stream/proto/sdp/server.rs` and `src/stream/audio.rs`: surround sound
+  in high quality, a stream for each speaker, is asked for from 15 Mbit/s up
+  when the host offers it, as moonlight-common-c does. The commit asked for
+  it at any bit rate and then decoded the ordinary streams. A host that offers no surround sound is asked for stereo. The
+  mapping `85301245367` that Sunshine and Apollo write for 7.1 is read as the
+  one they encode with.
 - `src/stream/std/driver.rs`: a UDP socket reads on when the system reports
   that a packet it sent met a closed port (a reset connection on Windows, a
   refused one elsewhere), as moonlight-common-c does. The commit stopped the
@@ -115,7 +122,7 @@ Each is marked with a comment that starts with `Leto:`.
   (`shares_clipboard`): Leto's own host says with
   `<LetoClipboard>1</LetoClipboard>` in its `serverinfo` that it shares its
   clipboard on Apollo's `/actions/clipboard`, as `<LetoPairing>` says that
-  it takes the PIN with a pairing request.
+  it is Leto's own (`leto_pairing`, `is_leto`).
 - `src/high/std.rs` (`start_stream_as_known`): a stream can be started
   without asking the host again what it runs, for a caller that has just
   asked. The commit always asked, so Leto, which checks what the PC runs

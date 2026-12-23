@@ -8,6 +8,7 @@
 //! Escape.
 
 pub use leto_system::keyboard::Stroke;
+pub use leto_system::span::{Span, Unspannable};
 pub use leto_system::typing::Typed;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,18 +18,102 @@ pub use page::*;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
+    use std::{
+        cell::{Cell, RefCell},
+        time::Duration,
+    };
+
     use egui::{Context, CursorGrab, ViewportCommand};
     use leto_core::{engine::ScreenMode, input::Key};
-    use leto_system::{display, keyboard};
+    use leto_system::{
+        display, keyboard,
+        span::{self, Held},
+    };
 
-    use super::Stroke;
+    use super::{Span, Stroke, Unspannable};
 
     /// How the pointer is kept in the window. Each system offers one way
     /// only.
     const KEEP_POINTER: CursorGrab =
         if cfg!(target_os = "macos") { CursorGrab::Locked } else { CursorGrab::Confined };
 
-    /// Whether the window fills the screen.
+    /// How often the screens a stream is stretched across are looked at,
+    /// when nothing else has the window drawn.
+    const SCREENS_EVERY: Duration = Duration::from_millis(500);
+
+    thread_local! {
+        /// The handle Windows gave Leto's window, on its thread.
+        static WINDOW: Cell<Option<isize>> = const { Cell::new(None) };
+        /// The window while it lies across several screens.
+        static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+        /// What the log was last told of the external screens.
+        static TOLD: RefCell<Option<Result<Span, Unspannable>>> = const { RefCell::new(None) };
+    }
+
+    /// Leto's window opened: `window` is the handle Windows gave it, where
+    /// there is Windows.
+    pub fn opened(window: Option<isize>) {
+        WINDOW.set(window);
+    }
+
+    /// The external screens of this device as one, or why they are not.
+    /// Cheap to call every frame.
+    pub fn external_screens() -> Result<Span, Unspannable> {
+        let found = span::span(&span::screens());
+        TOLD.with_borrow_mut(|told| {
+            if told.as_ref() == Some(&found) {
+                return;
+            }
+            match &found {
+                Ok(Span { area, refresh_hz, screens }) => log::info!(
+                    "a stream goes across {} external screens: {} by {} at {}, {}, {refresh_hz} \
+                     pictures a second",
+                    screens.len(),
+                    area.width,
+                    area.height,
+                    area.left,
+                    area.top
+                ),
+                Err(why) => log::info!("a stream does not go across the external screens: {why}"),
+            }
+            *told = Some(found.clone());
+        });
+        found
+    }
+
+    /// The external screens as one, where the person asked for a stream
+    /// across them (`across`) and they can be.
+    fn spanned(across: bool) -> Option<Span> {
+        across.then(external_screens)?.ok()
+    }
+
+    /// Whether a stream asked to go `across` the external screens does.
+    pub fn goes_across(across: bool) -> bool {
+        spanned(across).is_some()
+    }
+
+    /// Follows the screens the window lies across, if it does. Called every
+    /// frame of a stream. True when one of them is gone, or they no longer
+    /// make a rectangle: the window fills one screen from then on.
+    pub fn follow_screens(ctx: &Context) -> bool {
+        // Out of its place meanwhile: what Windows does to the window may
+        // come back here.
+        let Some(mut held) = HELD.take() else { return false };
+        if held.follow(ctx.input(|input| input.focused)) {
+            HELD.set(Some(held));
+            ctx.request_repaint_after(SCREENS_EVERY);
+            return false;
+        }
+        log::warn!(
+            "the external screens changed during the stream: it goes on in full screen, on one \
+             screen, as it is"
+        );
+        held.give_back();
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+        true
+    }
+
+    /// Whether the window fills the screen, or several of them.
     pub fn fills_screen(ctx: &Context) -> bool {
         #[cfg(target_os = "android")]
         return {
@@ -36,18 +121,44 @@ mod desktop {
             android::fills_screen()
         };
         #[cfg(not(target_os = "android"))]
-        ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
+        {
+            HELD.with_borrow(Option::is_some)
+                || ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
+        }
     }
 
-    /// Makes the window fill the screen, or gives the screen back.
-    pub fn fill_screen(ctx: &Context, fill: bool) {
+    /// Makes the window fill the screen, or all the external ones when
+    /// asked to go `across` them and they make a rectangle.
+    pub fn fill_screen(ctx: &Context, across: bool) {
+        if let (Some(span), Some(window)) = (spanned(across), WINDOW.get()) {
+            // Not both at once: winit keeps a window in full screen on one.
+            if ctx.input(|input| input.viewport().fullscreen.unwrap_or(false)) {
+                return;
+            }
+            if let Some(held) = Held::hold(window, span) {
+                HELD.set(Some(held));
+                ctx.request_repaint();
+                return;
+            }
+        }
         #[cfg(target_os = "android")]
-        return {
-            let _ = ctx;
-            android::fill_screen(fill);
-        };
+        android::fill_screen(true);
         #[cfg(not(target_os = "android"))]
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(fill));
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+    }
+
+    /// Gives the screen back: the window is again where it was, and as it
+    /// was.
+    pub fn give_screen_back(ctx: &Context) {
+        if let Some(held) = HELD.take() {
+            held.give_back();
+            ctx.request_repaint();
+            return;
+        }
+        #[cfg(target_os = "android")]
+        android::fill_screen(false);
+        #[cfg(not(target_os = "android"))]
+        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
     }
 
     /// Keeps the pointer inside the window, hidden, or lets it go.
@@ -124,9 +235,15 @@ mod desktop {
         keyboard::letter_at(place)
     }
 
-    /// The screen the window is on: its pixels and its pace as the system
-    /// says, or as egui does, at 60 pictures per second.
-    pub fn screen(ctx: &Context) -> Option<ScreenMode> {
+    /// The screen a stream shown now would fill: the one the window is on,
+    /// its pixels and its pace as the system says, or as egui does, at 60
+    /// pictures per second. All the external ones as one when asked to go
+    /// `across` them and they make a rectangle.
+    pub fn screen(ctx: &Context, across: bool) -> Option<ScreenMode> {
+        if let Some(Span { area, refresh_hz, .. }) = spanned(across) {
+            let (width, height) = (area.width.unsigned_abs(), area.height.unsigned_abs());
+            return Some(ScreenMode { width, height, refresh_hz });
+        }
         let (scale, monitor) = ctx.input(|input| {
             let viewport = input.viewport();
             (viewport.native_pixels_per_point, viewport.monitor_size)
@@ -152,9 +269,12 @@ mod desktop {
         Some(ScreenMode { width, height, refresh_hz: 60 })
     }
 
-    /// Whether the screen the window is on shows HDR now. Only Windows says.
-    pub fn shows_hdr() -> bool {
-        leto_system::hdr::of_active_window()
+    /// Whether the screen the window is on shows HDR now, or every external
+    /// one for a stream `across` them. Only Windows says.
+    pub fn shows_hdr(across: bool) -> bool {
+        spanned(across).map_or_else(leto_system::hdr::of_active_window, |span| {
+            span.screens.iter().all(|screen| leto_system::hdr::of_screen(&screen.name))
+        })
     }
 
     /// Has the window drawn as fast as its screen shows, rather than at the
@@ -430,10 +550,33 @@ mod page {
         document().is_some_and(|document| document.fullscreen_element().is_some())
     }
 
-    /// Makes the page fill the screen, or gives the screen back. A browser
-    /// only does the first when the person has just clicked or pressed
-    /// something.
-    pub fn fill_screen(ctx: &Context, fill: bool) {
+    /// Makes the page fill the screen. A browser only does that when the
+    /// person has just clicked or pressed something, and on one screen.
+    pub fn fill_screen(ctx: &Context, _across: bool) {
+        fill(ctx, true);
+    }
+
+    /// Gives the screen back.
+    pub fn give_screen_back(ctx: &Context) {
+        fill(ctx, false);
+    }
+
+    /// A page is not told of the screens of the device.
+    pub fn external_screens() -> Result<super::Span, super::Unspannable> {
+        Err(super::Unspannable::TooFew)
+    }
+
+    /// Never: see [`external_screens`].
+    pub fn goes_across(_across: bool) -> bool {
+        false
+    }
+
+    /// Nothing to follow: see [`external_screens`].
+    pub fn follow_screens(_ctx: &Context) -> bool {
+        false
+    }
+
+    fn fill(ctx: &Context, fill: bool) {
         let Some(document) = document() else { return };
         if fill == fills_screen(ctx) {
             return;
@@ -612,13 +755,13 @@ mod page {
     }
 
     /// A browser is not asked.
-    pub fn shows_hdr() -> bool {
+    pub fn shows_hdr(_across: bool) -> bool {
         false
     }
 
     /// The screen of this device, lying down: a PC makes a screen for a
     /// phone as wide as the phone is long. A browser does not tell its pace.
-    pub fn screen(_ctx: &Context) -> Option<ScreenMode> {
+    pub fn screen(_ctx: &Context, _across: bool) -> Option<ScreenMode> {
         let window = web_sys::window()?;
         let screen = window.screen().ok()?;
         let ratio = window.device_pixel_ratio();

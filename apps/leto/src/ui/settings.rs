@@ -6,17 +6,18 @@
 //! is kept at once.
 
 use egui::{Align, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, vec2};
-use leto_core::engine::{BITRATES_KBPS, Codec, Decodable, ScreenMode};
+use leto_core::engine::{BITRATES_KBPS, Codec, Decodable, ScreenMode, SoundLayout};
 
 use super::{tunnel, widgets};
 use crate::{
     input::{HAS_POINTER, MOUSE_SPEEDS, Shortcut},
     settings::{
-        CODECS, Capture, Decoder, FRAME_RATES, FULL_COLOUR, HDR, Look, RESOLUTIONS, SCALES,
+        ACROSS, CODECS, Capture, Decoder, FRAME_RATES, FULL_COLOUR, HDR, Look, RESOLUTIONS, SCALES,
         Settings, codec_name,
     },
     state::TunnelForm,
     theme,
+    window::{Span, Unspannable, external_screens, goes_across},
 };
 
 /// Widest a section's page gets, in points: a name stays near its control.
@@ -317,10 +318,12 @@ pub fn picture(
     decodable: Decodable,
 ) {
     card(ui, "Size and smoothness", |ui| {
+        let whose =
+            if goes_across(settings.across()) { "all external screens'" } else { "this screen's" };
         let screen = native.map(|native| format!("{} × {}", native.width, native.height));
         let about = screen.as_ref().map_or_else(
-            || "Native is this screen's.".to_owned(),
-            |size| format!("Native is this screen's: {size}."),
+            || format!("Native is {whose}."),
+            |size| format!("Native is {whose}: {size}."),
         );
         row(ui, "Resolution", &about, LIST_WIDTH, |ui| {
             let shown = |size: Option<[u32; 2]>| match size {
@@ -374,7 +377,7 @@ pub fn picture(
 
         let about = native.map_or_else(
             || "Native is 60 FPS: this window does not know its screen's.".to_owned(),
-            |native| format!("Native is this screen's: {} FPS.", native.refresh_hz),
+            |native| format!("Native is {whose}: {} FPS.", native.refresh_hz),
         );
         row(ui, "Frame rate", &about, LIST_WIDTH, |ui| {
             let shown = |fps: Option<u32>| {
@@ -399,6 +402,13 @@ pub fn picture(
             row(ui, "Full screen when a stream starts", &about, SWITCH_WIDTH, |ui| {
                 widgets::switch(ui, &mut settings.full_screen, "Full screen when a stream starts");
             });
+            if ACROSS {
+                let about = across_about(&external_screens());
+                row(ui, "Span all external screens", &about, SWITCH_WIDTH, |ui| {
+                    let chosen = &mut settings.span_external_screens;
+                    widgets::switch(ui, chosen, "Span all external screens");
+                });
+            }
             let about = "Shows whole pictures only. Off can win a few milliseconds. Counts from Leto's next start.";
             row(ui, "V-Sync", about, SWITCH_WIDTH, |ui| {
                 widgets::switch(ui, &mut settings.vsync, "V-Sync");
@@ -484,6 +494,35 @@ pub fn picture(
 /// When the PC and Leto are quiet. Where the sound plays is chosen above
 /// these, on the card of `devices`.
 pub fn sound(ui: &mut Ui, settings: &mut Settings) {
+    // The page of a browser plays two channels.
+    if cfg!(not(target_arch = "wasm32")) {
+        card(ui, "Speakers", |ui| {
+            // Only there does Leto know how many speakers an output has.
+            let automatic = if cfg!(any(windows, target_os = "macos")) {
+                "Automatic asks the PC for as many speakers as the sound output here has."
+            } else {
+                "Automatic is stereo here."
+            };
+            let about = format!(
+                "{automatic} Surround sound is mixed down where there are fewer. Counts from the \
+                 next stream."
+            );
+            row(ui, "Surround sound", &about, LIST_WIDTH, |ui| {
+                let shown =
+                    |sound: Option<SoundLayout>| sound.map_or("Automatic", SoundLayout::name);
+                egui::ComboBox::from_id_salt("speakers of the stream")
+                    .width(LIST_WIDTH)
+                    .selected_text(shown(settings.sound))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut settings.sound, None, shown(None));
+                        for layout in SoundLayout::ALL {
+                            let layout = Some(layout);
+                            ui.selectable_value(&mut settings.sound, layout, shown(layout));
+                        }
+                    });
+            });
+        });
+    }
     card(ui, "Quiet", |ui| {
         let about = "The sound plays on this device only.";
         row(ui, "Mute the PC's speakers", about, SWITCH_WIDTH, |ui| {
@@ -823,9 +862,42 @@ pub(super) fn row(
     ui.add_space(4.0);
 }
 
+/// What the switch that has a stream go across the external screens would
+/// do with those there are now.
+fn across_about(screens: &Result<Span, Unspannable>) -> String {
+    match screens {
+        Ok(Span { area, refresh_hz, screens }) => format!(
+            "A stream opens without borders over your {} external screens as one: {} × {} at {} \
+             FPS.",
+            screens.len(),
+            area.width,
+            area.height,
+            refresh_hz
+        ),
+        Err(Unspannable::TooFew) => "A stream opens without borders over all your external \
+                                     screens as one. It takes two or more: until then, nothing \
+                                     changes."
+            .to_owned(),
+        Err(why) => format!("Not possible now, so a stream fills one screen: {why}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switch_for_several_screens_says_what_it_would_do() {
+        assert!(across_about(&Err(Unspannable::TooFew)).contains("two or more"));
+        let uneven = across_about(&Err(Unspannable::Sizes));
+        assert!(uneven.contains("fills one screen") && uneven.contains("differ in size"));
+        let span = Span {
+            area: leto_system::span::Area { left: -1920, top: 0, width: 3840, height: 1080 },
+            refresh_hz: 120,
+            screens: Vec::new(),
+        };
+        assert!(across_about(&Ok(span)).contains("3840 × 1080 at 120 FPS"));
+    }
 
     #[test]
     fn the_automatic_codec_is_said_as_it_is_here() {

@@ -5,6 +5,7 @@
 //! that is gone the next time is replaced by the system's default.
 
 use cpal::traits::{DeviceTrait, HostTrait};
+use leto_core::engine::SoundLayout;
 
 use crate::Error;
 
@@ -16,6 +17,25 @@ pub fn microphones() -> Vec<String> {
 /// The names of the sound outputs the system has.
 pub fn speakers() -> Vec<String> {
     names(cpal::default_host().output_devices().ok())
+}
+
+/// The speakers of the sound output named `name`, or of the default one, as
+/// the system is set up: what a stream that asks for as many as there are
+/// asks for. Stereo where the system does not say, or says how many
+/// channels an output takes rather than how many speakers it has.
+pub fn output_layout(name: Option<&str>) -> SoundLayout {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return SoundLayout::Stereo;
+    }
+    let name = name.map(str::to_owned);
+    // On a thread of its own: Windows sets each thread up for its sound
+    // interfaces once, and the caller's may be a window's.
+    let asked = std::thread::Builder::new().name("leto-speakers".to_owned()).spawn(move || {
+        let device = output(name.as_deref()).ok()?;
+        device.default_output_config().ok().map(|config| usize::from(config.channels()))
+    });
+    let channels = asked.ok().and_then(|asked| asked.join().ok()).flatten().unwrap_or(2);
+    SoundLayout::for_output(channels)
 }
 
 /// In the system's order, each name once: a device is picked by its name,

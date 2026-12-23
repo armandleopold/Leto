@@ -224,9 +224,10 @@ pub struct Options {
     /// pairing of a device that hung up is over, and a PIN is only for the
     /// device that waits when it is typed.
     pub keeps_attempts: bool,
-    /// The host says it is Leto's own, and takes the PIN a Leto gives with
-    /// its pairing request: the person then only accepts the device. Off
-    /// for the stand-in, which plays a Sunshine.
+    /// The host says it is Leto's own, and takes the proof of an invitation
+    /// as Leto makes it ([`Host::invite`]). The PIN of a device is typed
+    /// here all the same, whoever asks. Off for the stand-in, which plays a
+    /// Sunshine.
     pub takes_pin: bool,
     /// The clipboard of the PC, shared with the device that streams on
     /// Apollo's `/actions/clipboard`. With [`Options::permissions`], only
@@ -345,7 +346,7 @@ pub fn copy_kept(from: &Path, to: &Path) -> io::Result<bool> {
 }
 
 /// A device that waits for its PIN to be typed on the host.
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Asking {
     /// Which request it is: every request for a PIN has a number of its
     /// own, larger than the one before.
@@ -357,23 +358,6 @@ pub struct Asking {
     pub name: String,
     /// Where it asks from.
     pub address: Option<IpAddr>,
-    /// The PIN the device shows, when it gave it with its request, as a
-    /// Leto does: the person then only accepts it, and checks that the
-    /// device shows the same. Never in a log.
-    #[serde(default)]
-    pub offered: Option<Pin>,
-}
-
-impl fmt::Debug for Asking {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Asking")
-            .field("number", &self.number)
-            .field("name", &self.name)
-            .field("address", &self.address)
-            .field("offered", &self.offered.map(|_| ".."))
-            .finish()
-    }
 }
 
 /// How a pairing ended, once its PIN was typed.
@@ -478,8 +462,6 @@ struct Pairing {
     said_name: String,
     /// Where it asked from.
     address: Option<IpAddr>,
-    /// The PIN it gave with its request, if it did: see [`Asking::offered`].
-    offered: Option<Pin>,
     /// The name typed on the host with the PIN, if one was.
     name: String,
     client_certificate: Option<pem::Pem>,
@@ -778,18 +760,6 @@ impl Host {
         true
     }
 
-    /// The person refuses the request `number`: the device is told at once
-    /// that it is not paired. Returns whether the request still waited.
-    pub fn refuse_for(&self, number: u64) -> bool {
-        let mut pairing = lock(&self.shared.pairing);
-        if pairing.waits != Some(number) {
-            return false;
-        }
-        *pairing = Pairing::default();
-        log::info!("a device that asked to pair was refused on this PC");
-        true
-    }
-
     /// Lets one device pair without anyone typing its PIN: the first that
     /// proves, within `lasts`, that it knows `secret`, which it read on the
     /// screen of this PC. It then pairs with `pin`. An earlier invitation is
@@ -822,14 +792,13 @@ impl Host {
 
     /// The device that waits for its PIN to be typed here, if one does.
     pub fn asking(&self) -> Option<Asking> {
-        let (number, said, address, offered, certificate) = {
+        let (number, said, address, certificate) = {
             let pairing = lock(&self.shared.pairing);
             let certificate = pairing.client_certificate.as_ref();
             (
                 pairing.waits?,
                 pairing.said_name.clone(),
                 pairing.address,
-                pairing.offered,
                 certificate.map(|certificate| certificate.contents().to_vec()),
             )
         };
@@ -839,7 +808,7 @@ impl Host {
             let known = paired.iter().find(|known| known.certificate == certificate);
             known.map(|known| known.name.clone()).filter(|name| !name.is_empty())
         });
-        Some(Asking { number, name: kept.unwrap_or(said), address, offered })
+        Some(Asking { number, name: kept.unwrap_or(said), address })
     }
 
     /// How the last pairing that got its PIN ended, once it has.
@@ -1843,6 +1812,7 @@ fn launch(
         encrypt_video: shared.options.encrypt_video,
         screen: Arc::clone(&shared.options.screen),
         sound: Arc::clone(&shared.options.sound),
+        sound_on_pc: query.get("localAudioPlayMode") == Some(&"1"),
         controls: shared.options.controls.clone(),
         rights: Arc::clone(&rights),
         microphone: shared.options.microphone,
@@ -2059,10 +2029,6 @@ fn pair(
             pairing.number = mine;
             pairing.said_name = said_name(query);
             pairing.address = device.address;
-            pairing.offered = query
-                .get("letopin")
-                .filter(|_| shared.options.takes_pin)
-                .and_then(|pin| pin.parse().ok());
         }
         log::info!("{device} asks to pair with this PC, and waits for its PIN to be typed here");
 

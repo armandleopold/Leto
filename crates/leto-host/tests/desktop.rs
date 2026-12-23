@@ -24,7 +24,7 @@ use leto_client::{
     files::{self, FilesRefusal},
 };
 use leto_core::{
-    engine::{Codec, Codecs},
+    engine::{Codec, Codecs, SoundLayout},
     input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
     invite::Invitation,
 };
@@ -598,6 +598,7 @@ fn the_pc_says_which_device_streams_and_ends_its_stream_when_it_is_unpaired() {
         virtual_display: false,
         optimize_games: true,
         sound_on_pc: false,
+        sound: SoundLayout::Stereo,
         codecs: Codecs::of(Codec::H264),
         full_colour: false,
         hdr: Codecs::NONE,
@@ -636,6 +637,7 @@ fn a_stream_the_owner_ends_is_over_for_the_device() {
         virtual_display: false,
         optimize_games: true,
         sound_on_pc: false,
+        sound: SoundLayout::Stereo,
         codecs: Codecs::of(Codec::H264),
         full_colour: false,
         hdr: Codecs::NONE,
@@ -685,6 +687,7 @@ fn what_a_device_does_is_handed_to_the_pc_and_let_go_when_its_stream_ends() {
         virtual_display: false,
         optimize_games: true,
         sound_on_pc: false,
+        sound: SoundLayout::Stereo,
         codecs: Codecs::of(Codec::H264),
         full_colour: false,
         hdr: Codecs::NONE,
@@ -740,6 +743,7 @@ fn the_gamepads_of_a_device_are_plugged_into_the_pc_for_as_long_as_its_stream() 
         virtual_display: false,
         optimize_games: true,
         sound_on_pc: false,
+        sound: SoundLayout::Stereo,
         codecs: Codecs::of(Codec::H264),
         full_colour: false,
         hdr: Codecs::NONE,
@@ -792,14 +796,47 @@ fn the_gamepads_of_a_device_are_plugged_into_the_pc_for_as_long_as_its_stream() 
     wait(&|plugged| plugged == 0, "the stream ended");
 }
 
+/// Stands between a device and the plain HTTP port `upstream`, and adds the
+/// code of the device to its request to pair, as Leto did up to 0.2.4.
+/// Returns the port to reach it at.
+fn as_an_earlier_leto(upstream: String, pin: Pin) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut device in listener.incoming().flatten() {
+            let upstream = upstream.clone();
+            std::thread::spawn(move || {
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match device.read(&mut chunk) {
+                        Ok(read) if read > 0 => request.extend_from_slice(&chunk[..read]),
+                        _ => return,
+                    }
+                }
+                let request = String::from_utf8(request).unwrap();
+                let with_code = format!("phrase=getservercert&letopin={pin}");
+                let request = request.replace("phrase=getservercert", &with_code);
+                let Ok(mut host) = TcpStream::connect(&upstream) else { return };
+                let mut answer = Vec::new();
+                if host.write_all(request.as_bytes()).is_ok()
+                    && host.read_to_end(&mut answer).is_ok()
+                {
+                    let _ = device.write_all(&answer);
+                }
+            });
+        }
+    });
+    port
+}
+
 #[test]
-fn a_leto_gives_its_pin_and_is_paired_once_accepted_on_the_pc() {
-    let (kept, settings) = (Folder::new("accepted"), Folder::new("accepting"));
+fn the_code_a_leto_shows_is_typed_on_the_pc() {
+    let (kept, settings) = (Folder::new("typed"), Folder::new("typing"));
     let client = Client::open(&settings.0).unwrap();
     let shared = share(&kept, free_port());
     let host = shared.host();
 
-    // The device knows the PC for Leto's own host, which takes its PIN.
     let added = client.add(&host.address()).unwrap();
     assert_eq!(added.kind, leto_core::model::HostKind::Leto);
     let pin = client.new_pin().unwrap();
@@ -807,33 +844,41 @@ fn a_leto_gives_its_pin_and_is_paired_once_accepted_on_the_pc() {
         let pairing = scope.spawn(|| client.pair(&added.id, pin));
         until(|| host.awaits_pin(), "the device never asked");
         let asking = host.asking().unwrap();
-        // The PC shows the device's own code, and the person accepts it.
-        assert_eq!(asking.offered, Some(pin));
-        assert!(!format!("{asking:?}").contains(&pin.to_string()));
         assert!(host.type_pin_for(asking.number, pin, "Pixel"));
         assert!(pairing.join().unwrap().unwrap().paired);
     });
     assert_eq!(host.devices()[0].name, "Pixel");
 }
 
+/// Leto up to 0.2.4 sends its code with its request. It still pairs, and
+/// only once its code is typed on the PC.
 #[test]
-fn a_device_refused_on_the_pc_is_told_at_once() {
-    let (kept, settings) = (Folder::new("refused"), Folder::new("refusing"));
+fn a_code_that_comes_with_the_request_of_an_earlier_leto_is_left_alone() {
+    let (kept, settings) = (Folder::new("earlier"), Folder::new("earliest"));
     let client = Client::open(&settings.0).unwrap();
     let shared = share(&kept, free_port());
     let host = shared.host();
 
-    let added = client.add(&host.address()).unwrap();
-    let pin = client.new_pin().unwrap();
-    thread::scope(|scope| {
-        let pairing = scope.spawn(|| client.pair(&added.id, pin));
-        until(|| host.awaits_pin(), "the device never asked");
-        let number = host.asking().unwrap().number;
-        assert!(host.refuse_for(number));
-        assert!(!host.refuse_for(number));
-        assert!(pairing.join().unwrap().is_err());
-    });
-    assert!(host.asking().is_none() && host.devices().is_empty());
+    let pin: Pin = "1234".parse().unwrap();
+    let port = as_an_earlier_leto(host.address(), pin);
+    let added = client.add(&format!("127.0.0.1:{port}")).unwrap();
+    let ask = |typed: Pin| {
+        thread::scope(|scope| {
+            let pairing = scope.spawn(|| client.pair(&added.id, pin));
+            until(|| host.awaits_pin(), "the device never asked");
+            let asking = host.asking().unwrap();
+            assert!(!format!("{asking:?}").contains("1234"));
+            // Nothing happens by itself.
+            thread::sleep(Duration::from_millis(300));
+            assert!(host.awaits_pin() && host.devices().is_empty());
+            assert!(host.type_pin_for(asking.number, typed, "Pixel"));
+            pairing.join().unwrap()
+        })
+    };
+    assert!(ask("4321".parse().unwrap()).is_err(), "what counts is what was typed");
+    assert!(host.devices().is_empty());
+    assert!(ask(pin).unwrap().paired);
+    assert_eq!(host.devices().len(), 1);
 }
 
 /// Armand's PC, served by Leto itself, offered the desktop alone on
@@ -893,6 +938,7 @@ fn an_app_runs_on_the_pc_while_it_is_open() {
         virtual_display: false,
         optimize_games: true,
         sound_on_pc: false,
+        sound: SoundLayout::Stereo,
         codecs: Codecs::of(Codec::H264),
         full_colour: false,
         hdr: Codecs::NONE,

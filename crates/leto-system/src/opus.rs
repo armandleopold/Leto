@@ -26,13 +26,15 @@ const PCM_16: i32 = 2;
 /// `AudioFormat.ENCODING_PCM_FLOAT`.
 const PCM_FLOAT: i32 = 4;
 
-/// One Opus decoder of the phone's, for one stream of plain Opus.
+/// One Opus decoder of the phone's, for the sound of one stream.
 pub struct OpusDecoder {
     codec: *mut sys::AMediaCodec,
     /// Counts the packets that went in, for their times.
     count: u64,
     /// How the samples come out: `PCM_16` or `PCM_FLOAT`.
     encoding: i32,
+    /// How many channels come out.
+    channels: usize,
     /// The samples of what came out, interleaved, between -1 and 1.
     samples: Vec<f32>,
 }
@@ -42,16 +44,25 @@ pub struct OpusDecoder {
 unsafe impl Send for OpusDecoder {}
 
 impl OpusDecoder {
-    /// A decoder for Opus at `sample_rate` with `channels` channels (one or
-    /// two), as one stream without a channel mapping.
-    pub fn new(sample_rate: u32, channels: u8) -> Result<Self, String> {
+    /// A decoder for Opus at `sample_rate`, carried in `streams` streams of
+    /// which the first `coupled` are pairs. `mapping` says which of the
+    /// channels they give is each of those that come out: `[0, 1]` for
+    /// plain stereo.
+    pub fn new(sample_rate: u32, streams: u8, coupled: u8, mapping: &[u8]) -> Result<Self, String> {
+        let channels = u8::try_from(mapping.len()).map_err(|error| error.to_string())?;
         let mime = c"audio/opus";
         // SAFETY: a C string.
         let codec = unsafe { sys::AMediaCodec_createDecoderByType(mime.as_ptr()) };
         if codec.is_null() {
             return Err("this device has no Opus decoder".into());
         }
-        let mut decoder = Self { codec, count: 0, encoding: PCM_16, samples: Vec::new() };
+        let mut decoder = Self {
+            codec,
+            count: 0,
+            encoding: PCM_16,
+            channels: usize::from(channels),
+            samples: Vec::new(),
+        };
 
         // SAFETY: a new format, deleted below.
         let format = unsafe { sys::AMediaFormat_new() };
@@ -82,7 +93,7 @@ impl OpusDecoder {
         // The identification header of an Ogg Opus stream (RFC 7845), as
         // Android wants it, and nothing to skip at the start: the hosts'
         // packets carry no Ogg pages, and the first sound is wanted too.
-        buffer("csd-0", &head(sample_rate, channels));
+        buffer("csd-0", &head(sample_rate, streams, coupled, mapping));
         buffer("csd-1", &0_u64.to_le_bytes());
         buffer("csd-2", &SEEK_PREROLL.to_le_bytes());
 
@@ -99,6 +110,12 @@ impl OpusDecoder {
         Ok(decoder)
     }
 
+    /// How many channels come out, as far as the decoder said: one that
+    /// mixes them down says so with its first sound.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
     /// Decodes one packet. The samples that came out, of this packet or of
     /// earlier ones, are interleaved and between -1 and 1: none, at times.
     pub fn decode(&mut self, packet: &[u8]) -> Result<&[f32], String> {
@@ -106,6 +123,11 @@ impl OpusDecoder {
         self.put(packet)?;
         self.take()?;
         Ok(&self.samples)
+    }
+
+    /// What the last [`Self::decode`] gave.
+    pub fn decoded(&self) -> &[f32] {
+        &self.samples
     }
 
     fn put(&mut self, packet: &[u8]) -> Result<(), String> {
@@ -201,6 +223,13 @@ impl OpusDecoder {
         // SAFETY: a live format and a C string; `encoding` is written.
         let said =
             unsafe { sys::AMediaFormat_getInt32(format, c"pcm-encoding".as_ptr(), &mut encoding) };
+        let mut channels = 0;
+        // SAFETY: a live format and a C string; `channels` is written.
+        if unsafe { sys::AMediaFormat_getInt32(format, c"channel-count".as_ptr(), &mut channels) }
+            && let Ok(channels @ 1..) = usize::try_from(channels)
+        {
+            self.channels = channels;
+        }
         // SAFETY: deleted once.
         unsafe { sys::AMediaFormat_delete(format) };
         self.encoding = if said && encoding == PCM_FLOAT { PCM_FLOAT } else { PCM_16 };
@@ -217,15 +246,22 @@ impl Drop for OpusDecoder {
     }
 }
 
-/// The 19 bytes of an `OpusHead` for one stream of `channels` channels.
-fn head(sample_rate: u32, channels: u8) -> Vec<u8> {
+/// The `OpusHead` of a sound (RFC 7845): 19 bytes for one stream, left then
+/// right, and for several what each channel is taken from.
+fn head(sample_rate: u32, streams: u8, coupled: u8, mapping: &[u8]) -> Vec<u8> {
     let mut head = b"OpusHead".to_vec();
     head.push(1); // version
-    head.push(channels);
+    head.push(mapping.len() as u8);
     head.extend(0_u16.to_le_bytes()); // samples to skip at the start
     head.extend(sample_rate.to_le_bytes()); // the rate the sound was made at
     head.extend(0_i16.to_le_bytes()); // gain
-    head.push(0); // mapping family 0: one stream, left then right
+    if streams == 1 && matches!((coupled, mapping), (0, [0]) | (1, [0, 1])) {
+        head.push(0); // mapping family 0: one stream, left then right
+    } else {
+        head.push(1); // mapping family 1: up to eight speakers, as written
+        head.extend([streams, coupled]);
+        head.extend_from_slice(mapping);
+    }
     head
 }
 

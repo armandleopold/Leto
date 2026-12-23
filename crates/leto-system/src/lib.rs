@@ -1,6 +1,7 @@
 //! What Leto asks of the system itself, beyond what a window gets: every key
 //! for the PC being watched, Windows' own shortcuts too, what the screen a
-//! stream fills is like, a clock fine enough for a stream, and a pane inside
+//! stream fills is like, one window over several screens, a clock fine
+//! enough for a stream, and a pane inside
 //! the window for pictures drawn straight on the screen, and to stay awake
 //! while a stream is watched. How this device is connected to its network,
 //! and which packets go first there, and waiting for
@@ -58,6 +59,7 @@ pub mod run;
 pub mod screen_driver;
 pub mod service;
 pub mod shown;
+pub mod span;
 pub mod task;
 pub mod television;
 pub mod touchpad;

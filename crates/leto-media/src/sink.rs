@@ -1,37 +1,50 @@
-//! The sound output a shared PC plays on, moved off the virtual cable that
-//! carries a device's microphone.
+//! Another sound output for a shared PC than its default one, for as long as
+//! a stream lasts, where the default one does not do.
 //!
-//! A cable is a sound output like another for Windows, which may well have
-//! made it the default one: on a virtual machine it can be the first there
-//! was. A stream carries what the default output plays, so the person would
-//! hear their own voice come back, and the apps of the PC would be heard in
-//! the microphone. As Apollo does, Leto has the PC play on another output
-//! while a device streams, then puts back what was there. Best is Steam's
-//! "Streaming Speakers", which are heard nowhere.
+//! Games ask Windows how many speakers its sound output has, and play that
+//! many channels: on a PC with stereo speakers, or a virtual machine, there
+//! is no surround sound to capture. And the default output may be the
+//! virtual cable that carries a device's microphone: a stream carries what
+//! the default output plays, so the person would hear their own voice come
+//! back, and the apps of the PC would be heard in the microphone.
+//!
+//! Steam's "Streaming Speakers" are an output that is heard nowhere and
+//! takes up to eight channels. As Sunshine and Apollo do, Leto has the PC
+//! play on them meanwhile, then puts back what was there.
 //!
 //! What was there is also written in a file as long as it lasts: a Leto that
-//! ended before it could put it back does so the next time ([`put_back`]).
+//! ended before it could put it back does so the next time
+//! ([`put_back`]).
 //!
 //! The interface that changes the default output is Windows' own and
 //! documented nowhere. Ported from Sunshine (github.com/LizardByte/Sunshine),
-//! `src/platform/windows/PolicyConfig.h`.
+//! `src/platform/windows/audio.cpp` and `PolicyConfig.h`.
 //!
 //! Elsewhere than on Windows no output is changed.
+
+use leto_core::engine::SoundLayout;
+
+/// What Windows calls the output of Steam that is heard nowhere.
+#[cfg(any(windows, test))]
+const STEAM: &str = "Steam Streaming Speakers";
 
 /// The PC plays on another output for as long as this lives.
 #[derive(Debug)]
 pub(crate) struct Sink(());
 
-/// Has the PC play on another output than the one named `cable`, if that is
-/// where it plays and it has another. `None` when nothing changed.
-pub(crate) fn away_from(cable: &str) -> Option<Sink> {
-    #[cfg(windows)]
-    return windows::away_from(cable).then_some(Sink(()));
-    #[cfg(not(windows))]
-    {
-        let _ = cable;
-        None
+/// Has the PC play on another output when its default one does not do for a
+/// stream: it is the one named `cable`, or it has fewer speakers than
+/// `layout`, with `None` when they do not matter. `None` when nothing
+/// changed.
+pub(crate) fn for_stream(layout: Option<SoundLayout>, cable: Option<&str>) -> Option<Sink> {
+    let layout = layout.filter(|layout| *layout != SoundLayout::Stereo);
+    if layout.is_none() && cable.is_none() {
+        return None;
     }
+    #[cfg(windows)]
+    return windows::for_stream(layout, cable).then_some(Sink(()));
+    #[cfg(not(windows))]
+    None
 }
 
 impl Drop for Sink {
@@ -55,7 +68,7 @@ fn instead_of(cable: &str, names: &[String]) -> Option<usize> {
     let fits = |name: &String| name != cable && !crate::cable::is_known(name);
     names
         .iter()
-        .position(|name| fits(name) && name.contains("Steam Streaming Speakers"))
+        .position(|name| fits(name) && name.contains(STEAM))
         .or_else(|| names.iter().position(fits))
 }
 
@@ -65,16 +78,18 @@ mod windows {
         ffi::c_void,
         fs,
         path::PathBuf,
-        ptr,
+        ptr, slice,
         sync::{Mutex, PoisonError},
         thread,
     };
 
+    use leto_core::engine::SoundLayout;
     use windows::{
         Win32::{
             Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
             Media::Audio::{
-                DEVICE_STATE_ACTIVE, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+                DEVICE_STATE_ACTIVE, ERole, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+                MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
                 eCommunications, eConsole, eMultimedia, eRender,
             },
             System::Com::{
@@ -85,6 +100,8 @@ mod windows {
         core::{GUID, HRESULT, HSTRING, IUnknown, Interface as _, PCWSTR, PWSTR, Result},
     };
 
+    use super::STEAM;
+
     /// Windows keeps a default output for each.
     const ROLES: [ERole; 3] = [eConsole, eMultimedia, eCommunications];
 
@@ -94,9 +111,11 @@ mod windows {
         meanwhile: String,
         /// The default outputs that were changed.
         outputs: [Option<String>; 3],
+        /// The format that output had, when it was given more speakers.
+        format: Option<Vec<u8>>,
     }
 
-    /// Streams that play away from the cable, and what was there before the
+    /// Streams that play on another output, and what was there before the
     /// first.
     static CHANGED: Mutex<(u32, Option<Before>)> = Mutex::new((0, None));
 
@@ -113,17 +132,20 @@ mod windows {
         })
     }
 
-    pub fn away_from(cable: &str) -> bool {
+    pub fn for_stream(layout: Option<SoundLayout>, cable: Option<&str>) -> bool {
         let mut changed = CHANGED.lock().unwrap_or_else(PoisonError::into_inner);
-        // One stream follows another before that one has quite ended.
-        if changed.1.is_none() {
-            match apart(|| Outputs::new()?.change(cable)) {
-                Some(Ok(before)) => changed.1 = before,
-                Some(Err(error)) => {
-                    log::warn!("the PC keeps playing on the microphone's \"{cable}\": {error}");
-                }
-                None => {}
+        let made = match (&changed.1, layout) {
+            // One stream follows another before that one has quite ended.
+            (Some(before), Some(layout)) if before.format.is_some() => {
+                apart(|| Outputs::new()?.set_speakers(&before.meanwhile, layout).map(|()| None))
             }
+            (Some(_), _) => None,
+            (None, _) => apart(|| Outputs::new()?.change(layout, cable)),
+        };
+        match made {
+            Some(Ok(Some(before))) => changed.1 = Some(before),
+            Some(Ok(None)) | None => {}
+            Some(Err(error)) => log::warn!("the PC keeps its sound output as it is: {error}"),
         }
         if changed.1.is_some() {
             changed.0 += 1;
@@ -150,7 +172,7 @@ mod windows {
         let mut lines = text.lines().map(str::to_owned);
         let Some(meanwhile) = lines.next() else { return };
         let mut output = || lines.next().filter(|line| !line.is_empty());
-        restore(&Before { meanwhile, outputs: [output(), output(), output()] });
+        restore(&Before { meanwhile, outputs: [output(), output(), output()], format: None });
     }
 
     fn restore(before: &Before) {
@@ -185,18 +207,45 @@ mod windows {
             }
         }
 
-        /// Makes another output the PC's wherever that is `cable`.
-        fn change(&self, cable: &str) -> Result<Option<Before>> {
+        /// Makes another output the PC's when its own is `cable` or has
+        /// fewer speakers than `layout`.
+        fn change(
+            &self,
+            layout: Option<SoundLayout>,
+            cable: Option<&str>,
+        ) -> Result<Option<Before>> {
+            let there = self.there()?;
+            let names: Vec<String> =
+                there.iter().map(|output| name(output).unwrap_or_default()).collect();
+            let on_cable = |output: &IMMDevice| {
+                cable.is_some_and(|cable| name(output).is_ok_and(|name| name == cable))
+            };
+
+            if let Some(layout) = layout
+                && !self.default(eConsole).is_ok_and(|own| {
+                    !on_cable(&own) && channels(&own).is_ok_and(|own| own >= layout.channels())
+                })
+            {
+                let steam = names
+                    .iter()
+                    .position(|name| name.contains(STEAM) && cable != Some(name.as_str()));
+                if let Some(steam) = steam {
+                    return self.surround(id(&there[steam])?, layout).map(Some);
+                }
+                log::info!(
+                    "the PC's sound output has no {} speakers, and Steam's \"{STEAM}\" are not \
+                     there to play on instead: the sound is stereo on them",
+                    layout.name()
+                );
+            }
+
+            let Some(cable) = cable else { return Ok(None) };
             let outputs = ROLES.map(|role| {
-                let own = self.default(role).ok()?;
-                (name(&own).ok()? == cable).then(|| id(&own).ok()).flatten()
+                self.default(role).ok().filter(|own| on_cable(own)).and_then(|own| id(&own).ok())
             });
             if outputs.iter().all(Option::is_none) {
                 return Ok(None);
             }
-            let there = self.there()?;
-            let names: Vec<String> =
-                there.iter().map(|output| name(output).unwrap_or_default()).collect();
             let Some(other) = super::instead_of(cable, &names) else {
                 log::warn!(
                     "the PC plays on \"{cable}\", which carries the device's microphone, and has \
@@ -204,8 +253,32 @@ mod windows {
                 );
                 return Ok(None);
             };
-            let before = Before { meanwhile: id(&there[other])?, outputs };
+            let before = Before { meanwhile: id(&there[other])?, outputs, format: None };
+            self.play_on(&before)?;
+            log::info!(
+                "the PC played on \"{cable}\", which carries the device's microphone: it plays on \
+                 \"{}\" during the stream",
+                names[other]
+            );
+            Ok(Some(before))
+        }
 
+        /// Has the PC play on Steam's output, by its id, with the speakers
+        /// of `layout`.
+        fn surround(&self, steam: String, layout: SoundLayout) -> Result<Before> {
+            let outputs = ROLES
+                .map(|role| self.default(role).and_then(|own| id(&own)).ok())
+                .map(|own| own.filter(|own| *own != steam));
+            let before = Before { format: self.policy.format(&steam), meanwhile: steam, outputs };
+            self.set_speakers(&before.meanwhile, layout)?;
+            self.play_on(&before)?;
+            log::info!("the PC plays on \"{STEAM}\" during the stream, in {}", layout.name());
+            Ok(before)
+        }
+
+        /// Has the PC play on another output wherever `before` says one was
+        /// changed. One it had stays, and one there was none of needs none.
+        fn play_on(&self, before: &Before) -> Result<()> {
             let mut lines = vec![before.meanwhile.clone()];
             lines.extend(before.outputs.iter().map(|own| own.clone().unwrap_or_default()));
             if let Err(error) = fs::write(note(), lines.join("\n")) {
@@ -215,17 +288,12 @@ mod windows {
                 if own.is_some()
                     && let Err(error) = self.policy.set_default(&before.meanwhile, role)
                 {
-                    let _ = self.restore(&before);
+                    let _ = self.restore(before);
                     let _ = fs::remove_file(note());
                     return Err(error);
                 }
             }
-            log::info!(
-                "the PC played on \"{cable}\", which carries the device's microphone: it plays on \
-                 \"{}\" during the stream",
-                names[other]
-            );
-            Ok(Some(before))
+            Ok(())
         }
 
         fn restore(&self, before: &Before) -> Result<()> {
@@ -238,6 +306,9 @@ mod windows {
                 {
                     put = put.and(self.policy.set_default(own, role));
                 }
+            }
+            if let Some(format) = &before.format {
+                put = put.and(self.policy.set_format(&before.meanwhile, format));
             }
             put
         }
@@ -254,6 +325,22 @@ mod windows {
                 let outputs = self.list.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
                 (0..outputs.GetCount()?).map(|index| outputs.Item(index)).collect()
             }
+        }
+
+        /// Gives the output `id` the speakers of `layout`, in the first
+        /// format it takes, from the finest.
+        fn set_speakers(&self, id: &str, layout: SoundLayout) -> Result<()> {
+            let mut taken = Ok(());
+            for sample in SAMPLES {
+                for speakers in speakers(layout) {
+                    let format = format(layout.channels() as u16, *speakers, sample);
+                    taken = self.policy.set_format(id, &format);
+                    if taken.is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+            taken
         }
     }
 
@@ -283,6 +370,63 @@ mod windows {
         .map(text)
     }
 
+    /// How many channels Windows mixes what `output` plays into.
+    fn channels(output: &IMMDevice) -> Result<usize> {
+        // SAFETY: plain calls of live interfaces; the format is read before
+        // it is given back.
+        unsafe {
+            let client: IAudioClient = output.Activate(CLSCTX_ALL, None)?;
+            let format = client.GetMixFormat()?;
+            let channels = (*format).nChannels;
+            CoTaskMemFree(Some(format.cast_const().cast()));
+            Ok(usize::from(channels))
+        }
+    }
+
+    /// How a sample is written: bits it takes, bits that count, and whether
+    /// it is a floating-point number.
+    type Sample = (u16, u16, bool);
+
+    const SAMPLES: [Sample; 5] =
+        [(32, 32, true), (32, 32, false), (32, 24, false), (24, 24, false), (16, 16, false)];
+
+    /// The speakers of `layout`, one bit each. Six are written in two ways:
+    /// the last two behind, or beside.
+    fn speakers(layout: SoundLayout) -> &'static [u32] {
+        match layout {
+            SoundLayout::Stereo => &[0x3],
+            SoundLayout::Surround51 => &[0x3F, 0x60F],
+            SoundLayout::Surround71 => &[0x63F],
+        }
+    }
+
+    const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+    const EXTENSIBLE: u16 = 0xFFFE;
+    const RATE: u32 = crate::PLAYED_RATE;
+
+    /// The bytes of the format of `channels` channels at 48 kHz.
+    fn format(channels: u16, speakers: u32, (bits, counting, float): Sample) -> Vec<u8> {
+        let frame = channels * bits / 8;
+        let format = WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: EXTENSIBLE,
+                nChannels: channels,
+                nSamplesPerSec: RATE,
+                nAvgBytesPerSec: RATE * u32::from(frame),
+                nBlockAlign: frame,
+                wBitsPerSample: bits,
+                cbSize: (size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>()) as u16,
+            },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: counting },
+            dwChannelMask: speakers,
+            SubFormat: if float { FLOAT } else { PCM },
+        };
+        let start = ptr::from_ref(&format).cast::<u8>();
+        // SAFETY: a structure with no holes, read as the bytes it is.
+        unsafe { slice::from_raw_parts(start, size_of_val(&format)) }.to_vec()
+    }
+
     /// Windows' own interface to its sound settings, which its Sound panel
     /// uses (`IPolicyConfig`).
     struct Policy(*mut *const Methods);
@@ -292,7 +436,17 @@ mod windows {
     struct Methods {
         unknown: [usize; 2],
         release: unsafe extern "system" fn(*mut c_void) -> u32,
-        formats_modes_and_properties: [usize; 10],
+        mix_format: usize,
+        device_format:
+            unsafe extern "system" fn(*mut c_void, PCWSTR, i32, *mut *mut WAVEFORMATEX) -> HRESULT,
+        reset_format: usize,
+        set_device_format: unsafe extern "system" fn(
+            *mut c_void,
+            PCWSTR,
+            *const WAVEFORMATEX,
+            *const WAVEFORMATEX,
+        ) -> HRESULT,
+        periods_modes_and_properties: [usize; 6],
         set_default_endpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT,
     }
 
@@ -324,6 +478,44 @@ mod windows {
                 (self.methods().set_default_endpoint)(self.0.cast(), PCWSTR(id.as_ptr()), role).ok()
             }
         }
+
+        /// The format the output `id` is set to, as its bytes.
+        fn format(&self, id: &str) -> Option<Vec<u8>> {
+            let id = HSTRING::from(id);
+            let mut format: *mut WAVEFORMATEX = ptr::null_mut();
+            // SAFETY: a live interface; the format it writes is as long as
+            // it says, and read before it is given back.
+            unsafe {
+                (self.methods().device_format)(self.0.cast(), PCWSTR(id.as_ptr()), 0, &mut format)
+                    .ok()
+                    .ok()?;
+                if format.is_null() {
+                    return None;
+                }
+                let length = size_of::<WAVEFORMATEX>() + usize::from((*format).cbSize);
+                let bytes = slice::from_raw_parts(format.cast::<u8>(), length).to_vec();
+                CoTaskMemFree(Some(format.cast_const().cast()));
+                Some(bytes)
+            }
+        }
+
+        /// Sets the output `id` to `format`, the bytes of one.
+        fn set_format(&self, id: &str, format: &[u8]) -> Result<()> {
+            let id = HSTRING::from(id);
+            // Windows works out itself what it mixes in, as for Sunshine.
+            let mix = WAVEFORMATEXTENSIBLE::default();
+            // SAFETY: a live interface, and structures that outlive the
+            // call. They are read byte by byte: `WAVEFORMATEX` is packed.
+            unsafe {
+                (self.methods().set_device_format)(
+                    self.0.cast(),
+                    PCWSTR(id.as_ptr()),
+                    format.as_ptr().cast(),
+                    ptr::from_ref(&mix).cast(),
+                )
+                .ok()
+            }
+        }
     }
 
     impl Drop for Policy {
@@ -337,6 +529,18 @@ mod windows {
     mod tests {
         use super::*;
 
+        #[test]
+        fn a_format_is_written_as_windows_reads_it() {
+            let bytes = format(6, 0x3F, (32, 24, false));
+            assert_eq!(bytes.len(), 40);
+            assert_eq!(bytes[..4], [0xFE, 0xFF, 6, 0]);
+            assert_eq!(bytes[4..8], 48_000_u32.to_le_bytes());
+            assert_eq!(bytes[8..12], (48_000_u32 * 24).to_le_bytes());
+            assert_eq!(bytes[12..20], [24, 0, 32, 0, 22, 0, 24, 0]);
+            assert_eq!(bytes[20..24], 0x3F_u32.to_le_bytes());
+            assert_eq!(bytes[24..28], [1, 0, 0, 0]);
+        }
+
         // The runners of the pipeline often have no sound output: this shows
         // that Windows still has the interface, and answers it for an output
         // there is not.
@@ -345,14 +549,17 @@ mod windows {
             let set = apart(|| {
                 let outputs = Outputs::new()?;
                 let none = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}";
-                Ok::<_, windows::core::Error>(outputs.policy.set_default(none, eConsole).is_err())
+                let policy = outputs.policy;
+                assert!(policy.format(none).is_none());
+                assert!(policy.set_format(none, &format(6, 0x3F, SAMPLES[0])).is_err());
+                Ok::<_, windows::core::Error>(policy.set_default(none, eConsole).is_err())
             });
             assert!(set.expect("a thread").expect("Windows has the interface"));
         }
 
         #[test]
         fn a_pc_that_does_not_play_on_the_cable_keeps_its_output() {
-            let changed = apart(|| Outputs::new()?.change("no output has this name"));
+            let changed = apart(|| Outputs::new()?.change(None, Some("no output has this name")));
             assert!(changed.expect("a thread").expect("an answer").is_none());
         }
     }

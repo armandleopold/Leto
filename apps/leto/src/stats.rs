@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use leto_core::engine::Codec;
+use leto_core::engine::{Codec, SoundLayout};
 
 /// What happened to the pictures of a stream since it started. Every number
 /// only grows.
@@ -24,6 +24,9 @@ pub struct Counts {
     pub full_colour: Option<bool>,
     /// The last picture was in HDR.
     pub hdr: bool,
+    /// The speakers the PC sends the sound for, and how many channels it is
+    /// played on here, where the backend knows.
+    pub sound: Option<(SoundLayout, usize)>,
     /// The pictures stay on the graphics card until they are drawn.
     pub kept_on_card: bool,
     /// The graphics card shows the pictures itself, straight on the

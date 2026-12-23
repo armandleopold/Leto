@@ -12,7 +12,7 @@ use std::{
 
 use leto_client::{
     CameraSettings, Client, Service, Shell, StreamSettings,
-    engine::{self, Codecs, Decodable, ImageFile},
+    engine::{self, Codecs, Decodable, FULL_COLOUR_PIXEL_RATE, ImageFile, full_colour_keeps_pace},
     input::Input,
     service::{explain, sentence},
 };
@@ -123,7 +123,7 @@ fn play_chime(speakers: Option<&str>) -> Result<(), String> {
     // every other time, through ALSA, and plays the time after.
     for _ in 0..3 {
         let mut speaker =
-            Speaker::open(CHIME_RATE, speakers).map_err(|error| sentence(&error.to_string()))?;
+            Speaker::open(CHIME_RATE, 2, speakers).map_err(|error| sentence(&error.to_string()))?;
         if chimed(&mut speaker) {
             return Ok(());
         }
@@ -851,6 +851,26 @@ impl Backend {
         if let Request::Play { screen, choices, .. } = &mut request
             && choices.full_colour
         {
+            let asked = StreamSettings::chosen(*screen, *choices);
+            choices.full_colour = full_colour_keeps_pace(
+                asked.width,
+                asked.height,
+                asked.fps,
+                FULL_COLOUR_PIXEL_RATE,
+            );
+            if !choices.full_colour {
+                log::info!(
+                    "a colour for every pixel (4:4:4) is not asked for: {} by {} at {} pictures a \
+                     second may be more than the graphics card here decodes in time that way",
+                    asked.width,
+                    asked.height,
+                    asked.fps
+                );
+            }
+        }
+        if let Request::Play { screen, choices, .. } = &mut request
+            && choices.full_colour
+        {
             // Better ordinary pictures than none.
             let asked = StreamSettings::chosen(*screen, *choices);
             let hardware = desk.hardware.load(Ordering::Relaxed);
@@ -870,6 +890,11 @@ impl Backend {
                 log::info!("HDR is not asked for: the graphics card here has no 4:4:4 with it");
                 choices.hdr = Codecs::NONE;
             }
+        }
+        if let Request::Play { choices, .. } = &mut request
+            && choices.sound.is_none()
+        {
+            choices.sound = Some(leto_media::output_layout(desk.chosen().speakers.as_deref()));
         }
         if matches!(request, Request::Play { .. }) {
             // A new stream leaves its pictures in a place of its own: what

@@ -29,7 +29,7 @@ Progress:
 - Done: find PCs on the network or by address, pair with a PIN, list the apps
   and their covers, in the desktop app and on the command line.
 - Done: start an app, see its picture and hear its sound, leave, resume and
-  close it. H.264 in software and stereo sound for now.
+  close it. H.264 in software for now.
 - Done: play with the keyboard, the mouse and gamepads. Ctrl+Alt+Shift+Q
   leaves a stream, as in Moonlight, because every other key is the PC's.
 - Done: a stream feels like Moonlight's. It fills the screen as it
@@ -76,6 +76,11 @@ Progress:
   buttons and wheel, gamepad
   buttons, silence in the background and statistics. Leto keeps them. See
   [architecture.md](architecture.md#a-stream).
+- Done: a stream across several external screens as one ("Span all external
+  screens", off by default), on Windows, for graphics cards whose driver does
+  not make one screen of them. Tested with made-up layouts, never yet on real
+  external screens. See
+  [architecture.md](architecture.md#a-stream-across-several-screens).
 - Done: a colour for every pixel ("Full colour (4:4:4)", on by default), for
   sharp coloured text, from Leto's own host to the desktop app. Seen
   in AV1 between two real PCs. See
@@ -115,8 +120,11 @@ Progress:
 - Done: HDR ("HDR", on by default), between two Windows PCs, from Leto's own
   host with an NVIDIA card, or from Sunshine and Apollo. Not seen on a real
   screen yet. See [architecture.md](architecture.md#hdr).
-- Later in this step: HDR on the other systems, surround sound, decoding
-  on the graphics card on macOS and Linux, and H.265 and AV1 in the browser.
+- Done, but never heard on real surround speakers: 5.1 and 7.1 sound, from
+  Sunshine, Apollo and Leto's own host. See
+  [architecture.md](architecture.md#a-stream).
+- Later in this step: HDR on the other systems, decoding on the graphics
+  card on macOS and Linux, and H.265 and AV1 in the browser.
 
 What the web client does not do yet:
 

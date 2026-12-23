@@ -25,7 +25,7 @@ use crate::{
     stats::{Counts, Rates},
     theme,
     touch::{Gesture, Touches},
-    window,
+    window::{self, Unspannable},
 };
 
 /// Seconds the bar stays when a stream starts, to say how to get out of it.
@@ -35,6 +35,8 @@ const BAR_RETURNS: f64 = 4.0;
 /// Seconds a second back leaves the stream for, after the first: the bar
 /// says so for as long.
 const BACK_WAITS: f64 = 8.0;
+/// Seconds the bar says why a stream is on one screen and not on several.
+const SCREENS_SAID: f64 = 10.0;
 /// Seconds the grip that opens the bar stays after the pointer last moved.
 const GRIP_STAYS: f32 = 2.5;
 /// Resting the pointer here, at the top of the window, opens the bar.
@@ -222,6 +224,8 @@ enum Told {
     Back,
     /// What travels encrypted.
     Encrypted,
+    /// The screens the stream is on, and what there is to say of them.
+    Screens(News),
 }
 
 impl Player {
@@ -325,7 +329,7 @@ impl Player {
     /// back.
     pub fn clear(&mut self, ctx: &egui::Context) {
         if self.filled_screen {
-            window::fill_screen(ctx, false);
+            window::give_screen_back(ctx);
         }
         if self.pointer_kept {
             window::keep_pointer(ctx, false);
@@ -390,7 +394,9 @@ pub fn show(
 ) -> Vec<Input> {
     let window = ui.max_rect();
     let (now, focused) = ui.input(|input| (input.time, input.focused));
-    let fills_screen = window::fills_screen(ui.ctx());
+    let screens_changed = window::follow_screens(ui.ctx());
+    // One whose screens just changed fills one of them from the next frame.
+    let fills_screen = screens_changed || window::fills_screen(ui.ctx());
     let closing = std::mem::take(&mut player.closing);
     let back = std::mem::take(&mut player.went_back);
     let mut asked = Asked { leave: closing, back, ..Asked::default() };
@@ -463,7 +469,8 @@ pub fn show(
     if view.connected {
         if player.bar_until.is_none() {
             // Just connected.
-            asked.fill = FILLS_ON_CONNECT && settings.full_screen && !fills_screen;
+            let fills = settings.full_screen || window::goes_across(settings.across());
+            asked.fill = FILLS_ON_CONNECT && fills && !fills_screen;
             if settings.statistics && player.statistics.is_none() {
                 player.statistics = Some(Statistics::new(status.counts, player.shown, now));
             }
@@ -675,7 +682,22 @@ pub fn show(
     }
     if asked.fill {
         player.filled_screen = !fills_screen;
-        window::fill_screen(ui.ctx(), !fills_screen);
+        if fills_screen {
+            window::give_screen_back(ui.ctx());
+        } else {
+            window::fill_screen(ui.ctx(), settings.across());
+            // Someone who asked for all their screens and gets one is told
+            // why, unless there are not several.
+            if settings.across()
+                && let Err(why @ (Unspannable::Sizes | Unspannable::Places)) =
+                    window::external_screens()
+            {
+                tell_of_screens(player, News::OneScreen(why), now);
+            }
+        }
+    }
+    if screens_changed {
+        tell_of_screens(player, News::ScreensChanged, now);
     }
     // This device's pointer shows on the picture instead of the PC's, where
     // the PC can leave its own out and hears both keyboard and mouse. The
@@ -718,6 +740,13 @@ pub fn show(
         state.leave_stream(settings.quit_on_leave && !closing);
     }
     player.controls.take()
+}
+
+/// Has the bar say `news` of the screens the stream is on, for a while.
+fn tell_of_screens(player: &mut Player, news: News, now: f64) {
+    player.talks_of = Some(Told::Screens(news));
+    let until = player.bar_until.unwrap_or(now);
+    player.bar_until = Some(until.max(now + SCREENS_SAID));
 }
 
 /// What the person asked of Leto itself in this frame.
@@ -1097,6 +1126,7 @@ fn overlay(
                     Told::Pointer => whose.map(News::Pointer),
                     Told::Back => Some(News::Back),
                     Told::Encrypted => Some(News::Encrypted),
+                    Told::Screens(news) => Some(news),
                 }),
             ),
             opacity,
@@ -1290,6 +1320,14 @@ fn statistics_lines(
         None => DECODER,
     };
     lines.push(("Decoder", decoder.to_owned()));
+    if let Some((layout, speakers)) = counts.sound {
+        let fewer = if speakers < layout.channels() {
+            format!(", mixed down to {speakers} here")
+        } else {
+            String::new()
+        };
+        lines.push(("Sound", format!("{}{fewer}", layout.name())));
+    }
     let Some(rates) = statistics.rates else {
         lines.push(("Arrived", "Counting…".to_owned()));
         return lines;
@@ -1791,6 +1829,10 @@ enum News {
     Back,
     /// The padlock was pressed.
     Encrypted,
+    /// The stream was to go across the external screens, and fills one.
+    OneScreen(Unspannable),
+    /// It did, and one of them is gone or was moved.
+    ScreensChanged,
 }
 
 /// The app and the PC on one line, cut short if the window is narrow.
@@ -1816,6 +1858,10 @@ fn names(ui: &mut Ui, view: &StreamView, max_width: f32) {
 /// microphone's or the camera's.
 fn bar_note(view: &StreamView, hands: Hands, timed: bool, news: Option<News>) -> Option<Note> {
     let host = &view.host.name;
+    // For someone who only watches too, and soon over.
+    if let Some(said) = news.filter(|_| timed).and_then(of_screens) {
+        return Some(Note { text: said, problem: false });
+    }
     if view.connected && !(view.input.keyboard && view.input.mouse) && hands != Hands::Released {
         // What does not work stays said for as long as the bar shows.
         return Some(note(view, hands));
@@ -1888,9 +1934,24 @@ fn bar_note(view: &StreamView, hands: Hands, timed: bool, news: Option<News>) ->
                 view.app.title
             ));
         }
-        None => {}
+        // Said above.
+        Some(News::OneScreen(_) | News::ScreensChanged) | None => {}
     }
     timed.then(|| note(view, hands))
+}
+
+/// What the bar says of the screens the stream is on, when `news` is about
+/// them.
+fn of_screens(news: News) -> Option<String> {
+    match news {
+        News::OneScreen(why) => Some(format!("The stream fills one screen: {why}.")),
+        News::ScreensChanged => Some(format!(
+            "The external screens changed. The stream goes on as it was, on one screen. Once \
+             they are back, {} twice fills them all again.",
+            Shortcut::FullScreen.keys()
+        )),
+        _ => None,
+    }
 }
 
 /// What the bar has to say about playing on this PC.
@@ -2012,6 +2073,7 @@ fn around(place: Rect, window: Rect) -> [Rect; 4] {
 pub(super) mod tests {
     use egui::pos2;
     use leto_core::{
+        engine::SoundLayout,
         input::{InputAllowed, Key as PcKey},
         model::{AppSummary, HostId, HostSummary, Reachability},
     };
@@ -2225,6 +2287,24 @@ pub(super) mod tests {
         });
         output.textures_delta.clear();
         (heard, output.platform_output.cursor_icon)
+    }
+
+    #[test]
+    fn the_bar_says_why_a_stream_is_not_on_all_the_screens() {
+        // To someone who only watches too, and no longer than for a while.
+        let view = view(InputAllowed { keyboard: false, mouse: false, gamepad: false });
+        let said =
+            |timed, news| bar_note(&view, Hands::Pointer, timed, Some(news)).map(|note| note.text);
+        let sizes = said(true, News::OneScreen(Unspannable::Sizes)).expect("a note");
+        assert!(sizes.contains("one screen") && sizes.contains("differ in size"), "{sizes}");
+        let changed = said(true, News::ScreensChanged).expect("a note");
+        assert!(changed.contains("goes on"), "{changed}");
+        assert_ne!(said(false, News::ScreensChanged), Some(changed));
+
+        let mut player = Player { bar_until: Some(5.0), ..Player::default() };
+        tell_of_screens(&mut player, News::ScreensChanged, 100.0);
+        assert_eq!(player.bar_until, Some(100.0 + SCREENS_SAID));
+        assert_eq!(player.talks_of, Some(Told::Screens(News::ScreensChanged)));
     }
 
     #[test]
@@ -2627,6 +2707,13 @@ pub(super) mod tests {
         let hdr = Counts { hdr: true, ..full };
         let lines = statistics_lines(&statistics, Some(hdr), None);
         assert_eq!(lines[0].1, "2560 × 1440, 144 per second, H.265, 4:4:4, HDR");
+        // The speakers, and that they are fewer here where they are.
+        let sound = |speakers| {
+            let sound = Some((SoundLayout::Surround51, speakers));
+            statistics_lines(&statistics, Some(Counts { sound, ..counts }), None)[2].clone()
+        };
+        assert_eq!(sound(8), ("Sound", "5.1 surround".to_owned()));
+        assert_eq!(sound(2), ("Sound", "5.1 surround, mixed down to 2 here".to_owned()));
         // One that does not know who decodes says that.
         let unknown = Counts { on_graphics_card: None, ..counts };
         let lines = statistics_lines(&statistics, Some(unknown), None);

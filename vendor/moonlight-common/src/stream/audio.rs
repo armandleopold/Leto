@@ -42,6 +42,17 @@ impl OpusMultistreamConfig {
         mapping: [0, 1, 0, 0, 0, 0, 0, 0],
     };
 
+    /// Leto: as [`Self::from_surround_param`], for the second of two that
+    /// have as many channels: high quality, whose mapping is written in the
+    /// order it is used in (`parseOpusConfigurations` in the same file).
+    pub fn from_high_quality_surround_param(param: u64) -> Self {
+        let mut config = Self::from_surround_param(param);
+        if config.channel_count == 6 || config.channel_count == 8 {
+            config.mapping[3..config.channel_count as usize].rotate_left(1);
+        }
+        config
+    }
+
     /// Parse a single surround-param integer into an OpusMultistreamConfig
     ///
     /// References:
@@ -82,7 +93,12 @@ impl OpusMultistreamConfig {
         }
 
         // Special adjustment for 5.1/7.1 LFE channel
-        if config.channel_count == 6 || config.channel_count == 8 {
+        if param == 85301245367 {
+            // Leto: Sunshine and Apollo move the bass of 7.1 to the sixth
+            // place where every client looks for it in the eighth. Their
+            // encoder takes the channels in order.
+            config.mapping = [0, 1, 2, 3, 4, 5, 6, 7];
+        } else if config.channel_count == 6 || config.channel_count == 8 {
             let original_mapping = config.mapping;
             // LFE comes after center
             config.mapping[3] = original_mapping[config.channel_count as usize - 1];

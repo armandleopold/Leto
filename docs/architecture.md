@@ -213,6 +213,8 @@ the screen's size, so 125 for a laptop that draws text at 125 % made a
 the PC's new screen is the PC's setting, which Windows keeps for that screen.
 A screen the owner set for the device on Apollo's side wins. Sunshine ignores the question and shows its own screen. A browser says
 its screen's size but not its pace: it gets 60, lying down.
+"Span all external screens" makes the stream for several screens at once: see
+[A stream across several screens](#a-stream-across-several-screens).
 
 Those are the defaults, and the settings change them, after Moonlight's
 (`settings.rs`, drawn by `ui/settings.rs` behind the cog on the list of PCs).
@@ -399,8 +401,18 @@ What this first version does, and what it leaves for later:
   each `Session` asks for ticks a millisecond apart for as long as it lives
   (`leto_system::clock`), as Moonlight does through SDL. Other systems count
   finely by themselves.
-- Sound is stereo Opus, decoded in Rust and played on the system's default
-  output. Between the network and the speakers sits a queue of a few tens of
+- Sound is Opus in stereo, 5.1 or 7.1. "Surround sound", in the Sound
+  section of the settings, chooses; left on Automatic, a stream asks for what
+  the sound output of this device has, on Windows and macOS, and for stereo
+  elsewhere, where the system does not say it reliably. Surround travels as
+  several Opus streams in one packet, one for a pair of speakers or for a
+  single one (`leto_media::surround`), and a host says in its DESCRIBE which
+  speaker each is. From 15 Mbit/s up Leto asks for the high quality, a stream
+  for each speaker, as Moonlight does. A host without surround sends stereo,
+  and an output with fewer speakers than the stream gets them mixed into those
+  it has. The statistics say what arrives. A browser stays in stereo.
+- Sound is decoded in Rust, or by the system on Android, and played on the
+  output chosen in the settings, the system's own by default. Between the network and the speakers sits a queue of a few tens of
   milliseconds: it waits for a small cushion before playing, fills up again
   after running dry, and skips ahead when sound piles up, so that sound never
   drifts behind the picture. A stream whose first second of sound did not
@@ -456,6 +468,56 @@ three times at most.
 
 The statistics show the rate, the most it may reach and the link.
 
+### A stream across several screens
+
+Some graphics drivers make one wide screen of two, as Intel's Collage does.
+Qualcomm's has no such thing: a Snapdragon laptop with two external screens
+has two screens side by side, and full screen, in winit as in Windows, is the
+whole of one. "Span all external screens" (Picture, on Windows only, off by
+default) has a stream open without borders over all of them.
+
+- **Which screens.** Every active one but the laptop's own panel, which
+  Windows tells by how it is connected (`QueryDisplayConfig`). A PC without a
+  panel uses all of its screens. Two that show the same thing are one.
+- **Which rectangle.** The one around them, in physical pixels, below zero
+  for a screen left of the main one or above it. They have to fill it: with a
+  gap, a step or different heights, the stream fills one screen as usual, and
+  the settings, the stream's bar and the log say why. With fewer than two,
+  nothing changes at all. This is worked out by plain functions of
+  `leto_system::span`, tested without a screen.
+- **What the PC is asked for.** That size, at the pace of the slowest of the
+  screens, from the first request. A size or a frame rate chosen by hand comes
+  first, and "Scale" applies as to one screen. HDR is asked for only if every
+  one of the screens shows it. The protocol is the usual one, so any host
+  will do. A rectangle wider than 4096 pixels, as two screens of 2560 make, is
+  asked for smaller in the same shape, as a screen that large is: it is not
+  drawn pixel for pixel.
+- **The window.** `leto_system::span::Held` puts it there itself, behind
+  egui's back. As long as it is held, it listens to the window before winit:
+  whatever moves or resizes it is given the same rectangle, since winit
+  changes the size of a window whose scale changes, as one across two screens
+  of different scales may. Its inside is the whole of it: winit otherwise
+  moves the inside of a window without a frame one pixel down, for its shadow.
+  Windows 11 is asked for no round corners and no border. While it has the
+  keyboard it is above every window, so that no taskbar covers it.
+- **Full screen, for the rest of the app.** `window::fills_screen` says yes,
+  so the shortcuts, the bar, the edges and the buttons behave as in full
+  screen. Ctrl+Alt+Shift+X, the button of the bar and the end of the stream
+  give the window its place, its size and its maximized state back, and so
+  does F11 while a stream connects. Once connected, F11 is the PC's, as every
+  key is.
+- **Screens that change.** They are looked at twice a second, and as soon as
+  Windows says that they changed. If they still make a rectangle, as when
+  another becomes the main one, the window goes along. If one is unplugged,
+  the window fills one screen that is left, with the whole picture in it. The
+  stream is not started again, and keeps its size: the bar says so.
+  Ctrl+Alt+Shift+X twice fills all the screens again once they are back.
+
+The switch comes before "Full screen when a stream starts": with both screens
+there, a stream opens over them even when that one is off. None of this has
+been run on real external screens yet. The pipeline holds a window on a
+rectangle of the one screen its Windows runners have.
+
 ### A colour for every pixel
 
 A video carries a brightness for every pixel, but one colour for every four
@@ -481,6 +543,13 @@ as ever; the shader that draws it puts each colour back on its pixel.
 - It takes twice the pixels to encode and decode, so there is a limit to the
   size (`leto_core::engine::full_colour_fits`), much lower in H.264 than in
   H.265 and AV1. A client whose card does not decode that size does not ask.
+- Windows on Arm has a limit to the pace too
+  (`leto_core::engine::FULL_COLOUR_PIXEL_RATE`): no more pixels a second than
+  3840 × 2160 at 60, the doubled height counted. 1920 × 1080 at 120 is just
+  within it, 3840 × 1080 at 120 is twice that and comes in 4:2:0, and the log
+  says so. It is a careful guess, measured on no device yet. `leto-cli play
+  --full-colour` does not heed it, which is how to measure. Elsewhere there is
+  none.
 - An automatic bit rate is half as high again, from a PC that sends it. The
   others are asked for the ordinary one.
 - The browser and Android do not have it yet.
@@ -1279,15 +1348,27 @@ pairs with as with a Sunshine. It is made of four parts.
   `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is
   the way to compare the two.
 - The sound is `leto_media::Played`: what the default sound output plays,
-  as Windows hands it over (WASAPI loopback, through cpal), mixed to two
-  channels, brought to 48 kHz and encoded with Opus in packets of five
+  as Windows hands it over (WASAPI loopback, through cpal), mixed to the
+  channels the device asked for (2, 6 or 8), brought to 48 kHz and encoded with Opus in packets of five
   milliseconds. An output that plays nothing hands nothing over, and
-  silence is sent then. A PC whose default output is the virtual cable of
-  the microphone would send a device its own voice back: when a stream
-  starts, Leto has such a PC play on another output (Steam's "Streaming
-  Speakers" first, which are heard nowhere), and puts the default one back
-  when it ends (`leto_media::sink`). A PC that has no other output keeps it,
-  and the log says so.
+  silence is sent then.
+- A game plays surround only when the PC's output has the speakers, and
+  most have two. When a device asks for more than the output has, Leto looks
+  for "Steam Streaming Speakers", the output without loudspeakers that Steam
+  installs for Remote Play, gives it the speakers and makes it the PC's output
+  for the length of the stream, as Sunshine and Apollo do
+  (`leto_media`'s `sink.rs`). Windows has no documented call for that: Leto
+  uses the one they use, `IPolicyConfig`. The outputs the PC had come back
+  when the stream ends; what they were is also written to a file in `%TEMP%`,
+  so that a Leto that was cut short puts them back when it next shares the PC.
+- A PC whose default output is the virtual cable of the microphone would send
+  a device its own voice back. When a stream starts, Leto has such a PC play on
+  another output in the same way ("Steam Streaming Speakers" first, or else one
+  that carries no microphone), in stereo as well, and puts the default one back
+  when it ends. A PC that has no other output keeps it, and the log says so.
+  Without that output the stream still has the speakers asked for, filled
+  from the two channels the PC plays. Leto does not install it. None of this
+  ran on a real PC yet.
 
 - The keyboard and the mouse of a device become the PC's own
   (`leto_system::hands`, through `SendInput`). A key arrives as its place
@@ -1320,37 +1401,38 @@ the devices paired with it, each with its name, in a `host` folder next to
 the settings: it is the same PC after a restart. No administrator rights
 are needed, but to start it with Windows (below).
 
-A Leto that pairs gives its code with its first request, as `letopin`,
-once the host said it takes it (`<LetoPairing>1</LetoPairing>` in
-`serverinfo`, which only Leto's own host sends, `Options::takes_pin`): the
-window then shows that code, and the person only accepts the device, or
-refuses it, which tells the device at once. Accept only if the device shows
-the same code: it tells this device from another that asks at the same
-moment. The code then travels in the clear, so it no longer keeps out a
-device that listens on the network, as a typed code does: the person's
-consent is what lets a device in. A Leto never gives its code to Apollo or
-Sunshine, and the code goes into no log on either side. An address typed
-without a port is tried on Leto's port too (48089), and both PCs are kept
-when Apollo answers on its own. Any other device pairs with the code it
-shows, typed on the PC. When one asks, a
-window comes over whatever Leto shows, except a stream of another PC
-(`apps/leto/src/host/own.rs`). It says who asks: the name the device
-gives, when that says anything, and its address. It takes the four digits
-in four large boxes, and a name for the device, proposed from what the
-device calls itself, or from the name it already has on this PC when it
+Any device, a Leto as well as a Moonlight, pairs with the code it shows,
+typed on the PC: the code never goes over the network, whatever the host
+says it is, and goes into no log on either side. Up to 0.2.4 a Leto sent its
+code to Leto's own host, as `letopin`, for the person to accept it there.
+Leto's own host now ignores it, so an earlier Leto still pairs, by the code
+typed as any other. `<LetoPairing>1</LetoPairing>` in `serverinfo`, which
+only Leto's own host sends (`Options::takes_pin`), stays: it tells a client
+which host it is, for what the client shows and for the proof of a QR code
+(below). It comes before pairing, so it proves nothing, and a client gives
+no secret on its word.
+
+An address typed without a port is tried on Leto's port too (48089), and
+both PCs are kept when Apollo answers on its own.
+
+When a device asks, a window comes over whatever Leto shows, except a stream
+of another PC (`apps/leto/src/host/own.rs`). It says who asks: the name the
+device gives, when that says anything, and its address. It takes the four
+digits in four large boxes, and a name for the device, proposed from what
+the device calls itself, or from the name it already has on this PC when it
 pairs again. A Leto put away beside the clock comes back in front
 (`leto_system::shown::raise`), and leaves the keyboard to what the person
-was doing unless Windows hands it over. The window then says how the
-pairing ended: paired, the code was not the one the device shows, the
-device said nothing more, or the device no longer asks. It says so until
-it is read, but for the last, said for eight seconds since nobody may be
-there: a window that went by itself as the person reached for it would
-hand their Enter or their click to the screen under it. "Not now" puts the
-window away for that request, and for ten seconds for any other, so that a
-device that asks over and over does not keep it open. The card of "This
-PC" offers the window again for as long as the device waits. While the
-window shows, what the keyboard, a gamepad or a remote presses goes to it:
-Enter closes it once the pairing ended, and opens nothing under it.
+was doing unless Windows hands it over. The window then says how the pairing
+ended: paired, the code was not the one the device shows, the device said
+nothing more, or the device no longer asks. It says so until it is read, but
+for the last, said for eight seconds since nobody may be there: a window
+that went by itself as the person reached for it would hand their Enter or
+their click to the screen under it. "Not now" puts the window away for that
+request, and for ten seconds for any other, so that a device that asks over
+and over does not keep it open. The card of "This PC" offers the window
+again for as long as the device waits. While the window shows, what the
+keyboard, a gamepad or a remote presses goes to it: Enter closes it once the
+pairing ended, and opens nothing under it.
 
 One device pairs at a time, and the one that asks last is the one the
 person holds. A device waits ninety seconds for its code and its Cancel
@@ -1538,7 +1620,7 @@ What it does not do yet:
 - Capture the screens Windows keeps to itself, where it asks for a password
   or for an administrator, unless Leto's service streams the PC: the last
   picture stays, and the screen is asked for again every second.
-- Make a screen for a device, surround sound, or more than the main
+- Make a screen for a device, or more than the main
   screen.
 - Encode HDR on a card that is not NVIDIA's.
 - Let a device do less than everything. Apollo grants what a device may
@@ -1678,7 +1760,7 @@ operating system directly (capture, codecs, virtual devices) opts back in with
 `#![allow(unsafe_code)]` at its top, and keeps that code in as few modules as
 possible. `leto-system` is one: its `unsafe` is in the modules for Windows,
 and on Unix in the one that marks packets (`priority.rs`),
-each call with the reason it is sound. `leto-media` opts in for five modules
+each call with the reason it is sound. `leto-media` opts in for six modules
 only: its Windows video decoder (`video/windows.rs`), which calls Media
 Foundation and Direct3D 11, the drawing of pictures by the graphics card
 (`card.rs`), which calls OpenGL, the pictures that stay on the card
@@ -1686,4 +1768,6 @@ Foundation and Direct3D 11, the drawing of pictures by the graphics card
 the pictures the card shows itself (`straight.rs`), which calls
 Direct3D 11 and DXGI, and the screen of a shared PC (`screen/windows.rs` and
 the files under it), which calls DXGI's desktop duplication, Direct3D 11,
-Media Foundation's encoders and the encoder of NVIDIA's driver.
+Media Foundation's encoders and the encoder of NVIDIA's driver, and the
+output a shared PC plays on during a surround stream (`sink.rs`), which calls
+Windows' sound devices.

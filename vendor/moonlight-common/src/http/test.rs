@@ -168,7 +168,7 @@ fn response_host_info_sunshine() {
 
     test_response(
         ServerInfoResponse {
-            leto_takes_pin: false,
+            leto_pairing: false,
             leto_clipboard: false,
             leto_bitrate: false,
             leto_full_colour: false,
@@ -217,7 +217,7 @@ fn response_host_info_apollo() {
 
     test_response(
         ServerInfoResponse {
-            leto_takes_pin: false,
+            leto_pairing: false,
             leto_clipboard: false,
             leto_bitrate: false,
             leto_full_colour: false,
@@ -268,7 +268,7 @@ fn response_host_info_foundation() {
 
     test_response(
         ServerInfoResponse {
-            leto_takes_pin: false,
+            leto_pairing: false,
             leto_clipboard: false,
             leto_bitrate: false,
             leto_full_colour: false,
@@ -319,7 +319,7 @@ fn response_host_info_moonshine() {
 
     test_response(
         ServerInfoResponse {
-            leto_takes_pin: false,
+            leto_pairing: false,
             leto_clipboard: false,
             leto_bitrate: false,
             leto_full_colour: false,

@@ -298,6 +298,52 @@ pub struct ScreenMode {
     pub refresh_hz: u32,
 }
 
+/// The speakers the sound of a stream is made for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SoundLayout {
+    /// Left and right.
+    #[default]
+    Stereo,
+    /// Front left and right, centre, bass, back left and right.
+    Surround51,
+    /// The same, then side left and right.
+    Surround71,
+}
+
+impl SoundLayout {
+    pub const ALL: [Self; 3] = [Self::Stereo, Self::Surround51, Self::Surround71];
+
+    pub const fn channels(self) -> usize {
+        match self {
+            Self::Stereo => 2,
+            Self::Surround51 => 6,
+            Self::Surround71 => 8,
+        }
+    }
+
+    /// The layout of a stream with `channels` channels, when it is one.
+    pub fn of_channels(channels: usize) -> Option<Self> {
+        Self::ALL.into_iter().find(|layout| layout.channels() == channels)
+    }
+
+    /// The largest layout an output with `channels` channels plays whole.
+    pub fn for_output(channels: usize) -> Self {
+        match channels {
+            8.. => Self::Surround71,
+            6 | 7 => Self::Surround51,
+            _ => Self::Stereo,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stereo => "Stereo",
+            Self::Surround51 => "5.1 surround",
+            Self::Surround71 => "7.1 surround",
+        }
+    }
+}
+
 /// What the person chose for their streams, besides the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -312,6 +358,9 @@ pub struct Choices {
     pub optimize_games: bool,
     /// The PC's own speakers keep playing. Otherwise only this device does.
     pub sound_on_pc: bool,
+    /// The speakers to ask the sound for. `None`: those of the output this
+    /// device plays on, where it knows, and stereo elsewhere.
+    pub sound: Option<SoundLayout>,
     /// The codecs this device decodes well enough for a stream. The PC
     /// picks the best of them it can encode: AV1, then H.265, then H.264.
     pub codecs: Codecs,
@@ -339,6 +388,7 @@ impl Default for Choices {
             virtual_display: true,
             optimize_games: true,
             sound_on_pc: false,
+            sound: None,
             codecs: Codecs::default(),
             adaptive_bitrate: true,
             full_colour: false,
@@ -587,6 +637,29 @@ pub const fn full_colour_fits(codec: Codec, width: u32, height: u32) -> bool {
     width <= most_across && down <= most_down && width as u64 * down <= most_pixels
 }
 
+/// The most pixels a second this device is asked to decode in full colour,
+/// where there is a limit: on Windows on Arm, as many as 3840 by 2160 at 60
+/// pictures a second.
+///
+/// A picture in full colour goes as one twice as high, which counts whole
+/// here. The limit is a careful guess, measured on no device: the decoders
+/// of the Snapdragon X are made for 2160p at that pace, and a stream of
+/// 3840 by 1080 at 120 pictures a second in full colour asks twice as much.
+/// Ordinary pictures that keep the pace are better than sharper ones that
+/// come late.
+pub const FULL_COLOUR_PIXEL_RATE: Option<u64> =
+    if cfg!(all(windows, target_arch = "aarch64")) { Some(3840 * 2160 * 60) } else { None };
+
+/// Whether pictures of `width` by `height` in full colour, `fps` times a
+/// second, stay within `most` pixels a second to decode, as
+/// [`FULL_COLOUR_PIXEL_RATE`] says it.
+pub const fn full_colour_keeps_pace(width: u32, height: u32, fps: u32, most: Option<u64>) -> bool {
+    match most {
+        Some(most) => width as u64 * (height as u64 * 2) * fps as u64 <= most,
+        None => true,
+    }
+}
+
 /// The camera a PC takes from the device that watches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraOffer {
@@ -721,6 +794,23 @@ mod tests {
     }
 
     #[test]
+    fn full_colour_stays_within_what_a_device_decodes_in_time() {
+        let most = Some(3840 * 2160 * 60);
+        // Twice 1080 lines at 120 is just as many, and one more picture a
+        // second or two more lines too many.
+        assert!(full_colour_keeps_pace(1920, 1080, 120, most));
+        assert!(!full_colour_keeps_pace(1920, 1080, 121, most));
+        assert!(!full_colour_keeps_pace(1920, 1082, 120, most));
+        // Two such screens side by side, at 60 and at 120.
+        assert!(full_colour_keeps_pace(3840, 1080, 60, most));
+        assert!(!full_colour_keeps_pace(3840, 1080, 120, most));
+        // Without a limit, everything.
+        assert!(full_colour_keeps_pace(7680, 4320, 240, None));
+        let limited = cfg!(all(windows, target_arch = "aarch64"));
+        assert_eq!(FULL_COLOUR_PIXEL_RATE.is_some(), limited);
+    }
+
+    #[test]
     fn full_colour_takes_a_picture_twice_as_high_and_half_as_much_again() {
         assert_eq!(full_colour_bitrate_for(1920, 1080, 60), 30_000);
         assert_eq!(full_colour_bitrate_for(8000, 8000, 60), BITRATES_KBPS.1);
@@ -755,6 +845,7 @@ mod tests {
                     virtual_display: false,
                     optimize_games: false,
                     sound_on_pc: true,
+                    sound: Some(SoundLayout::Surround71),
                     codecs: Codecs::of(Codec::H265).with(Codec::H264),
                     adaptive_bitrate: false,
                     full_colour: true,

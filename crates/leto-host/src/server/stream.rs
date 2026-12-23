@@ -23,7 +23,7 @@ use std::{
 };
 
 use leto_core::{
-    engine::{BITRATES_KBPS, Codec, Codecs},
+    engine::{BITRATES_KBPS, Codec, Codecs, SoundLayout},
     input::{GamepadButtons, GamepadKind, GamepadState, Input, Key, Modifiers, MouseButton},
 };
 use moonlight_common::{
@@ -53,6 +53,7 @@ use moonlight_common::{
     },
 };
 
+use leto_media::SoundCoding;
 use leto_system::{
     datagram,
     priority::{self, Class},
@@ -62,7 +63,7 @@ use opus_decoder::OpusDecoder;
 use super::{
     media::Hands,
     permission,
-    source::{Asked, Controls, SOUND_PACKET, SOUND_PACKET_BYTES, Screen, Sound, Watching},
+    source::{Asked, Controls, SOUND_PACKET, Screen, Sound, SoundAsked, Watching},
 };
 use crate::{camera::Cameras, rights::needed_for};
 
@@ -106,6 +107,8 @@ pub(crate) struct Launch {
     /// Where the pictures and the sound of the stream come from.
     pub screen: Arc<dyn Screen>,
     pub sound: Arc<dyn Sound>,
+    /// The PC's own speakers are to keep playing.
+    pub sound_on_pc: bool,
     /// What the keyboard and the mouse of the client are handed to. Without
     /// it they are only kept, for a test to read.
     pub controls: Option<Arc<dyn Controls>>,
@@ -196,6 +199,8 @@ pub struct StreamReport {
     /// Keyframes the client asked for after the first one.
     pub keyframes_requested: u64,
     pub audio_packets_sent: u64,
+    /// The speakers the client asked the sound for, and how it is encoded.
+    pub sound: SoundCoding,
     /// The client set up the microphone stream, encrypted: the host listens.
     pub microphone: bool,
     /// Packets of the client's microphone that arrived and decoded.
@@ -232,6 +237,7 @@ struct Negotiated {
     csc_mode: u32,
     /// Ten bits for each number, for a client that shows HDR.
     hdr: bool,
+    sound: SoundCoding,
 }
 
 struct Inner {
@@ -384,6 +390,7 @@ impl Session {
             keyframes_sent: inner.keyframes_sent.load(Ordering::SeqCst),
             keyframes_requested: inner.keyframes_requested.load(Ordering::SeqCst),
             audio_packets_sent: inner.audio_packets_sent.load(Ordering::SeqCst),
+            sound: negotiated.map_or(SoundCoding::STEREO, |negotiated| negotiated.sound),
             microphone: inner.listens(encryption),
             microphone_packets: inner.microphone_packets.load(Ordering::SeqCst),
             codec: negotiated.map_or(Codec::H264, |negotiated| negotiated.codec),
@@ -659,19 +666,18 @@ fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
                 codecs.push_str("a=rtpmap:98 AV1/90000\n");
             }
             // Stereo twice (normal and high quality), then the surround
-            // layouts, written the way Sunshine writes them.
+            // layouts, in the order Sunshine writes them.
+            let sound: String = SoundCoding::OFFERED
+                .iter()
+                .map(|coding| format!("a=fmtp:97 surround-params={}\n", coding.parameters()))
+                .collect();
             response.payload = format!(
                 "a=x-ss-general.featureFlags:0\n\
                  a=x-ss-general.encryptionSupported:{supported}\n\
                  a=x-ss-general.encryptionRequested:{requested}\n\
                  {codecs}\
                  {microphone}\
-                 a=fmtp:97 surround-params=21101\n\
-                 a=fmtp:97 surround-params=21101\n\
-                 a=fmtp:97 surround-params=642041235\n\
-                 a=fmtp:97 surround-params=660012345\n\
-                 a=fmtp:97 surround-params=85304123567\n\
-                 a=fmtp:97 surround-params=88001234567\n"
+                 {sound}"
             );
         }
         "SETUP" => {
@@ -716,14 +722,15 @@ const RECOVERY_PERCENT: u32 = 20;
 /// that sends `x-ml-video.configuredBitrateKbps` means all of its stream,
 /// and leaves it to the host to keep the pictures to their share of it. The
 /// shares are those Sunshine and Apollo count (`rtsp.cpp`): the recovery
-/// packets first, then the sound, which is two channels at 96 kbit/s to
-/// them and a fifth at most, then what wraps every packet, 500 kbit/s and
+/// packets first, then the sound, which is 96 kbit/s for each channel to
+/// them, 128 in high quality, and a fifth at most, then what wraps every packet, 500 kbit/s and
 /// a tenth at most.
-fn encoded_kbps(configured: u32) -> u32 {
+fn encoded_kbps(configured: u32, sound: SoundCoding) -> u32 {
     let pictures = u64::from(configured) * u64::from(100 - RECOVERY_PERCENT) / 100;
     // No more than what was configured, so it fits.
     let mut kbps = u32::try_from(pictures).unwrap_or(configured);
-    kbps -= (96 * 2).min(kbps / 5);
+    let each = if sound.high { 128 } else { 96 };
+    kbps -= (each * sound.layout.channels() as u32).min(kbps / 5);
     kbps -= 500.min(kbps / 10);
     // Next to nothing configured is still not nothing.
     kbps.max(1)
@@ -740,11 +747,21 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
     let number = |key: &str| attributes.get(key).and_then(|value| value.parse::<u32>().ok());
     let rate = |key: &str| number(key).filter(|kbps| *kbps > 0);
 
+    // Any other number of speakers gets the two every device has.
+    let layout = number("x-nv-audio.surround.numChannels")
+        .and_then(|channels| SoundLayout::of_channels(channels as usize))
+        .unwrap_or_default();
+    let sound = SoundCoding {
+        layout,
+        high: layout != SoundLayout::Stereo
+            && number("x-nv-audio.surround.AudioQuality") == Some(1),
+    };
+
     // What a device configured is shared out here. The other number is what
     // it worked out for the pictures alone, and none is no number.
     let configured = rate("x-ml-video.configuredBitrateKbps");
     let bitrate_kbps = configured
-        .map(encoded_kbps)
+        .map(|kbps| encoded_kbps(kbps, sound))
         .or_else(|| rate("x-nv-vqos[0].bw.maximumBitrateKbps"))
         .unwrap_or(10_000);
     Some(Negotiated {
@@ -764,6 +781,7 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
         },
         csc_mode: number("x-nv-video[0].encoderCscMode").unwrap_or(0),
         hdr: number("x-nv-video[0].dynamicRangeMode") == Some(1),
+        sound,
     })
 }
 
@@ -1162,8 +1180,8 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
     while !inner.stop.load(Ordering::SeqCst) {
         drain(socket);
         let steered = inner.steered_kbps.load(Ordering::SeqCst);
-        if steered > 0 && encoded_kbps(steered) != kbps {
-            kbps = encoded_kbps(steered);
+        if steered > 0 && encoded_kbps(steered, negotiated.sound) != kbps {
+            kbps = encoded_kbps(steered, negotiated.sound);
             pictures.set_bitrate(kbps);
         }
         let keyframe = inner.wants_keyframe.swap(false, Ordering::SeqCst);
@@ -1286,16 +1304,21 @@ fn serve_audio(inner: &Inner, negotiated: Negotiated) {
     let _ = socket.set_nonblocking(true);
     let _marked = priority::mark(socket, client.ip(), Class::Sound);
 
-    let Some(mut sound) = inner.launch.sound.open() else {
+    let Some(mut sound) = inner
+        .launch
+        .sound
+        .open(SoundAsked { coding: negotiated.sound, on_pc: inner.launch.sound_on_pc })
+    else {
         log::warn!("no sound for this stream");
         return;
     };
     let encrypted = negotiated.encryption & ENCRYPT_AUDIO != 0;
+    let packet_bytes = negotiated.sound.packet_bytes();
     let mut payloader = AudioPayloader::new(
         AudioPayloaderConfig {
             // A real host always adds recovery packets, encrypted or not.
             fec: true,
-            frame_len: SOUND_PACKET_BYTES,
+            frame_len: packet_bytes,
             encryption: encrypted.then_some((inner.launch.key, inner.launch.key_id)),
         },
         Arc::new(RustCryptoBackend),
@@ -1305,7 +1328,7 @@ fn serve_audio(inner: &Inner, negotiated: Negotiated) {
     while !inner.stop.load(Ordering::SeqCst) {
         drain(socket);
         if let Some(packet) = sound.next()
-            && packet.len() == SOUND_PACKET_BYTES
+            && packet.len() == packet_bytes
             && payloader.push_frame(SOUND_PACKET * number, packet).is_ok()
         {
             while let Some(packet) = payloader.poll_packet() {
@@ -1442,14 +1465,36 @@ mod tests {
     // `rtsp.cpp`: 20000 / 1.25 = 16000, less 192 for the sound, less 500.
     #[test]
     fn the_pictures_get_their_share_of_what_a_device_configured() {
-        assert_eq!(encoded_kbps(20_000), 15_308);
+        assert_eq!(encoded_kbps(20_000, SoundCoding::STEREO), 15_308);
         // 150000 / 1.25 = 120000, less 192, less 500.
-        assert_eq!(encoded_kbps(150_000), 119_308);
+        assert_eq!(encoded_kbps(150_000, SoundCoding::STEREO), 119_308);
         // The sound takes a fifth at most, and what wraps the packets a
         // tenth: 1000 / 1.25 = 800, less 160, less 64.
-        assert_eq!(encoded_kbps(1000), 576);
-        assert_eq!(encoded_kbps(1), 1);
-        assert_eq!(encoded_kbps(u32::MAX), 3_435_973_144);
+        assert_eq!(encoded_kbps(1000, SoundCoding::STEREO), 576);
+        assert_eq!(encoded_kbps(1, SoundCoding::STEREO), 1);
+        assert_eq!(encoded_kbps(u32::MAX, SoundCoding::STEREO), 3_435_973_144);
+        // 7.1 in high quality takes 1024 of the 16000.
+        let sound = SoundCoding { layout: SoundLayout::Surround71, high: true };
+        assert_eq!(encoded_kbps(20_000, sound), 14_476);
+    }
+
+    #[test]
+    fn a_device_gets_the_speakers_it_announces_and_two_when_it_names_none() {
+        let sound = |lines: &str| parse_announce(&announced(lines)).expect("it is read").sound;
+        assert_eq!(sound(""), SoundCoding::STEREO);
+        let asked = |channels: u32, high: u32| {
+            sound(&format!(
+                "a=x-nv-audio.surround.numChannels:{channels} \r\n\
+                 a=x-nv-audio.surround.AudioQuality:{high} \r\n"
+            ))
+        };
+        assert_eq!(asked(2, 0), SoundCoding::STEREO);
+        assert_eq!(asked(2, 1), SoundCoding::STEREO);
+        let surround = |layout, high| SoundCoding { layout, high };
+        assert_eq!(asked(6, 0), surround(SoundLayout::Surround51, false));
+        assert_eq!(asked(6, 1), surround(SoundLayout::Surround51, true));
+        assert_eq!(asked(8, 1), surround(SoundLayout::Surround71, true));
+        assert_eq!(asked(5, 1), SoundCoding::STEREO);
     }
 
     // A whole picture of a screen full of text, twice as high for a colour
