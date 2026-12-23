@@ -40,7 +40,6 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-msm
 # Pictures decoded by Windows itself, on the graphics card when it can: Media
 # Foundation's decoders, given a Direct3D 11 device.
 windows = { version = "0.62", features = [
-    "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     # The program that draws pictures straight on the screen is made for the
@@ -52,6 +51,13 @@ windows = { version = "0.62", features = [
     # Pictures that stay on the card are shared with the window's OpenGL.
     "Win32_Graphics_OpenGL",
     "Win32_Media_MediaFoundation",
+    # The sound output a PC plays on is changed for a stream with more
+    # speakers than it has.
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_Shell_PropertiesSystem",
     # The encoder of an NVIDIA card is a program of its driver, loaded when
     # there is one, and it signals each picture it has encoded.
     "Win32_Security",

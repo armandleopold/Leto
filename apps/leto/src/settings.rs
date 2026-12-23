@@ -7,8 +7,8 @@
 
 use leto_core::{
     engine::{
-        Choices, Codec, Codecs, Decodable, FULL_COLOUR_PIXEL_RATE, ScreenMode, bitrate_for,
-        full_colour_bitrate_for, full_colour_keeps_pace,
+        Choices, Codec, Codecs, Decodable, FULL_COLOUR_PIXEL_RATE, ScreenMode, SoundLayout,
+        bitrate_for, full_colour_bitrate_for, full_colour_keeps_pace,
     },
     model::HostId,
 };
@@ -99,6 +99,9 @@ pub struct Settings {
     pub mute_pc: bool,
     /// Leto is silent while another window is in front.
     pub mute_in_background: bool,
+    /// The speakers the PC is asked the sound for. `None`: those of the
+    /// output Leto plays on.
+    pub sound: Option<SoundLayout>,
 
     // The PC.
     /// The PC may change a game's settings to suit the stream.
@@ -324,6 +327,7 @@ impl Default for Settings {
             virtual_display: true,
             mute_pc: true,
             mute_in_background: false,
+            sound: None,
             optimize_games: true,
             quit_on_leave: false,
             share_clipboard: true,
@@ -408,6 +412,7 @@ impl Settings {
             virtual_display: self.virtual_display,
             optimize_games: self.optimize_games,
             sound_on_pc: !self.mute_pc,
+            sound: self.sound,
             codecs,
             adaptive_bitrate: self.adaptive_bitrate,
             full_colour: self.full_colour && FULL_COLOUR,
@@ -685,6 +690,7 @@ mod tests {
             full_colour: true,
             virtual_display: false,
             mute_pc: false,
+            sound: Some(SoundLayout::Surround51),
             optimize_games: false,
             ..Settings::default()
         };
@@ -696,6 +702,7 @@ mod tests {
                 virtual_display: false,
                 optimize_games: false,
                 sound_on_pc: true,
+                sound: Some(SoundLayout::Surround51),
                 codecs: Codecs::of(Codec::H265).with(Codec::H264),
                 adaptive_bitrate: false,
                 full_colour: true,
