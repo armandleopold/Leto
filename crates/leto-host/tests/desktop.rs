@@ -347,6 +347,61 @@ fn a_pin_nobody_types_ends_the_wait() {
 
 /// A device starts its pairing over, as when the person cancels and asks
 /// again: the PIN of the second time pairs, whatever the first left.
+/// Connections that say nothing, to every port of the PC that is open
+/// without a stream, more than it takes at once.
+fn silent_strangers(host: &Host) -> Vec<TcpStream> {
+    let ports = [host.port(), host.port() - 5, host.port() + 13];
+    let connect = |port| TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), SHORT).ok();
+    ports.iter().flat_map(|port| (0..150).filter_map(move |_| connect(*port))).collect()
+}
+
+const SHORT: Duration = Duration::from_secs(2);
+
+#[test]
+fn a_device_keeps_waiting_for_its_pin_however_many_others_connect() {
+    let kept = Folder::new("crowd");
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let mut asking = ask_to_pair(host);
+    until(|| host.awaits_pin(), "the device never asked");
+
+    let strangers = silent_strangers(host);
+    assert!(strangers.len() > 200, "{} connected", strangers.len());
+    thread::sleep(Duration::from_millis(300));
+    assert!(host.awaits_pin(), "the device was cut off");
+    host.type_pin("1234".parse().unwrap());
+    asking.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut answer = String::new();
+    asking.read_to_string(&mut answer).unwrap();
+    assert!(answer.contains("<paired>1</paired>"), "{answer}");
+}
+
+#[test]
+fn a_pc_everyone_connects_to_still_answers_and_stops_at_once() {
+    let (kept, settings) = (Folder::new("besieged"), Folder::new("besieger"));
+    let client = Client::open(&settings.0).unwrap();
+    let shared = share(&kept, free_port());
+    let paired = pair(&client, shared.host());
+    let mut strangers = silent_strangers(shared.host());
+    let since = Instant::now();
+    assert!(!client.apps(&paired.id).unwrap().is_empty());
+    assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+
+    // One more waits for a PIN: it is let go like the others.
+    strangers.push(ask_to_pair(shared.host()));
+    until(|| shared.host().awaits_pin(), "the device never asked");
+    let since = Instant::now();
+    drop(shared);
+    assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+    for mut stranger in strangers {
+        stranger.set_read_timeout(Some(SHORT)).unwrap();
+        let silent = stranger.read_to_end(&mut Vec::new()).err().is_some_and(|error| {
+            matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+        });
+        assert!(!silent, "a connection outlived the PC that took it");
+    }
+}
+
 #[test]
 fn a_device_that_asks_again_pairs_with_the_pin_of_its_last_request() {
     let (kept, settings) = (Folder::new("again"), Folder::new("asking"));

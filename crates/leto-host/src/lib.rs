@@ -33,6 +33,7 @@ pub mod apps;
 pub mod camera;
 pub mod desktop;
 pub mod files;
+mod guests;
 pub mod invite;
 pub mod link;
 pub mod pages;
@@ -47,7 +48,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
@@ -56,11 +57,14 @@ use std::{
 
 use apollo::Apollo;
 use camera::{Access, Cameras};
+use guests::Guests;
 
 /// How many devices are answered at once. A request takes a moment, and
 /// only paired devices have any business here: more than this at a time is
-/// not them.
+/// not them, and the oldest of the others makes room.
 const AT_ONCE: usize = 16;
+/// How long one may take to show that it is paired.
+const ASKS_WITHIN: Duration = Duration::from_secs(10);
 
 /// How a [`Companion`] is set up.
 #[derive(Debug, Clone)]
@@ -157,6 +161,7 @@ impl Drop for Companion {
         // Both threads wait for as long as it takes: each is sent something
         // of the companion's own to see that it is over.
         self.cameras.wake();
+        self.cameras.hold(false);
         let here = SocketAddr::from((Ipv4Addr::LOCALHOST, self.cameras.port()));
         let _ = TcpStream::connect_timeout(&here, Duration::from_secs(1));
         for thread in self.threads.drain(..) {
@@ -166,40 +171,36 @@ impl Drop for Companion {
 }
 
 /// Answers the devices that connect to Leto's API until `stop` is set.
-fn answer(listener: &TcpListener, apollo: &Arc<Apollo>, cameras: &Arc<Cameras>, stop: &AtomicBool) {
-    let busy = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok(stream) = stream else {
-            // Nothing a device does causes this. Not in a tight loop, in
-            // case it lasts.
-            thread::sleep(Duration::from_millis(50));
-            continue;
-        };
-        if busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
-            busy.fetch_sub(1, Ordering::SeqCst);
-            continue;
-        }
-        let (apollo, cameras, busy) = (Arc::clone(apollo), Arc::clone(cameras), Arc::clone(&busy));
-        let spawned = thread::Builder::new().name("leto-host device".to_owned()).spawn({
-            let busy = Arc::clone(&busy);
-            move || {
-                camera::handle(
-                    stream,
-                    apollo.tls(),
-                    |device| access(&apollo, device),
-                    Some(&cameras),
-                    None,
-                );
-                busy.fetch_sub(1, Ordering::SeqCst);
+fn answer(listener: &TcpListener, apollo: &Apollo, cameras: &Cameras, stop: &AtomicBool) {
+    let guests = Guests::new(AT_ONCE, ASKS_WITHIN);
+    let guests = &guests;
+    // Every connection is over before this thread is.
+    thread::scope(|scope| {
+        for stream in listener.incoming() {
+            if stop.load(Ordering::SeqCst) {
+                break;
             }
-        });
-        if spawned.is_err() {
-            busy.fetch_sub(1, Ordering::SeqCst);
+            let Ok(stream) = stream else {
+                // Nothing a device does causes this. Not in a tight loop, in
+                // case it lasts.
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            while guests.crowded() && !stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let Some(guest) = guests.admit(stream) else { continue };
+            // A connection no thread can be made for is closed.
+            let _ = thread::Builder::new().name("leto-host device".to_owned()).spawn_scoped(
+                scope,
+                move || {
+                    let access = |device: &[u8]| access(apollo, device);
+                    camera::handle(guest, apollo.tls(), access, Some(cameras), None);
+                },
+            );
         }
-    }
+        guests.end_all();
+    });
 }
 
 /// What Apollo knows of the device that showed this certificate, as its

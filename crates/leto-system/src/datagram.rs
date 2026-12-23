@@ -1,4 +1,5 @@
-//! Waiting for a datagram, no longer than asked.
+//! Waiting for a datagram, or for what a connection brings, no longer than
+//! asked.
 //!
 //! Windows loses datagrams of a socket that is read with a limit
 //! (`set_read_timeout`): one that arrives just as the wait ends is taken
@@ -8,7 +9,7 @@
 
 use std::{
     io,
-    net::{SocketAddr, UdpSocket},
+    net::{SocketAddr, TcpStream, UdpSocket},
     time::Duration,
 };
 
@@ -28,14 +29,25 @@ pub fn receive(
     socket.recv_from(buffer)
 }
 
+/// What `stream` brings next, waited for `patience` at most: an error as in
+/// [`receive`] once that is over, after which it can be asked again. The
+/// stream is one that blocks, without a limit of its own.
+pub fn read(stream: &TcpStream, buffer: &mut [u8], patience: Duration) -> io::Result<usize> {
+    #[cfg(windows)]
+    windows::wait(stream, patience)?;
+    #[cfg(not(windows))]
+    stream.set_read_timeout(Some(patience.max(Duration::from_millis(1))))?;
+    io::Read::read(&mut &*stream, buffer)
+}
+
 #[cfg(windows)]
 mod windows {
-    use std::{io, net::UdpSocket, os::windows::io::AsRawSocket as _, time::Duration};
+    use std::{io, os::windows::io::AsRawSocket, time::Duration};
 
     use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
 
     /// Waits until something can be read, which may be an error.
-    pub fn wait(socket: &UdpSocket, patience: Duration) -> io::Result<()> {
+    pub fn wait(socket: &impl AsRawSocket, patience: Duration) -> io::Result<()> {
         let mut asked =
             WSAPOLLFD { fd: socket.as_raw_socket() as SOCKET, events: POLLRDNORM, revents: 0 };
         // Rounded up: a wait of nothing would be a loop that never rests.

@@ -1226,7 +1226,7 @@ the sleeping PC itself is asleep with it.
 Being tried, beside Apollo: "Stream this PC with Leto itself" on the "This
 PC" screen, off by default. Leto is then a host of its own
 (`leto_host::desktop::Shared`), which a Leto, a Moonlight or an Artemis
-pairs with as with a Sunshine. It is made of four parts.
+pairs with as with a Sunshine. It is made of these parts.
 
 - What speaks to a device is `leto_host::server`, the same code the
   stand-in host of the tests is made of: pairing, the apps, the RTSP
@@ -1238,6 +1238,15 @@ pairs with as with a Sunshine. It is made of four parts.
   (a fifth more packets), the sound and what wraps each packet have theirs,
   15,308 kbit/s of 20,000. The stream then takes of the network what was
   configured, and no more.
+- Its connections are bounded (`leto_host::guests`), on the ports of the
+  host, of the RTSP handshake and of Leto's API, beside an Apollo too. Each
+  has a thread of its own. Until the host knows who is at the other end, by
+  the certificate of a paired device or by a request encrypted with the key
+  of the stream, a connection has a few seconds in all to say what it wants,
+  and the oldest of these makes room when there are too many. A device whose
+  PIN is waited for keeps its place. The host stops once every connection is
+  over. The control port of a stream only listens to who opens the
+  connection with the secret of that stream.
 - The screen is `leto_media::ScreenStream`, on Windows. Windows hands over
   each picture of the main screen as the graphics card shows it (DXGI
   desktop duplication, `screen/windows/capture.rs`), the card draws it as

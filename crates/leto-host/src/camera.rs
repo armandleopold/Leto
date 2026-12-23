@@ -11,7 +11,7 @@
 
 use std::{
     io::{self, Read, Write},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -31,16 +31,16 @@ use openh264::{
     decoder::{Decoder, DecoderConfig, Flush},
     formats::YUVSource,
 };
-use rustls::{HandshakeKind, ServerConfig, ServerConnection, StreamOwned};
+use rustls::{HandshakeKind, ServerConfig};
 use serde::Serialize;
 
-use crate::files::{Arriving, Files};
+use crate::{
+    files::{Arriving, Files},
+    guests::{Guest, shake_hands},
+};
 
 /// How far above the host's own port Leto's API and the camera are.
 pub const OFFSET: u16 = 13;
-
-/// How long a device has to send its request once it connected.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The most pictures a second the host takes.
 const FASTEST: u32 = 30;
@@ -497,19 +497,13 @@ pub enum Access {
 /// host knows of the one it showed: the certificate is all that tells a
 /// paired device from a stranger, as on the rest of a host.
 pub fn handle(
-    stream: TcpStream,
+    guest: Guest<'_>,
     tls: Arc<ServerConfig>,
     access: impl FnOnce(&[u8]) -> Access,
     cameras: Option<&Cameras>,
     files: Option<&Files>,
 ) {
-    // A stranger that connects and says nothing does not keep a thread.
-    let _ = stream.set_read_timeout(Some(PATIENCE));
-    let _ = stream.set_write_timeout(Some(PATIENCE));
-    let Ok(connection) = ServerConnection::new(tls) else { return };
-    let mut stream = StreamOwned::new(connection, stream);
-    // Reading the request runs the handshake first.
-    let Some((head, start)) = read_head(&mut stream) else { return };
+    let Some(mut stream) = shake_hands(tls, guest) else { return };
     // Apollo and Sunshine answer a session that is taken up again with an
     // alert. A Leto host beside one of them keeps to the same rule, so that
     // a client never succeeds here with what fails next door.
@@ -518,7 +512,12 @@ pub fn handle(
     }
     let device =
         stream.conn.peer_certificates().and_then(|chain| chain.first()).map(|c| c.to_vec());
-    let (camera, microphone, may_send_files) = match device.as_deref().map(access) {
+    let access = device.as_deref().map(access);
+    if matches!(access, Some(Access::Paired { .. })) {
+        stream.sock.welcome();
+    }
+    let Some((head, start)) = read_head(&mut stream) else { return };
+    let (camera, microphone, may_send_files) = match access {
         Some(Access::Paired { camera, microphone, files }) => (camera, microphone, files),
         Some(Access::Stranger) | None => {
             write_response(&mut stream, 401, &[]);
