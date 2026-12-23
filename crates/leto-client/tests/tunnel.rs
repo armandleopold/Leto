@@ -15,14 +15,16 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 
 use leto_client::{
-    Client, Counter, Error, StreamSettings,
-    engine::{Codec, Codecs, SoundLayout},
+    AudioSetup, AudioSink, Client, Counter, Decoded, Error, Service, Shell, StreamSettings,
+    VideoFrame, VideoSetup, VideoSink,
+    engine::{Choices, Codec, Codecs, Event, Request, SoundLayout},
     files,
 };
 use leto_testhost::{FakeHost, FilesTo, Options};
@@ -137,7 +139,8 @@ struct Home {
     host: FakeHost,
     port: u16,
     tunnel: Arc<Tunnel>,
-    _relay: Relay,
+    /// `None` once nothing gets through to the PC any more.
+    relay: Option<Relay>,
     /// One home at a time: two stand-in hosts would take each other's
     /// ports, which a host opens only when a stream starts. Last, so that
     /// it is let go after the host.
@@ -175,7 +178,7 @@ impl Home {
         let tcp = [port, port - 5, port + 13, port + 21];
         let udp = [port + 9, port + 10, port + 11, port + 13];
         let relay = Relay::start(&tunnel, Ipv4Addr::LOCALHOST, &tcp, &udp).unwrap();
-        Self { host, port, tunnel, _relay: relay, _turn: turn }
+        Self { host, port, tunnel, relay: Some(relay), _turn: turn }
     }
 
     /// The WireGuard file the owner of this home hands to the laptop.
@@ -283,6 +286,108 @@ fn a_pc_behind_wireguard_is_found_paired_and_streamed_through_leto_s_tunnel() {
     assert!(client.tunnel().is_none());
     assert!(!settings.0.join("wireguard.conf").exists());
     assert!(client.add(&home.address()).is_err());
+}
+
+/// A shell that keeps the news in a queue and counts what a stream carries.
+struct Desk {
+    news: Mutex<mpsc::Sender<Event>>,
+    counter: Counter,
+}
+
+/// The counter's sinks have types without a name: boxed, they have one.
+struct Pictures(Box<dyn VideoSink>);
+struct Sound(Box<dyn AudioSink>);
+
+impl Shell for Desk {
+    type Video = Pictures;
+    type Audio = Sound;
+
+    fn tell(&self, event: Event) {
+        let _ = self.news.lock().unwrap().send(event);
+    }
+
+    fn sinks(&self) -> Result<(Pictures, Sound), String> {
+        Ok((Pictures(Box::new(self.counter.video())), Sound(Box::new(self.counter.audio()))))
+    }
+}
+
+impl VideoSink for Pictures {
+    fn setup(&mut self, setup: VideoSetup) {
+        self.0.setup(setup);
+    }
+    fn frame(&mut self, frame: VideoFrame<'_>) -> Decoded {
+        self.0.frame(frame)
+    }
+    fn stop(&mut self) {
+        self.0.stop();
+    }
+}
+
+impl AudioSink for Sound {
+    fn setup(&mut self, setup: AudioSetup) {
+        self.0.setup(setup);
+    }
+    fn packet(&mut self, opus: &[u8]) {
+        self.0.packet(opus);
+    }
+    fn stop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// A laptop that leaves the network its stream came over, as one whose dock
+/// had the cable, reaches the PC another way: the stream goes on that way by
+/// itself, and does not wait at an address that leads nowhere any more.
+#[test]
+fn a_stream_that_loses_its_way_to_the_pc_comes_back_over_another() {
+    let settings = Settings::new();
+    let mut home = Home::new();
+    let client = Arc::new(Client::open(&settings.0).unwrap());
+    client.use_tunnel(&home.file()).unwrap();
+    let added = client.add(&home.address()).unwrap();
+    let pin = client.new_pin().unwrap();
+    home.host.type_pin(pin);
+    let paired = client.pair(&added.id, pin).unwrap();
+    assert!(paired.tunnel);
+
+    let (sender, news) = mpsc::channel();
+    let desk = Desk { news: Mutex::new(sender), counter: Counter::default() };
+    let service = Service::new(Arc::clone(&client), desk);
+    let wait = |wanted: fn(&Event) -> bool| {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let event = news.recv_timeout(left).expect("the news never came");
+            if let Event::PlayFailed { message, .. } = &event {
+                panic!("{message}");
+            }
+            assert!(!matches!(event, Event::StreamEnded { .. }), "{event:?}");
+            if wanted(&event) {
+                return;
+            }
+        }
+    };
+    service.ask(Request::Play {
+        host: paired.id.clone(),
+        app: 1,
+        attempt: 1,
+        screen: None,
+        choices: Choices::default(),
+    });
+    wait(|event| matches!(event, Event::Playing { .. }));
+
+    // The tunnel no longer leads to the PC, which is at the address it told,
+    // on this machine.
+    home.relay = None;
+    home.host.drop_stream();
+    wait(|event| matches!(event, Event::Reconnecting { .. }));
+    wait(|event| matches!(event, Event::Playing { .. }));
+    let now = client.hosts().into_iter().find(|host| host.id == paired.id).unwrap();
+    assert!(!now.tunnel && now.paired, "{now:?}");
+    wait_for("the stream to connect again", || {
+        home.host.stream_report().is_some_and(|report| report.connected)
+    });
+    drop(service);
 }
 
 #[test]

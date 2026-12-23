@@ -30,7 +30,7 @@ use leto_core::{
 use crate::{
     AudioSink, CameraLink, CameraRefusal, CameraSettings, Client, Ended, Error, HostId, InputError,
     ReturnOffer, Session, StreamSettings, VideoSink, VoiceLink,
-    adaptive::{Governor, LOOKS_EVERY, Look, Way},
+    adaptive::{Exit, Governor, LOOKS_EVERY, Look, Way},
     files::{self, FilesRefusal},
 };
 
@@ -960,8 +960,10 @@ impl<S: Shell> Stream<S> {
 /// long as it plays, and asks its PC for what the network carries.
 fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
     let mut asked = None;
+    let mut exit = stream.client.exit_to(&stream.host);
     for looks in 1_u32.. {
         thread::sleep(LOOKS_EVERY);
+        let moved = exit.as_mut().is_some_and(Exit::moved);
         // Asked of the system before anything is held.
         let way = looks.is_multiple_of(LINK_EVERY).then(|| stream.way());
         let waiting = stream.shell.waiting();
@@ -973,6 +975,15 @@ fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
         let Some(session) = watching.session.as_ref().filter(|session| !session.is_over()) else {
             return;
         };
+        if moved {
+            log::info!(
+                "this device went over to another network, where the PC does not send the \
+                 stream: it is started again from there"
+            );
+            // Heard as a lost stream, which is asked for again.
+            session.give_up();
+            return;
+        }
         let arrived = session.arrived();
         if arrived.pictures == 0 {
             // `first_picture` waits for that one.
@@ -1106,7 +1117,11 @@ fn reconnect<S: Shell>(stream: &Arc<Stream<S>>) {
             log::info!("the person left the lost stream");
             return;
         }
-        match start(stream) {
+        // This device may have lost the network it reached the PC over, and
+        // reach it another way now: over Wi-Fi once the cable is out, or
+        // through the tunnel once away from home.
+        let found = stream.client.find_again(&stream.host).map_err(NotStarted::Client);
+        match found.and_then(|()| start(stream)) {
             Ok(()) => {
                 log::info!("the lost stream is back, asked for {tried} times");
                 return;

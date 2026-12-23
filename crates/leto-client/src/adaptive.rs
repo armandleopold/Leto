@@ -24,6 +24,7 @@
 
 use std::{
     collections::VecDeque,
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     time::{Duration, Instant},
 };
 
@@ -118,6 +119,58 @@ pub struct Way {
     pub link: Link,
     /// The PC is not on the local network, or behind a tunnel.
     pub distant: bool,
+}
+
+/// How many looks in a row find a stream leaving from another address before
+/// it is taken for moved: a card that just came up may still be settling.
+const MOVED_LOOKS: u32 = 2;
+
+/// The address of this device that a stream leaves from.
+///
+/// A PC sends a stream to the address it was asked from. When this device
+/// goes over to another network, its cable pulled out while the Wi-Fi is on,
+/// it gets another address and the PC goes on sending to the old one: the
+/// protocol notices after ten seconds of a frozen picture at best.
+#[derive(Debug, Clone, Copy)]
+pub struct Exit {
+    host: SocketAddr,
+    from: IpAddr,
+    elsewhere: u32,
+}
+
+impl Exit {
+    /// Where what is sent to `host` leaves from now. `None` without a way
+    /// there, and for the addresses streams do not use.
+    pub fn towards(host: SocketAddr) -> Option<Self> {
+        // The engine streams over the fourth version only.
+        let from = host.is_ipv4().then(|| leaves_from(host)).flatten()?;
+        Some(Self { host, from, elsewhere: 0 })
+    }
+
+    /// Asks the system again, and says whether the stream has to be started
+    /// again from another address.
+    pub fn moved(&mut self) -> bool {
+        self.sees(leaves_from(self.host))
+    }
+
+    /// The same, once `from` is known. Without any way to the host there is
+    /// nothing to start again yet: the way back may be the same one.
+    fn sees(&mut self, from: Option<IpAddr>) -> bool {
+        self.elsewhere = match from {
+            Some(from) if from != self.from => self.elsewhere + 1,
+            _ => 0,
+        };
+        self.elsewhere >= MOVED_LOOKS
+    }
+}
+
+/// The address of this device that packets to `host` leave from. Nothing is
+/// sent: the system only looks up the way.
+fn leaves_from(host: SocketAddr) -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(host).ok()?;
+    let from = socket.local_addr().ok()?.ip();
+    (!from.is_unspecified()).then_some(from)
 }
 
 impl Way {
@@ -479,6 +532,24 @@ mod tests {
         Way { link: Link { kind: LinkKind::Wifi, speed_kbps: Some(400_000) }, distant: false };
     const MOBILE: Way =
         Way { link: Link { kind: LinkKind::Cellular, speed_kbps: None }, distant: true };
+
+    #[test]
+    fn a_device_moved_once_it_keeps_leaving_from_another_address() {
+        let host: SocketAddr = "127.0.0.1:47989".parse().expect("an address");
+        let cable = IpAddr::from([127, 0, 0, 1]);
+        let wifi = Some(IpAddr::from([192, 168, 1, 20]));
+        let mut exit = Exit::towards(host).expect("a way to this computer");
+        assert_eq!(exit.from, cable);
+        assert!(!exit.moved() && !exit.moved() && !exit.moved());
+        // No way at all says nothing, and neither does one look.
+        assert!(!exit.sees(None) && !exit.sees(None) && !exit.sees(None));
+        assert!(!exit.sees(wifi) && !exit.sees(Some(cable)));
+        assert!(!exit.sees(wifi) && !exit.sees(None));
+        // The cable is out, and the Wi-Fi stays.
+        assert!(!exit.sees(wifi) && exit.sees(wifi));
+        // Streams do not go over the sixth version.
+        assert!(Exit::towards("[::1]:47989".parse().expect("an address")).is_none());
+    }
 
     /// A network that carries `carries` kilobits per second, keeps what
     /// comes on top for `keeps`, and loses the rest.

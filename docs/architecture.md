@@ -185,6 +185,18 @@ and `busy` makes it refuse new ones, which is how the tests lose a PC. A
 browser that loses its bridge still ends the stream: only the bridge asks a
 PC again.
 
+Each time, the PC is looked for at every address known for it and through
+Leto's tunnel, as when it is listed (`Client::find_again`): this device may
+have left the network the stream came over. A laptop pulled off a dock that
+has the cable is then on a Wi-Fi that may lead to the PC only through the
+tunnel. When both lead to it directly, nothing fails at once: the PC goes on
+sending to the address the device no longer has. The engine therefore looks
+twice a second at which of its addresses the stream leaves from
+(`adaptive::Exit`), and starts the stream again from the new one within about
+a second, where the control connection takes ten to miss the PC. The stream
+that comes back keeps its size and its rate. A lost PC is asked first whether
+its owner closed the app, for two seconds at most (`lib.rs`, `Witness`).
+
 A stream that connects and brings no picture is given up and asked for again
 the same way, as a person does by leaving it and starting it once more
 (`service.rs`, `first_picture`). A PC sends a picture as soon as a stream
