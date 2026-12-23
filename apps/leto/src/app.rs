@@ -364,7 +364,11 @@ impl LetoApp {
             }
             #[cfg(target_arch = "wasm32")]
             Section::Updates => {}
-            Section::Advanced => ui::settings::advanced(ui, &mut self.settings),
+            Section::Advanced => {
+                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                self.sharing.show_advanced(ui);
+                ui::settings::advanced(ui, &mut self.settings);
+            }
         }
     }
 

@@ -508,6 +508,8 @@ struct Shared {
     asked: AtomicU64,
     /// The paired devices.
     paired: Mutex<Vec<Paired>>,
+    /// See [`Host::require_encryption`]. The streams look at it too.
+    requires_encryption: Arc<AtomicBool>,
     playing: Mutex<Playing>,
     /// See [`Options::permissions`]. The owner can change them at any time.
     permissions: Mutex<Option<u32>>,
@@ -587,7 +589,9 @@ impl Shared {
     fn keep_devices(&self) {
         let Some(store) = &self.store else { return };
         let devices = lock(&self.paired).clone();
-        if let Err(error) = store.keep_devices(&self.id, &devices) {
+        if let Err(error) =
+            store.keep_devices(&self.id, &devices, self.requires_encryption.load(Ordering::SeqCst))
+        {
             log::warn!("the paired devices could not be kept: {error}");
         }
     }
@@ -654,18 +658,19 @@ impl Host {
     pub fn start(options: Options) -> io::Result<Self> {
         let store = options.store.as_deref().map(Store::new);
         let kept = store.as_ref().map(Store::load).transpose()?.flatten();
-        let (identity, id, paired) = match kept {
+        let (identity, id, paired, requires_encryption) = match kept {
             Some(kept) => {
                 let id = if kept.id.is_empty() { options.id.clone() } else { kept.id };
-                (identity_of(kept.certificate, kept.key)?, id, kept.devices)
+                let identity = identity_of(kept.certificate, kept.key)?;
+                (identity, id, kept.devices, kept.requires_encryption)
             }
             None => {
                 let identity = new_identity()?;
                 if let Some(store) = &store {
                     store.keep_identity(&identity.certificate.to_pem(), &identity.key.to_pem())?;
-                    store.keep_devices(&options.id, &[])?;
+                    store.keep_devices(&options.id, &[], false)?;
                 }
-                (identity, options.id.clone(), Vec::new())
+                (identity, options.id.clone(), Vec::new(), false)
             }
         };
 
@@ -680,6 +685,7 @@ impl Host {
             outcome: Mutex::new(None),
             asked: AtomicU64::new(0),
             paired: Mutex::new(paired),
+            requires_encryption: Arc::new(AtomicBool::new(requires_encryption)),
             playing: Mutex::new(Playing::default()),
             permissions: Mutex::new(options.permissions),
             apps: Mutex::new(options.apps.clone()),
@@ -900,6 +906,35 @@ impl Host {
             cameras.cut(&certificate, camera, right & permission::MICROPHONE != 0);
         }
         true
+    }
+
+    /// Whether a stream has to be encrypted whole, as [`Self::require_encryption`]
+    /// last said.
+    pub fn requires_encryption(&self) -> bool {
+        self.shared.requires_encryption.load(Ordering::SeqCst)
+    }
+
+    /// The owner takes only streams whose handshake (RTSP), control
+    /// connection, pictures and sound are all encrypted, or no longer. A
+    /// device that can is asked to encrypt all of it, and one that does not
+    /// is refused, as Sunshine and Apollo do when encryption is mandatory.
+    /// A stream that plays and is not encrypted whole ends.
+    pub fn require_encryption(&self, required: bool) {
+        // Before the look at the stream: one being settled looks after.
+        if self.shared.requires_encryption.swap(required, Ordering::SeqCst) == required {
+            return;
+        }
+        log::info!(
+            "streams that are not encrypted whole are {} on this PC",
+            if required { "refused" } else { "allowed" }
+        );
+        self.shared.keep_devices();
+        if required {
+            let mut playing = lock(&self.shared.playing);
+            if playing.session.as_ref().is_some_and(stream::Session::in_clear) {
+                playing.end_stream(true);
+            }
+        }
     }
 
     /// The owner removes the device known as `key`: its stream ends, and
@@ -1827,12 +1862,18 @@ fn launch(
     let (Some(key), Some(key_id)) = (key, key_id) else {
         return failure(400, "Missing a required launch parameter");
     };
+    // Clients that can encrypt RTSP say so with `corever`.
+    let encrypt_rtsp = shared.options.encrypt_rtsp
+        && query.get("corever").and_then(|version| version.parse::<u32>().ok()) >= Some(1);
+    if !encrypt_rtsp && shared.requires_encryption.load(Ordering::SeqCst) {
+        log::warn!("a device that does not encrypt its streams was refused one");
+        return failure(403, "Encryption is mandatory for this host but unsupported by the client");
+    }
     let launch = stream::Launch {
         key: AesKey(key),
         key_id: AesIv(key_id as u32),
-        // Clients that can encrypt RTSP say so with `corever`.
-        encrypt_rtsp: shared.options.encrypt_rtsp
-            && query.get("corever").and_then(|version| version.parse::<u32>().ok()) >= Some(1),
+        encrypt_rtsp,
+        requires_encryption: Arc::clone(&shared.requires_encryption),
         encrypt_video: shared.options.encrypt_video,
         screen: Arc::clone(&shared.options.screen),
         sound: Arc::clone(&shared.options.sound),

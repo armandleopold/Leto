@@ -81,6 +81,9 @@ pub enum Ask {
     /// Windows is to count the public network `id` as private: see
     /// `Running::unreached`.
     MakePrivate { id: String },
+    /// Streams have to be encrypted whole, or no longer: see
+    /// `Host::require_encryption`.
+    RequireEncryption { required: bool },
 }
 
 /// `apps::Cover`, with its picture in base64.
@@ -138,6 +141,9 @@ impl fmt::Debug for Ask {
             Self::MakePrivate { id } => {
                 formatter.debug_struct("MakePrivate").field("id", id).finish()
             }
+            Self::RequireEncryption { required } => {
+                formatter.debug_struct("RequireEncryption").field("required", required).finish()
+            }
         }
     }
 }
@@ -189,6 +195,10 @@ pub struct Running {
     /// firewall keep them out.
     #[serde(default)]
     pub unreached: Option<Box<Unreached>>,
+    /// Whether it refuses a stream that is not encrypted whole. `None` from
+    /// a host of an earlier version, which refuses none.
+    #[serde(default)]
+    pub requires_encryption: Option<bool>,
 }
 
 /// Where devices do not reach a host.
@@ -234,6 +244,7 @@ impl Running {
                 beside_apollo: shared.apps().beside_apollo(),
             })),
             unreached: None,
+            requires_encryption: Some(host.requires_encryption()),
         }
     }
 }
@@ -362,6 +373,10 @@ impl Served {
             (Ask::Forget { key }, Some(shared)) => done(shared.host().forget_device(&key)),
             (Ask::EndStream { key }, Some(shared)) => {
                 shared.host().end_stream_of(&key);
+                done(true)
+            }
+            (Ask::RequireEncryption { required }, Some(shared)) => {
+                shared.host().require_encryption(required);
                 done(true)
             }
             (Ask::Invite, Some(shared)) => to_line(&match shared.invite() {
@@ -561,6 +576,17 @@ impl Link {
         Ok(self.ask::<Done>(&Ask::MakePrivate { id: id.to_owned() })?.done)
     }
 
+    /// Has the host refuse the streams that are not encrypted whole, or no
+    /// longer. Only for a host that says whether it does
+    /// ([`Running::requires_encryption`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn require_encryption(&self, required: bool) -> io::Result<bool> {
+        Ok(self.ask::<Done>(&Ask::RequireEncryption { required })?.done)
+    }
+
     /// Lets one device pair by the QR code that holds the answer.
     ///
     /// # Errors
@@ -685,6 +711,7 @@ mod tests {
             Ask::TakeApps,
             Ask::AppCover { id: 7 },
             Ask::MakePrivate { id: "{12}".to_owned() },
+            Ask::RequireEncryption { required: true },
         ];
         for ask in asks {
             let line = to_line(&ask);
@@ -732,6 +759,7 @@ mod tests {
             unreached: Some(Box::new(Unreached {
                 public: vec![PublicNetwork { id: "{12}".to_owned(), name: "Livebox".to_owned() }],
             })),
+            requires_encryption: Some(true),
         });
         for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {
             assert_eq!(serde_json::from_str::<Status>(&to_line(&status)).expect("read"), status);

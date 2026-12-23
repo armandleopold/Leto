@@ -529,6 +529,12 @@ impl Sharing {
         widgets::quiet_button(ui, "See how this PC is shared").clicked()
     }
 
+    /// What the advanced settings say of the streams of this PC, while Leto
+    /// streams it itself.
+    pub fn show_advanced(&self, ui: &mut Ui) {
+        self.own_host.show_advanced(ui);
+    }
+
     /// The section of the settings about what the devices send this PC:
     /// where its apps find the camera, and the sound output a microphone
     /// plays on, `cable`, which is the setting.

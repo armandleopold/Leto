@@ -289,6 +289,52 @@ fn a_host_that_keeps_its_pictures_in_clear_streams_and_the_session_says_so() {
 }
 
 #[test]
+fn a_stream_in_clear_ends_when_its_host_requires_encryption_and_the_next_is_encrypted() {
+    let settings = Settings::new();
+    let host = FakeHost::start_with(Options { encrypt_video: false, ..Options::default() });
+    let client = settings.open();
+    let paired = pair(&client, &host);
+    let counter = Counter::default();
+    let (tell, ended) = std::sync::mpsc::channel();
+    let end = move |_| {
+        let _ = tell.send(());
+    };
+    let session = client.play(&paired.id, 1, SMALL, counter.video(), counter.audio(), end).unwrap();
+    wait_for_stream(&counter);
+    assert!(!session.encrypted().picture);
+
+    host.require_encryption(true);
+    ended.recv_timeout(Duration::from_secs(20)).expect("the stream in clear went on");
+    drop(session);
+
+    let counter = Counter::default();
+    let session =
+        client.play(&paired.id, 1, SMALL, counter.video(), counter.audio(), |_| {}).unwrap();
+    wait_for_stream(&counter);
+    assert_eq!(session.encrypted(), Encrypted { picture: true, sound: true, input: true });
+    // Required again, or no longer: a stream that is encrypted goes on.
+    host.require_encryption(false);
+    host.require_encryption(true);
+    let report = host.stream_report().expect("the stream goes on");
+    assert!(report.video_encrypted && report.audio_encrypted && report.control_encrypted);
+    assert!(!report.client_left);
+    session.stop();
+}
+
+#[test]
+fn a_device_whose_handshake_is_in_clear_is_refused_when_encryption_is_required() {
+    let settings = Settings::new();
+    let host = FakeHost::start_with(Options { encrypt_rtsp: false, ..Options::default() });
+    let client = settings.open();
+    let paired = pair(&client, &host);
+    host.require_encryption(true);
+    let counter = Counter::default();
+    let played = client.play(&paired.id, 1, SMALL, counter.video(), counter.audio(), |_| {});
+    assert!(played.is_err());
+    assert!(host.stream_report().is_none(), "nothing was started");
+}
+
+#[test]
 fn leaving_keeps_the_app_running_and_playing_again_resumes_it() {
     let settings = Settings::new();
     let host = FakeHost::start();

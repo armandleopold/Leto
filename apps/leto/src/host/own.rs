@@ -59,6 +59,7 @@ use crate::{
     ui::{
         icons,
         pcs::{Client, Opened},
+        settings::{SWITCH_WIDTH, row},
         widgets,
     },
 };
@@ -183,6 +184,14 @@ impl Hosting<'_> {
         match self {
             Self::Here(shared) => shared.choose_cable(output),
             Self::Apart(apart) => apart.choose_cable(output),
+        }
+    }
+
+    /// Refuses the streams that are not encrypted whole, or no longer.
+    fn require_encryption(&self, required: bool) {
+        match self {
+            Self::Here(shared) => shared.host().require_encryption(required),
+            Self::Apart(apart) => apart.require_encryption(required),
         }
     }
 
@@ -686,6 +695,34 @@ impl Own {
         }
     }
 
+    /// The card of the advanced settings about its streams, while it runs.
+    pub fn show_advanced(&self, ui: &mut Ui) {
+        let Some(hosting) = hosting(&self.state) else { return };
+        let Some(now) = hosting.now() else { return };
+        card(ui, "This PC, streamed by Leto itself", |ui| {
+            let Some(before) = now.requires_encryption else {
+                ui.add(
+                    egui::Label::new(widgets::dim(
+                        "To require encryption, bring Leto's service to this version of Leto, \
+                         on \"This PC\".",
+                    ))
+                    .wrap(),
+                );
+                return;
+            };
+            let mut required = before;
+            let about = "Refuses a stream unless its commands, its picture and its sound are all \
+                         encrypted. Leto always encrypts them. An older Moonlight may no longer \
+                         connect, and a stream in clear ends when you turn this on.";
+            row(ui, "Require encryption", about, SWITCH_WIDTH, |ui| {
+                widgets::switch(ui, &mut required, "Require encryption");
+            });
+            if required != before {
+                hosting.require_encryption(required);
+            }
+        });
+    }
+
     /// How it goes, in a few words, for the settings, while it is on.
     fn said(&self) -> Option<&'static str> {
         match &self.state {
@@ -982,6 +1019,19 @@ impl Own {
                     )
                     .wrap(),
                 );
+                if matches!(hosting, Hosting::Apart(_)) {
+                    ui.add(
+                        egui::Label::new(
+                            widgets::dim(
+                                "Leto's service streams this PC even where Windows asks for an \
+                                 administrator: with the keyboard or the mouse, this device can \
+                                 answer for you there. Allow them only on a device you trust.",
+                            )
+                            .size(theme::SMALL),
+                        )
+                        .wrap(),
+                    );
+                }
                 return;
             }
             // The host of an earlier version, in a service not updated yet.

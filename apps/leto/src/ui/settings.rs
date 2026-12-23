@@ -30,7 +30,7 @@ const CONTROL_HEIGHT: f32 = 36.0;
 /// Width of a list to choose from, and of the bit rate's slider.
 const LIST_WIDTH: f32 = 190.0;
 const SLIDER_WIDTH: f32 = 290.0;
-pub(super) const SWITCH_WIDTH: f32 = 44.0;
+pub(crate) const SWITCH_WIDTH: f32 = 44.0;
 
 /// Choices that only a desktop window has: a page cannot fill the screen
 /// before a click, chooses no V-Sync, and gets the system's shortcuts only
@@ -813,7 +813,7 @@ pub(super) fn card(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
 
 /// One setting: its name and what it does, with the control that changes it
 /// on the right, or under them in a narrow window.
-pub(super) fn row(
+pub(crate) fn row(
     ui: &mut Ui,
     name: &str,
     about: &str,

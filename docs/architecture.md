@@ -1276,6 +1276,17 @@ pairs with as with a Sunshine. It is made of these parts.
   numbers of those that came go with the key of the stream and not with the
   connection, and only a packet that opened counts. One may come up to 65,536
   numbers late, as the channels of ENet overtake each other.
+- Its owner can require encryption, under Advanced in the settings, off by
+  default (`Host::require_encryption`, kept in `host.json`). A stream then has
+  its RTSP handshake, control connection, pictures and sound all encrypted, or
+  is refused: at `/launch` when the device does not encrypt the handshake, and
+  at `ANNOUNCE` when it settles for less than the rest, as a Sunshine does
+  whose encryption is mandatory. The device is asked for all of it first, so a
+  Moonlight that can encrypt its pictures does. A stream that is in clear when
+  the owner turns it on ends. A Leto always encrypts all four.
+- The service of Leto moves the mouse and types where Windows asks for an
+  administrator too, so a device with the keyboard or the mouse can answer
+  there. The page of the device says so when the service streams the PC.
 - The screen is `leto_media::ScreenStream`, on Windows. Windows hands over
   each picture of the main screen as the graphics card shows it (DXGI
   desktop duplication, `screen/windows/capture.rs`), the card draws it as
