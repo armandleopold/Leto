@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{Error, SoundCoding, SoundEncoder, endpoints, sink, surround::arrange};
+use crate::{Error, SoundCoding, SoundEncoder, cable, endpoints, sink, surround::arrange};
 use cpal::{
     ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig,
     traits::{DeviceTrait, StreamTrait},
@@ -151,7 +151,8 @@ pub struct Played {
     /// The last packet given was silence.
     was_quiet: bool,
     lasts: Duration,
-    /// The output with more speakers, while the PC plays on it.
+    /// Keeps the PC on another output, and puts its own back once the
+    /// capture has ended.
     _sink: Option<sink::Sink>,
 }
 
@@ -161,14 +162,19 @@ impl Played {
     ///
     /// With no name and more channels asked for than the default output
     /// has, the PC plays on another that has them meanwhile, unless
-    /// `stays`: the PC's own speakers are to keep playing.
+    /// `stays`: the PC's own speakers are to keep playing. A PC that plays
+    /// on the cable of a device's microphone always plays elsewhere: the
+    /// device would hear its own voice.
     pub fn open(name: Option<&str>, coding: SoundCoding, stays: bool) -> Result<Self, Error> {
         if !cfg!(windows) {
             return Err(Error::Speaker("only Windows hands over what it plays for now".to_owned()));
         }
         let piece = SoundEncoder::SAMPLES;
         let layout = coding.layout;
-        let sink = if name.is_none() && !stays { sink::with_speakers(layout) } else { None };
+        let sink = match name {
+            None => sink::for_stream((!stays).then_some(layout), cable::in_use().as_deref()),
+            Some(_) => None,
+        };
         let (send, pieces) = mpsc::sync_channel(WAITING);
         let (tell, told) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -269,7 +275,8 @@ fn capture(
     .map_err(played_error)?;
     stream.play().map_err(played_error)?;
     log::info!(
-        "what this PC plays is captured: {channels} channels as {} at {rate} Hz, sent as {wanted}",
+        "what this PC plays on \"{}\" is captured: {channels} channels as {} at {rate} Hz, sent as {wanted}",
+        endpoints::name(&device).unwrap_or_default(),
         mixed.sample_format()
     );
     Ok(stream)

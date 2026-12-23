@@ -1361,6 +1361,11 @@ pairs with as with a Sunshine. It is made of four parts.
   uses the one they use, `IPolicyConfig`. The outputs the PC had come back
   when the stream ends; what they were is also written to a file in `%TEMP%`,
   so that a Leto that was cut short puts them back when it next shares the PC.
+- A PC whose default output is the virtual cable of the microphone would send
+  a device its own voice back. When a stream starts, Leto has such a PC play on
+  another output in the same way ("Steam Streaming Speakers" first, or else one
+  that carries no microphone), in stereo as well, and puts the default one back
+  when it ends. A PC that has no other output keeps it, and the log says so.
   Without that output the stream still has the speakers asked for, filled
   from the two channels the PC plays. Leto does not install it. None of this
   ran on a real PC yet.
