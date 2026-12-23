@@ -1855,7 +1855,7 @@ fn launch(
         waits_for_goodbye: shared.options.waits_for_goodbye,
         blank: shared
             .blank
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
             .is_ok(),
     };
     shared.streams.fetch_add(1, Ordering::SeqCst);

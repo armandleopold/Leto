@@ -7,7 +7,7 @@ exclude = ["vendor/moonlight-common", "vendor/cpal", "vendor/winit", "vendor/and
 [workspace.package]
 version = "0.2.4"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.100"
 license = "GPL-3.0-only"
 repository = "https://github.com/armandleopold/leto"
 homepage = "https://leto.re"
@@ -65,6 +65,9 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 unused_lifetimes = "warn"
 
 [workspace.lints.clippy]
+# `as_chunks` in place of `chunks_exact`: the same work written otherwise, in
+# the loops that draw pictures and play sound. Not worth touching them for.
+chunks_exact_to_as_chunks = "allow"
 all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"

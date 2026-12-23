@@ -155,6 +155,13 @@ Each is marked with a comment that starts with `Leto:`.
   made up for it (Armand, 2026-12-22). After a second with nothing at all a
   keyframe is still asked for, and the next picture is taken all the same.
   Tested in `crates/leto-client/tests/stream.rs`.
+- `src/crypto/rustcrypto.rs` and `Cargo.toml`: `rsa` 0.10 in place of 0.9,
+  whose timing could tell of the key (RUSTSEC-2023-0071), and the versions of
+  `der`, `spki`, `pkcs8`, `signature`, `x509-cert`, `sha1` and `sha2` that go
+  with it. Random numbers come straight from the system (`getrandom`).
+  `SelfSigned` keeps the certificates as they were. Keys and certificates
+  made with 0.9 are read as before, and a key signs the same bytes: tested
+  against the crate as it was before this change (2026-12-23).
 
 ## Updating
 

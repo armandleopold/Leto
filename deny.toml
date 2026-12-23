@@ -16,14 +16,6 @@ targets = [
 version = 2
 # Add an advisory id here only with a comment saying why.
 ignore = [
-    # Timing side channel in `rsa` 0.9 ("Marvin attack"), fixed in 0.10.
-    # moonlight-common-rust still asks for 0.9. Recovering a key takes many
-    # timed private-key operations, and Leto does one per pairing, which a
-    # person starts by hand: it signs once with this device's key. Creating
-    # the key happens offline, and every TLS handshake is signed by `ring`,
-    # not by this crate. Remove this line when moonlight-common-rust moves to
-    # `rsa` 0.10.
-    { id = "RUSTSEC-2023-0071", reason = "one signature per manual pairing; see the comment above" },
     # `paste` is no longer maintained. It is a macro that runs while Leto is
     # built, where nokhwa (the camera) uses it to make up names: nothing of
     # it is in the app, and it has no known flaw. Remove this line when
