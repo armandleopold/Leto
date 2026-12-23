@@ -54,7 +54,7 @@ use moonlight_common::{
 };
 use rustls::{
     DigitallySignedStruct, DistinguishedName, HandshakeKind, ServerConfig, ServerConnection,
-    SignatureScheme, StreamOwned,
+    SignatureScheme,
     crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime},
     server::danger::{ClientCertVerified, ClientCertVerifier},
@@ -62,7 +62,11 @@ use rustls::{
 
 pub use crate::camera::{CameraReport, Seen};
 pub use crate::files::{FilesReport, FilesTo};
-use crate::{files::Files, rights};
+use crate::{
+    files::Files,
+    guests::{Guest, Guests, shake_hands},
+    rights,
+};
 pub use source::{Card, Clipboard, Controls, KeptText, Screen, Sound, Starter, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
@@ -1137,6 +1141,10 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         lock(&self.shared.playing).end_stream(false);
+        // A device that is kept without an answer is let go.
+        if let Some(cameras) = &self.shared.cameras {
+            cameras.hold(false);
+        }
         for thread in self.threads.drain(..) {
             // The thread that takes the camera waits for a packet as long
             // as it takes: it is sent one, and another should that be lost.
@@ -1148,6 +1156,8 @@ impl Drop for Host {
             }
             let _ = thread.join();
         }
+        // One that a last request started meanwhile.
+        lock(&self.shared.playing).end_stream(false);
     }
 }
 
@@ -1272,6 +1282,13 @@ impl ClientCertVerifier for AnyClient {
     }
 }
 
+/// How many connections each port of the host has open at once. A device has
+/// a few, for a moment each.
+const AT_ONCE: usize = 64;
+/// How long one may take to say what it wants, until the host knows it for
+/// that of a paired device.
+const ASKS_WITHIN: Duration = Duration::from_secs(10);
+
 fn serve(
     listener: TcpListener,
     shared: Arc<Shared>,
@@ -1279,77 +1296,80 @@ fn serve(
 ) -> io::Result<thread::JoinHandle<()>> {
     listener.set_nonblocking(true)?;
     Ok(thread::spawn(move || {
-        while !shared.stop.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let shared = Arc::clone(&shared);
-                    thread::spawn(move || {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                        match service {
-                            Service::Plain => handle_plain(stream, &shared),
-                            Service::Secure => handle_secure(stream, &shared),
-                            Service::LetoApi => {
-                                let tls = Arc::clone(&lock(&shared.identity).tls);
-                                // Like the rest of the host, only for a
-                                // device it is paired with.
-                                let access = |device: &[u8]| {
-                                    if !knows(&shared, device) {
-                                        return Access::Stranger;
-                                    }
-                                    // A device of the stand-in for Apollo
-                                    // sends all of it, whatever Apollo's own
-                                    // permissions, which know nothing of it.
-                                    let rights = shared.options.rights_by_device;
-                                    let rights = rights.then(|| shared.may(device)).flatten();
-                                    let may = |right| rights.is_none_or(|held| held & right != 0);
-                                    Access::Paired {
-                                        camera: may(permission::CAMERA),
-                                        microphone: may(permission::MICROPHONE),
-                                        files: may(permission::FILES),
-                                    }
-                                };
-                                camera::handle(
-                                    stream,
-                                    tls,
-                                    access,
-                                    shared.cameras.as_deref(),
-                                    shared.files.as_ref(),
-                                );
-                            }
-                        }
-                    });
+        let guests = Guests::new(AT_ONCE, ASKS_WITHIN);
+        let (guests, shared) = (&guests, &*shared);
+        // Every connection is over before this thread is.
+        thread::scope(|scope| {
+            while !shared.stop.load(Ordering::SeqCst) {
+                if guests.crowded() {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
                 }
-                Err(_) => thread::sleep(Duration::from_millis(5)),
+                let Ok((stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let Some(guest) = guests.admit(stream) else { continue };
+                // A connection no thread can be made for is closed.
+                let _ = thread::Builder::new().spawn_scoped(scope, move || match service {
+                    Service::Plain => handle_plain(guest, shared),
+                    Service::Secure => handle_secure(guest, shared),
+                    Service::LetoApi => handle_leto_api(guest, shared),
+                });
             }
-        }
+            guests.end_all();
+        });
     }))
 }
 
-fn handle_plain(mut stream: TcpStream, shared: &Shared) {
-    let Some(target) = read_request(&mut stream) else { return };
-    thread::sleep(shared.options.answer_after);
-    let (kind, body) = {
-        let device = Caller {
-            address: stream.peer_addr().ok().map(|address| address.ip()),
-            hung_up: &|| hung_up(&stream),
-        };
-        respond(shared, &target, None, local_ip(&stream), &device)
+fn handle_leto_api(guest: Guest<'_>, shared: &Shared) {
+    let tls = Arc::clone(&lock(&shared.identity).tls);
+    // Like the rest of the host, only for a device it is paired with.
+    let access = |device: &[u8]| {
+        if !knows(shared, device) {
+            return Access::Stranger;
+        }
+        // A device of the stand-in for Apollo sends all of it, whatever
+        // Apollo's own permissions, which know nothing of it.
+        let rights = shared.options.rights_by_device;
+        let rights = rights.then(|| shared.may(device)).flatten();
+        let may = |right| rights.is_none_or(|held| held & right != 0);
+        Access::Paired {
+            camera: may(permission::CAMERA),
+            microphone: may(permission::MICROPHONE),
+            files: may(permission::FILES),
+        }
     };
-    write_response(&mut stream, kind, &body);
+    camera::handle(guest, tls, access, shared.cameras.as_deref(), shared.files.as_ref());
 }
 
-fn handle_secure(stream: TcpStream, shared: &Shared) {
+fn handle_plain(mut guest: Guest<'_>, shared: &Shared) {
+    let Some(target) = read_request(&mut guest) else { return };
+    thread::sleep(shared.options.answer_after);
+    let (kind, body) = {
+        let stream = guest.stream();
+        let device = Caller {
+            address: stream.peer_addr().ok().map(|address| address.ip()),
+            hung_up: &|| hung_up(stream),
+            waits: &|| guest.welcome(),
+        };
+        respond(shared, &target, None, local_ip(stream), &device)
+    };
+    write_response(&mut guest, kind, &body);
+}
+
+fn handle_secure(guest: Guest<'_>, shared: &Shared) {
     let config = Arc::clone(&lock(&shared.identity).tls);
-    let Ok(connection) = ServerConnection::new(config) else { return };
-    let mut stream = StreamOwned::new(connection, stream);
-    // Reading the request runs the handshake first.
-    let Some(asked) = read_asked(&mut stream) else { return };
+    let Some(mut stream) = shake_hands(config, guest) else { return };
     if resumed(&stream.conn) {
         return;
     }
     let client =
         stream.conn.peer_certificates().and_then(|chain| chain.first()).map(|c| c.to_vec());
+    if client.as_ref().is_some_and(|certificate| knows(shared, certificate)) {
+        stream.sock.welcome();
+    }
+    let Some(asked) = read_asked(&mut stream) else { return };
     thread::sleep(shared.options.answer_after);
     let path = asked.target.split('?').next().unwrap_or_default();
     if path == CLIPBOARD_PATH {
@@ -1363,13 +1383,14 @@ fn handle_secure(stream: TcpStream, shared: &Shared) {
         return;
     }
     let target = asked.target;
+    let (address, local) = {
+        let socket = stream.sock.stream();
+        (socket.peer_addr().ok().map(|address| address.ip()), local_ip(socket))
+    };
     // Nothing waits for long over HTTPS: whether the device is still there
     // is not looked at.
-    let device = Caller {
-        address: stream.sock.peer_addr().ok().map(|address| address.ip()),
-        hung_up: &|| false,
-    };
-    let (kind, body) = respond(shared, &target, Some(client), local_ip(&stream.sock), &device);
+    let device = Caller { address, hung_up: &|| false, waits: &|| {} };
+    let (kind, body) = respond(shared, &target, Some(client), local, &device);
     write_response(&mut stream, kind, &body);
     stream.conn.send_close_notify();
     let _ = stream.flush();
@@ -1443,6 +1464,9 @@ struct Caller<'a> {
     address: Option<IpAddr>,
     /// Whether it hung up since it asked.
     hung_up: &'a dyn Fn() -> bool,
+    /// It waits for someone to type its PIN, for as long as that takes: its
+    /// connection makes room for no other.
+    waits: &'a dyn Fn(),
 }
 
 impl fmt::Display for Caller<'_> {
@@ -2032,8 +2056,12 @@ fn pair(
         }
         log::info!("{device} asks to pair with this PC, and waits for its PIN to be typed here");
 
+        (device.waits)();
         let deadline = Instant::now() + shared.options.pin_patience;
         loop {
+            if shared.stop.load(Ordering::SeqCst) {
+                return failed();
+            }
             {
                 let mut pairing = lock(&shared.pairing);
                 if pairing.waits != Some(mine) {

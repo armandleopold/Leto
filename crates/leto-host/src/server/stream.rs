@@ -13,7 +13,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -65,7 +65,7 @@ use super::{
     permission,
     source::{Asked, Controls, SOUND_PACKET, Screen, Sound, SoundAsked, Watching},
 };
-use crate::{camera::Cameras, rights::needed_for};
+use crate::{camera::Cameras, guests::Guests, rights::needed_for};
 
 /// The version the stand-in host reports, the one of a current Sunshine.
 pub(crate) const APP_VERSION: &str = "7.1.431.-1";
@@ -531,27 +531,47 @@ struct RtspRequest {
     payload: String,
 }
 
+/// How many RTSP connections are open at once. The client has one at a time.
+const RTSP_AT_ONCE: usize = 32;
+/// How long one may take to send its request, in all.
+const RTSP_WITHIN: Duration = Duration::from_secs(5);
+
 /// Answers RTSP requests until the session stops. Like Sunshine, one request
 /// per connection: the client reads the answer until the connection closes.
+/// Each connection has a thread of its own, so that one that says nothing
+/// holds nobody up.
 fn serve_rtsp(inner: &Arc<Inner>, listener: &TcpListener) {
-    while !inner.stop.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_nodelay(true);
-                if let Some(request) = read_rtsp(inner, &mut stream) {
-                    let response = answer_rtsp(inner, &request);
-                    write_rtsp(inner, &mut stream, &response);
-                }
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+    let guests = Guests::new(RTSP_AT_ONCE, RTSP_WITHIN);
+    let guests = &guests;
+    // Every connection is over before this thread is: none starts the media
+    // of a stream that ended.
+    thread::scope(|scope| {
+        while !inner.stop.load(Ordering::SeqCst) {
+            if guests.crowded() {
+                thread::sleep(Duration::from_millis(2));
+                continue;
             }
-            Err(_) => thread::sleep(Duration::from_millis(2)),
+            let Ok((stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            let _ = stream.set_nodelay(true);
+            let Some(mut guest) = guests.admit(stream) else { continue };
+            // A connection no thread can be made for is closed.
+            let _ = thread::Builder::new().spawn_scoped(scope, move || {
+                if let Some(request) = read_rtsp(inner, &mut guest) {
+                    guest.welcome();
+                    let response = answer_rtsp(inner, &request);
+                    write_rtsp(inner, &mut guest, &response);
+                }
+                let _ = guest.stream().shutdown(std::net::Shutdown::Both);
+            });
         }
-    }
+        guests.end_all();
+    });
 }
 
-fn read_rtsp(inner: &Inner, stream: &mut TcpStream) -> Option<RtspRequest> {
+fn read_rtsp(inner: &Inner, stream: &mut impl Read) -> Option<RtspRequest> {
     let text = if inner.launch.encrypt_rtsp {
         let mut header = [0u8; RTSP_HEADER];
         stream.read_exact(&mut header).ok()?;
@@ -785,7 +805,7 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
     })
 }
 
-fn write_rtsp(inner: &Inner, stream: &mut TcpStream, response: &RtspResponse) {
+fn write_rtsp(inner: &Inner, stream: &mut impl Write, response: &RtspResponse) {
     let mut message = format!("RTSP/1.0 {}\r\nCSeq: {}\r\n", response.status, response.sequence);
     for (name, value) in &response.headers {
         message.push_str(&format!("{name}: {value}\r\n"));
@@ -855,6 +875,42 @@ fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
 /// The rights that are about what a client does by hand.
 const INPUTS: u32 = permission::KEYBOARD | permission::MOUSE | permission::GAMEPAD;
 
+/// Whether a packet of the control port comes from the client of the stream:
+/// from where it spoke before, one of `known`, or with the secret of this
+/// session, `connect_data`, as it opens the connection. ENet has one place
+/// for a peer, and gives it to whoever asks first until it gives up on them:
+/// nobody else gets to ask.
+fn speaks_for(
+    known: &mut Vec<SocketAddr>,
+    source: SocketAddr,
+    packet: &[u8],
+    connect_data: u32,
+) -> bool {
+    if known.contains(&source) {
+        return true;
+    }
+    let knows = asked_to_connect(packet) == Some(connect_data);
+    if knows {
+        known.push(source);
+    }
+    knows
+}
+
+/// What a packet that opens an ENet connection says beside it. From
+/// `protocol.h` of ENet: the number of the peer, with a bit that says
+/// whether the time follows, then the command that connects, 48 bytes with
+/// that at their end.
+fn asked_to_connect(packet: &[u8]) -> Option<u32> {
+    const SENT_TIME: u8 = 0x80;
+    const COMMAND: u8 = 0x0f;
+    const CONNECT: u8 = 2;
+    let command = packet.get(if packet.first()? & SENT_TIME != 0 { 4 } else { 2 }..)?;
+    if command.first()? & COMMAND != CONNECT {
+        return None;
+    }
+    Some(u32::from_be_bytes(command.get(44..48)?.try_into().ok()?))
+}
+
 /// The control connection: where the client asks for keyframes and sends
 /// input, and where the host says the stream is over.
 fn serve_control(inner: &Inner, negotiated: Negotiated) {
@@ -876,6 +932,8 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     let socket = &inner.control;
     let mut buffer = vec![0u8; 4096];
     let mut peer: Option<ControlPeerId> = None;
+    // Where the client speaks from, once it showed that it is the one.
+    let mut known: Vec<SocketAddr> = Vec::new();
     let mut marked = None;
     // Once the host has said goodbye, how long it still waits for the
     // goodbye to arrive.
@@ -895,6 +953,7 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
         }
         if let Ok((length, source)) =
             datagram::receive(socket, &mut buffer, Duration::from_millis(5))
+            && speaks_for(&mut known, source, &buffer[..length], inner.connect_data)
         {
             let _ = host.handle_receive(now(), Receive { source, data: &buffer[..length] });
             if marked.is_none() {
@@ -1459,6 +1518,33 @@ mod tests {
              a=x-nv-video[0].clientViewportHt:1080 \r\na=x-nv-video[0].maxFPS:60 \r\n\
              a=x-nv-video[0].packetSize:1392 \r\n{rates}"
         )
+    }
+
+    /// A packet that opens an ENet connection and says `data`, with the
+    /// time it was sent or without.
+    fn opens(data: u32, timed: bool) -> Vec<u8> {
+        let mut packet = if timed { vec![0x8f, 0xff, 0, 7] } else { vec![0x0f, 0xff] };
+        packet.extend([0x82, 0xff, 0, 1]);
+        packet.extend([0; 40]);
+        packet.extend(data.to_be_bytes());
+        packet
+    }
+
+    #[test]
+    fn only_who_knows_the_secret_of_the_session_is_heard_on_the_control_port() {
+        let [device, stranger] = [1, 2].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+        let mut known = Vec::new();
+        assert!(!speaks_for(&mut known, stranger, &opens(8, true), 7));
+        assert!(!speaks_for(&mut known, stranger, &[], 7));
+        assert!(!speaks_for(&mut known, stranger, &[0x80], 7));
+        assert!(!speaks_for(&mut known, stranger, &opens(7, true)[..51], 7));
+        assert!(!speaks_for(&mut known, stranger, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
+        assert!(known.is_empty());
+
+        assert!(speaks_for(&mut known, device, &opens(7, true), 7));
+        assert!(speaks_for(&mut known, device, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
+        assert!(!speaks_for(&mut known, stranger, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
+        assert!(speaks_for(&mut Vec::new(), device, &opens(7, false), 7));
     }
 
     // The numbers of Sunshine and Apollo, worked out by hand from their
