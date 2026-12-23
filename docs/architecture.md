@@ -1374,37 +1374,38 @@ the devices paired with it, each with its name, in a `host` folder next to
 the settings: it is the same PC after a restart. No administrator rights
 are needed, but to start it with Windows (below).
 
-A Leto that pairs gives its code with its first request, as `letopin`,
-once the host said it takes it (`<LetoPairing>1</LetoPairing>` in
-`serverinfo`, which only Leto's own host sends, `Options::takes_pin`): the
-window then shows that code, and the person only accepts the device, or
-refuses it, which tells the device at once. Accept only if the device shows
-the same code: it tells this device from another that asks at the same
-moment. The code then travels in the clear, so it no longer keeps out a
-device that listens on the network, as a typed code does: the person's
-consent is what lets a device in. A Leto never gives its code to Apollo or
-Sunshine, and the code goes into no log on either side. An address typed
-without a port is tried on Leto's port too (48089), and both PCs are kept
-when Apollo answers on its own. Any other device pairs with the code it
-shows, typed on the PC. When one asks, a
-window comes over whatever Leto shows, except a stream of another PC
-(`apps/leto/src/host/own.rs`). It says who asks: the name the device
-gives, when that says anything, and its address. It takes the four digits
-in four large boxes, and a name for the device, proposed from what the
-device calls itself, or from the name it already has on this PC when it
+Any device, a Leto as well as a Moonlight, pairs with the code it shows,
+typed on the PC: the code never goes over the network, whatever the host
+says it is, and goes into no log on either side. Up to 0.2.4 a Leto sent its
+code to Leto's own host, as `letopin`, for the person to accept it there.
+Leto's own host now ignores it, so an earlier Leto still pairs, by the code
+typed as any other. `<LetoPairing>1</LetoPairing>` in `serverinfo`, which
+only Leto's own host sends (`Options::takes_pin`), stays: it tells a client
+which host it is, for what the client shows and for the proof of a QR code
+(below). It comes before pairing, so it proves nothing, and a client gives
+no secret on its word.
+
+An address typed without a port is tried on Leto's port too (48089), and
+both PCs are kept when Apollo answers on its own.
+
+When a device asks, a window comes over whatever Leto shows, except a stream
+of another PC (`apps/leto/src/host/own.rs`). It says who asks: the name the
+device gives, when that says anything, and its address. It takes the four
+digits in four large boxes, and a name for the device, proposed from what
+the device calls itself, or from the name it already has on this PC when it
 pairs again. A Leto put away beside the clock comes back in front
 (`leto_system::shown::raise`), and leaves the keyboard to what the person
-was doing unless Windows hands it over. The window then says how the
-pairing ended: paired, the code was not the one the device shows, the
-device said nothing more, or the device no longer asks. It says so until
-it is read, but for the last, said for eight seconds since nobody may be
-there: a window that went by itself as the person reached for it would
-hand their Enter or their click to the screen under it. "Not now" puts the
-window away for that request, and for ten seconds for any other, so that a
-device that asks over and over does not keep it open. The card of "This
-PC" offers the window again for as long as the device waits. While the
-window shows, what the keyboard, a gamepad or a remote presses goes to it:
-Enter closes it once the pairing ended, and opens nothing under it.
+was doing unless Windows hands it over. The window then says how the pairing
+ended: paired, the code was not the one the device shows, the device said
+nothing more, or the device no longer asks. It says so until it is read, but
+for the last, said for eight seconds since nobody may be there: a window
+that went by itself as the person reached for it would hand their Enter or
+their click to the screen under it. "Not now" puts the window away for that
+request, and for ten seconds for any other, so that a device that asks over
+and over does not keep it open. The card of "This PC" offers the window
+again for as long as the device waits. While the window shows, what the
+keyboard, a gamepad or a remote presses goes to it: Enter closes it once the
+pairing ended, and opens nothing under it.
 
 One device pairs at a time, and the one that asks last is the one the
 person holds. A device waits ninety seconds for its code and its Cancel

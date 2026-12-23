@@ -8,7 +8,7 @@ use crate::{
         pair::{
             CHALLENGE_LENGTH, HashAlgorithm, Invited, PairPin, PairRequest, PairResponse,
             PairingCryptoBackend, SALT_LENGTH, apollo_proof, hash_algorithm_for_server, leto_proof,
-            phase1::{InvitedProof, OfferedPin, PairPhase1Request},
+            phase1::{InvitedProof, PairPhase1Request},
             phase2::PairPhase2Request,
             phase3::PairPhase3Request,
             phase4::PairPhase4Request,
@@ -65,9 +65,8 @@ pub struct ClientPairing<Crypto> {
     secret: [u8; CLIENT_PAIR_SECRET_LENGTH],
     crypto_backend: Crypto,
     state: Option<State>,
-    /// Leto: the PIN, given to a host that takes it (Leto's own host).
+    /// Leto: the PIN, which the proof of an Apollo invitation is made with.
     pin: PairPin,
-    offers_pin: bool,
     /// Leto: the proof that the host invited this device, and the SHA-256
     /// of the certificate the host then has to show.
     invited: Option<(InvitedProof, [u8; 32])>,
@@ -176,16 +175,8 @@ where
             state: Some(State::SendPhase1 { challenge }),
             crypto_backend: crypto_provider,
             pin,
-            offers_pin: false,
             invited: None,
         })
-    }
-
-    /// Leto: gives the PIN to the host with the first request, for Leto's
-    /// own host, which then asks the person to accept the device instead
-    /// of typing its PIN. Never for another host: it travels in the clear.
-    pub fn offer_pin(&mut self) {
-        self.offers_pin = true;
     }
 
     /// Leto: pairs by an invitation of the host, Leto's own one or an Apollo.
@@ -469,7 +460,6 @@ where
                         client_certificate: self.client_identifier.to_pem(),
                         device_name: self.device_name.clone(),
                         salt: self.salt,
-                        offered_pin: self.offers_pin.then(|| OfferedPin(self.pin.to_string())),
                         proof: self.invited.as_ref().map(|(proof, _)| proof.clone()),
                     }),
                 ))
@@ -690,7 +680,6 @@ mod test {
                 device_name: device_name.clone(),
                 client_certificate: Pem::from_str(PAIR_CLIENT_CERTIFICATE_PEM).unwrap(),
                 salt,
-                offered_pin: None,
                 proof: None,
             })),
         );

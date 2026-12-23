@@ -1637,7 +1637,7 @@ impl Asker {
             address: address.to_owned(),
             port,
             kind: match handle.version()?.server_type {
-                _ if handle.takes_pin()? => HostKind::Leto,
+                _ if handle.is_leto()? => HostKind::Leto,
                 ServerType::Apollo => HostKind::Apollo,
                 ServerType::FoundationSunshine => HostKind::FoundationSunshine,
                 ServerType::NvidiaGameStream => HostKind::GameStream,
