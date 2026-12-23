@@ -5,8 +5,8 @@
 //! which only the person who shares the PC may read. `host-cert.pem` is the
 //! certificate that goes with it, the one every paired device remembers:
 //! lose it and every device has to pair again. `host.json` holds the id the
-//! host gives itself, and the paired devices: the certificate of each, and
-//! the name it goes by.
+//! host gives itself, and the paired devices: the certificate of each, the
+//! name it goes by, and what it may do.
 
 use std::{
     fs, io,
@@ -14,6 +14,8 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+
+use crate::rights::EVERY_RIGHT;
 
 const KEY: &str = "host-key.pem";
 const CERTIFICATE: &str = "host-cert.pem";
@@ -42,6 +44,11 @@ enum Written {
         certificate: String,
         #[serde(default)]
         name: String,
+        /// The bits of [`crate::rights`] it has. Not written for a device
+        /// that may do everything: it then may do what a later version of
+        /// Leto adds too, and so may one that an earlier version wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rights: Option<u32>,
     },
 }
 
@@ -52,6 +59,8 @@ pub(crate) struct Paired {
     pub certificate: Vec<u8>,
     /// The name it goes by on the host, when it has one.
     pub name: String,
+    /// What it may do on the PC: bits of [`EVERY_RIGHT`].
+    pub rights: u32,
 }
 
 /// The folder a host keeps its files in.
@@ -98,12 +107,13 @@ impl Store {
             devices: devices
                 .into_iter()
                 .filter_map(|device| {
-                    let (certificate, name) = match device {
-                        Written::Certificate(certificate) => (certificate, String::new()),
-                        Written::Named { certificate, name } => (certificate, name),
+                    let (certificate, name, rights) = match device {
+                        Written::Certificate(certificate) => (certificate, String::new(), None),
+                        Written::Named { certificate, name, rights } => (certificate, name, rights),
                     };
                     let certificate = pem::parse(certificate).ok()?.into_contents();
-                    Some(Paired { certificate, name })
+                    let rights = rights.unwrap_or(EVERY_RIGHT) & EVERY_RIGHT;
+                    Some(Paired { certificate, name, rights })
                 })
                 .collect(),
         }))
@@ -128,6 +138,7 @@ impl Store {
                         device.certificate.clone(),
                     )),
                     name: device.name.clone(),
+                    rights: (device.rights != EVERY_RIGHT).then_some(device.rights),
                 })
                 .collect(),
         };
@@ -218,8 +229,9 @@ mod tests {
         assert!(kept.id.is_empty() && kept.devices.is_empty());
 
         let devices = [
-            Paired { certificate: vec![7, 8], name: "Salon".to_owned() },
-            Paired { certificate: vec![9], name: String::new() },
+            Paired { certificate: vec![7, 8], name: "Salon".to_owned(), rights: EVERY_RIGHT },
+            // What its owner lets it do: watch, and nothing else.
+            Paired { certificate: vec![9], name: String::new(), rights: 3 << 24 },
         ];
         store.keep_devices("an id", &devices).expect("the devices are kept");
         let kept = store.load().expect("the folder reads").expect("a host was here");
@@ -238,7 +250,8 @@ mod tests {
         let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
         let key = pem::Pem::new("PRIVATE KEY", vec![4, 5, 6]);
         store.keep_identity(&certificate, &key).expect("the identity is kept");
-        let devices = [Paired { certificate: vec![7, 8], name: "Salon".to_owned() }];
+        let devices =
+            [Paired { certificate: vec![7, 8], name: "Salon".to_owned(), rights: EVERY_RIGHT }];
         store.keep_devices("an id", &devices).expect("the devices are kept");
         // What another host left there goes.
         fs::create_dir_all(&to).expect("made");
@@ -271,7 +284,15 @@ mod tests {
         fs::write(folder.join(STATE), older.to_string()).expect("written");
 
         let kept = store.load().expect("the folder reads").expect("a host was here");
-        assert_eq!(kept.devices, [Paired { certificate: vec![7, 8], name: String::new() }]);
+        let same = Paired { certificate: vec![7, 8], name: String::new(), rights: EVERY_RIGHT };
+        assert_eq!(kept.devices, [same]);
+
+        // Nor before each had its rights: it keeps doing what it did.
+        let named = serde_json::json!({ "certificate": device, "name": "Salon" });
+        let older = serde_json::json!({ "id": "an id", "devices": [named] });
+        fs::write(folder.join(STATE), older.to_string()).expect("written");
+        let kept = store.load().expect("the folder reads").expect("a host was here");
+        assert_eq!((kept.devices[0].name.as_str(), kept.devices[0].rights), ("Salon", EVERY_RIGHT));
         let _ = fs::remove_dir_all(&folder);
     }
 

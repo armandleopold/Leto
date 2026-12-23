@@ -37,6 +37,7 @@ pub mod invite;
 pub mod link;
 pub mod pages;
 pub mod received;
+pub mod rights;
 pub mod server;
 pub mod service;
 pub mod updates;
@@ -212,7 +213,10 @@ fn access(apollo: &Apollo, certificate: &[u8]) -> Access {
         }
     };
     match devices.iter().find(|device| device.certificate == certificate) {
-        Some(device) => Access::Paired { camera: device.trusted() },
+        Some(device) => {
+            let trusted = device.trusted();
+            Access::Paired { camera: trusted, microphone: trusted, files: trusted }
+        }
         None => Access::Stranger,
     }
 }

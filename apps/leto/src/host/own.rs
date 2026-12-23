@@ -41,6 +41,7 @@ use leto_host::{
     invite::{LASTS, main_address},
     link::{Running, Status},
     received::Report,
+    rights::{EVERY_RIGHT, RIGHTS},
     server::{Asking, Outcome, PairedDevice},
 };
 use leto_system::pads;
@@ -164,6 +165,16 @@ impl Hosting<'_> {
                 shared.host().rename_device(key, name);
             }
             Self::Apart(apart) => apart.rename(key, name),
+        }
+    }
+
+    /// Lets the device known as `key` do what `right` is for, or no longer.
+    fn allow(&self, key: &str, right: u32, allowed: bool) {
+        match self {
+            Self::Here(shared) => {
+                shared.host().allow_device(key, right, allowed);
+            }
+            Self::Apart(apart) => apart.allow(key, right, allowed),
         }
     }
 
@@ -892,7 +903,12 @@ impl Own {
                 .copied()
                 .unwrap_or_else(|| ClientIcon::guessed(&device.name)),
             doing: doing(device.streaming, device.sends_camera, device.sends_microphone),
-            may: PAIRED_WITH_LETO.to_owned(),
+            // One that may do everything says whom it is paired with, to
+            // tell it from the same device paired with Apollo.
+            may: match device.rights {
+                Some(held) if held != EVERY_RIGHT => registered::may(&RIGHTS, held),
+                _ => PAIRED_WITH_LETO.to_owned(),
+            },
             opens: Opened::Own(device.key),
             name: device.name,
         });
@@ -968,6 +984,24 @@ impl Own {
         });
 
         card(ui, "What it may do", |ui| {
+            if let Some(held) = device.rights {
+                if let Some(right) = registered::rights(ui, &RIGHTS, held, true) {
+                    hosting.allow(key, right.bit, !right.held_by(held));
+                }
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        widgets::dim(
+                            "What you take away stops at once. What you give during a stream may \
+                             need the device to start its stream again.",
+                        )
+                        .size(theme::SMALL),
+                    )
+                    .wrap(),
+                );
+                return;
+            }
+            // The host of an earlier version, in a service not updated yet.
             ui.add(
                 egui::Label::new(
                     "See the screen of this PC, hear it, use its keyboard, its mouse and its \
@@ -978,8 +1012,8 @@ impl Own {
             ui.add(
                 egui::Label::new(
                     widgets::dim(
-                        "Leto itself does not set this device by device yet: every device \
-                         paired with it may do all of it.",
+                        "To choose it device by device, bring Leto's service to this version of \
+                         Leto, on \"This PC\".",
                     )
                     .size(theme::SMALL),
                 )
@@ -1291,8 +1325,9 @@ fn accepting(ui: &mut Ui, request: &mut Request) -> Option<Pressed> {
     centred(
         ui,
         widgets::dim(
-            "Once accepted, it sees the screen of this PC, hears it, uses its keyboard, its \
-             mouse and its gamepads, and can send it its camera and microphone.",
+            "A new device only sees the apps of this PC and watches what already runs. Its card \
+             then lets you allow more: start apps, use the keyboard and the mouse, share its \
+             camera...",
         )
         .size(theme::SMALL),
     );
@@ -1363,7 +1398,8 @@ fn over(ui: &mut Ui, end: End, request: &Request) -> Option<Pressed> {
                 (typed, _) => format!("\u{201c}{typed}\u{201d}"),
             };
             let said = format!(
-                "{name} is paired with this PC. Its card is on the first screen, under your PCs."
+                "{name} is paired with this PC. Its card, on the first screen under your PCs, \
+                 says what it may do, and lets you choose more."
             );
             ("Paired", said)
         }

@@ -50,6 +50,9 @@ pub enum Ask {
     Refuse { number: u64 },
     /// The device known as `key` goes by another name.
     Rename { key: String, name: String },
+    /// The device known as `key` may do what `right` is for, or no longer:
+    /// see `Host::allow_device`.
+    Allow { key: String, right: u32, allowed: bool },
     /// The device known as `key` is forgotten.
     Forget { key: String },
     /// The stream of the device known as `key` ends.
@@ -102,6 +105,12 @@ impl fmt::Debug for Ask {
             Self::Rename { key, name } => {
                 formatter.debug_struct("Rename").field("key", key).field("name", name).finish()
             }
+            Self::Allow { key, right, allowed } => formatter
+                .debug_struct("Allow")
+                .field("key", key)
+                .field("right", right)
+                .field("allowed", allowed)
+                .finish(),
             Self::Forget { key } => formatter.debug_struct("Forget").field("key", key).finish(),
             Self::EndStream { key } => {
                 formatter.debug_struct("EndStream").field("key", key).finish()
@@ -284,6 +293,9 @@ impl Served {
             (Ask::Rename { key, name }, Some(shared)) => {
                 done(shared.host().rename_device(&key, &name))
             }
+            (Ask::Allow { key, right, allowed }, Some(shared)) => {
+                done(shared.host().allow_device(&key, right, allowed))
+            }
             (Ask::Forget { key }, Some(shared)) => done(shared.host().forget_device(&key)),
             (Ask::EndStream { key }, Some(shared)) => {
                 shared.host().end_stream_of(&key);
@@ -456,6 +468,17 @@ impl Link {
         Ok(self.ask::<Done>(&ask)?.done)
     }
 
+    /// Lets the device known as `key` do what `right` is for, or no longer.
+    /// Only for a host that says what its devices may do
+    /// ([`PairedDevice::rights`]): an earlier one does not know the question.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn allow(&self, key: &str, right: u32, allowed: bool) -> io::Result<bool> {
+        Ok(self.ask::<Done>(&Ask::Allow { key: key.to_owned(), right, allowed })?.done)
+    }
+
     /// Forgets the device known as `key`.
     ///
     /// # Errors
@@ -580,6 +603,7 @@ mod tests {
             Ask::Status,
             Ask::TypePin { number: 3, pin: "1234".to_owned(), name: "Pixel".to_owned() },
             Ask::Rename { key: "ab12".to_owned(), name: "Salon".to_owned() },
+            Ask::Allow { key: "ab12".to_owned(), right: 1 << 12, allowed: false },
             Ask::Forget { key: "ab12".to_owned() },
             Ask::EndStream { key: "ab12".to_owned() },
             Ask::Refuse { number: 4 },
@@ -619,6 +643,7 @@ mod tests {
                 key: "ab12".to_owned(),
                 name: "Salon".to_owned(),
                 streaming: true,
+                rights: Some(1 << 24),
                 sends_camera: true,
                 sends_microphone: false,
             }],

@@ -61,9 +61,10 @@ use opus_decoder::OpusDecoder;
 
 use super::{
     media::Hands,
+    permission,
     source::{Asked, Controls, SOUND_PACKET, SOUND_PACKET_BYTES, Screen, Sound, Watching},
 };
-use crate::camera::Cameras;
+use crate::{camera::Cameras, rights::needed_for};
 
 /// The version the stand-in host reports, the one of a current Sunshine.
 pub(crate) const APP_VERSION: &str = "7.1.431.-1";
@@ -108,6 +109,9 @@ pub(crate) struct Launch {
     /// What the keyboard and the mouse of the client are handed to. Without
     /// it they are only kept, for a test to read.
     pub controls: Option<Arc<dyn Controls>>,
+    /// What the client may do, as bits of [`super::permission`]: its owner
+    /// can change it while the stream plays.
+    pub rights: Arc<AtomicU32>,
     /// Take the microphone of a client that offers it.
     pub microphone: bool,
     /// Where the camera of a client arrives, when the host takes one: the
@@ -830,6 +834,9 @@ fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
     }
 }
 
+/// The rights that are about what a client does by hand.
+const INPUTS: u32 = permission::KEYBOARD | permission::MOUSE | permission::GAMEPAD;
+
 /// The control connection: where the client asks for keyframes and sends
 /// input, and where the host says the stream is over.
 fn serve_control(inner: &Inner, negotiated: Negotiated) {
@@ -857,8 +864,17 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     let mut leaving: Option<Instant> = None;
     // A client takes the pictures for ordinary ones until it is told.
     let mut told_hdr = false;
+    let mut rights = inner.launch.rights.load(Ordering::SeqCst);
 
     loop {
+        let before = std::mem::replace(&mut rights, inner.launch.rights.load(Ordering::SeqCst));
+        if before & !rights & INPUTS != 0
+            && let Some(controls) = &inner.launch.controls
+        {
+            // A key it held does not stay down once it may not use it. A
+            // gamepad it may still use is plugged again as it moves.
+            controls.let_go();
+        }
         if let Ok((length, source)) =
             datagram::receive(socket, &mut buffer, Duration::from_millis(5))
         {
@@ -901,7 +917,9 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                         inner.keyframes_requested.fetch_add(1, Ordering::SeqCst);
                     } else if let ControlPacket::LetoPace { kbps, spread } = packet {
                         inner.steer(kbps, spread);
-                    } else if let Some(input) = understood(&packet) {
+                    } else if let Some(input) = understood(&packet)
+                        && rights & needed_for(&input) != 0
+                    {
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
                         match &inner.launch.controls {
                             Some(controls) => controls.take(input),

@@ -13,7 +13,7 @@ use std::{path::PathBuf, time::Duration};
 use leto_core::{
     engine::{Codec, LinkKind, Rate, SendEnd, Sending},
     input::Input,
-    model::{Encrypted, Way},
+    model::{Encrypted, HostKind, Way},
 };
 
 use super::{arrival, card::OnCard, frame, icons, widgets};
@@ -1897,7 +1897,17 @@ fn bar_note(view: &StreamView, hands: Hands, timed: bool, news: Option<News>) ->
 fn note(view: &StreamView, hands: Hands) -> Note {
     let host = &view.host.name;
     let allowed = view.input;
-    let apollo = "on Apollo's PIN page, under Device Management";
+    // Leto and Apollo each have their own names for what a device may do.
+    let (keyboard, mouse, gamepad, place) = if view.host.kind == HostKind::Leto {
+        ("Keyboard", "Mouse", "Gamepad", "in Leto on that PC, on its card")
+    } else {
+        (
+            "Keyboard Input",
+            "Mouse Input",
+            "Controller Input",
+            "on Apollo's PIN page, under Device Management",
+        )
+    };
     if hands == Hands::Released {
         let text = format!(
             "Keyboard and mouse are this device's: {host} hears nothing of them. {} or a click \
@@ -1909,19 +1919,19 @@ fn note(view: &StreamView, hands: Hands) -> Note {
     let text = match (allowed.keyboard, allowed.mouse) {
         (false, false) => {
             let names = if allowed.gamepad {
-                "\"Keyboard Input\" and \"Mouse Input\""
+                format!("\"{keyboard}\" and \"{mouse}\"")
             } else {
-                "\"Keyboard Input\", \"Mouse Input\" and \"Controller Input\""
+                format!("\"{keyboard}\", \"{mouse}\" and \"{gamepad}\"")
             };
-            format!("{host} lets this device watch only. To play, allow {names} for it {apollo}.")
+            format!("{host} lets this device watch only. To play, allow {names} for it {place}.")
         }
         (false, true) => format!(
-            "{host} ignores the keyboard of this device. To type, allow \"Keyboard Input\" for \
-             it {apollo}."
+            "{host} ignores the keyboard of this device. To type, allow \"{keyboard}\" for \
+             it {place}."
         ),
         (true, false) => format!(
-            "{host} ignores the mouse of this device. To use it, allow \"Mouse Input\" for it \
-             {apollo}."
+            "{host} ignores the mouse of this device. To use it, allow \"{mouse}\" for it \
+             {place}."
         ),
         (true, true) => {
             let mut text = if hands == Hands::GameMouse {
@@ -1946,8 +1956,8 @@ fn note(view: &StreamView, hands: Hands) -> Note {
             };
             if !allowed.gamepad {
                 text.push_str(&format!(
-                    " Gamepads are ignored until you allow \"Controller Input\" for this device \
-                     {apollo}."
+                    " Gamepads are ignored until you allow \"{gamepad}\" for this device \
+                     {place}."
                 ));
             }
             text
@@ -2003,7 +2013,7 @@ pub(super) mod tests {
     use egui::pos2;
     use leto_core::{
         input::{InputAllowed, Key as PcKey},
-        model::{AppSummary, HostId, HostKind, HostSummary, Reachability},
+        model::{AppSummary, HostId, HostSummary, Reachability},
     };
 
     use super::*;
@@ -2740,7 +2750,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_bar_says_what_apollo_does_not_let_this_device_do() {
+    fn the_bar_says_what_the_pc_does_not_let_this_device_do() {
         let nothing = InputAllowed { keyboard: false, mouse: false, gamepad: false };
         let said = note(&view(nothing), Hands::Pointer);
         assert_eq!(
@@ -2750,6 +2760,15 @@ pub(super) mod tests {
              Management."
         );
         assert!(said.problem);
+
+        // Leto's own host has other names for them, and another place.
+        let mut of_leto = view(nothing);
+        of_leto.host.kind = HostKind::Leto;
+        assert_eq!(
+            note(&of_leto, Hands::Pointer).text,
+            "Salon lets this device watch only. To play, allow \"Keyboard\", \"Mouse\" and \
+             \"Gamepad\" for it in Leto on that PC, on its card."
+        );
 
         let no_keyboard = InputAllowed { keyboard: false, ..InputAllowed::ALL };
         let said = note(&view(no_keyboard), Hands::Pointer);

@@ -61,8 +61,8 @@ use rustls::{
 };
 
 pub use crate::camera::{CameraReport, Seen};
-use crate::files::Files;
 pub use crate::files::{FilesReport, FilesTo};
+use crate::{files::Files, rights};
 pub use source::{Card, Clipboard, Controls, KeptText, Screen, Sound, Starter, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
@@ -92,6 +92,12 @@ pub mod permission {
     pub const CLIPBOARD_SET: u32 = 1 << 16;
     /// The device may read the clipboard of the PC.
     pub const CLIPBOARD_READ: u32 = 1 << 17;
+    /// The device may put files on the PC. Apollo keeps this bit for it.
+    pub const FILES: u32 = 1 << 18;
+    /// The device may send its microphone, and its camera: Leto's own, far
+    /// from the bits Apollo counts up from. Never told to a device.
+    pub const MICROPHONE: u32 = 1 << 28;
+    pub const CAMERA: u32 = 1 << 29;
     /// What the first device paired with Apollo gets.
     pub const ALL: u32 = 0x1F00 | 0x1F_0000 | LIST_APPS | VIEW_STREAMS | LAUNCH_APPS;
     /// What every device paired after the first gets, until the owner of the
@@ -147,6 +153,11 @@ pub struct Options {
     /// reports them and refuses what they do not cover. Without, it is a
     /// Sunshine, where a paired device may do everything.
     pub permissions: Option<u32>,
+    /// Each device may do what the owner of the PC lets it do
+    /// ([`Host::allow_device`]), [`rights::AT_FIRST`] until then, as on
+    /// Leto's own host. Not with [`Options::permissions`], which are those of every
+    /// device.
+    pub rights_by_device: bool,
     /// Take the microphone of a client that offers it, the way the Apollo
     /// microphone fork and Foundation Sunshine do. Without it the host is
     /// like a stock Sunshine or Apollo, which knows nothing of microphones.
@@ -219,8 +230,8 @@ pub struct Options {
     pub takes_pin: bool,
     /// The clipboard of the PC, shared with the device that streams on
     /// Apollo's `/actions/clipboard`. With [`Options::permissions`], only
-    /// as far as they allow it, as Apollo does; without, with every device,
-    /// and the host says so in its `serverinfo`, as Leto's own host does.
+    /// as far as they allow it, as Apollo does; without, with every device
+    /// that may ([`Options::rights_by_device`]), and the host says so in its `serverinfo`, as Leto's own host does.
     /// Without a clipboard it has none, as Sunshine.
     pub clipboard: Option<Arc<dyn Clipboard>>,
     /// The bit rate of a stream changes while it plays, when the client
@@ -270,6 +281,7 @@ impl Default for Options {
             encrypt_rtsp: true,
             encrypt_video: true,
             permissions: None,
+            rights_by_device: false,
             microphone: true,
             camera: Some((1920, 1080)),
             files: None,
@@ -385,6 +397,10 @@ pub struct PairedDevice {
     pub name: String,
     /// It is streaming at this moment.
     pub streaming: bool,
+    /// What it may do: bits of [`rights::EVERY_RIGHT`]. `None` from a host
+    /// that does not set it device by device, as one of an earlier version.
+    #[serde(default)]
+    pub rights: Option<u32>,
     /// It is sending its camera at this moment. A host of an earlier
     /// version takes neither this nor the next.
     #[serde(default)]
@@ -569,6 +585,18 @@ impl Shared {
         }
     }
 
+    /// What the paired device that shows `certificate` may do, as bits of
+    /// [`permission`]: nothing once it is unpaired. `None` on a host where
+    /// every device may do everything.
+    fn may(&self, certificate: &[u8]) -> Option<u32> {
+        if !self.options.rights_by_device {
+            return *lock(&self.permissions);
+        }
+        let paired = lock(&self.paired);
+        let known = paired.iter().find(|known| known.certificate == certificate);
+        Some(known.map_or(0, |known| known.rights))
+    }
+
     /// Writes the paired devices down, for a host that keeps them.
     fn keep_devices(&self) {
         let Some(store) = &self.store else { return };
@@ -591,6 +619,8 @@ struct Playing {
     session: Option<stream::Session>,
     /// The certificate of the device that asked for that stream.
     device: Option<Vec<u8>>,
+    /// What that device may do now, as the stream itself looks at it.
+    rights: Arc<AtomicU32>,
     /// What the last stream that ended had done.
     last: Option<StreamReport>,
     /// What the client of that stream had done with its keyboard, mouse and
@@ -838,6 +868,7 @@ impl Host {
                 key: key_of(&device.certificate),
                 name: device.name.clone(),
                 streaming: streaming.as_deref() == Some(device.certificate.as_slice()),
+                rights: self.shared.options.rights_by_device.then_some(device.rights),
                 sends_camera: sender.as_deref() == Some(device.certificate.as_slice()),
                 sends_microphone: speaker.as_deref() == Some(device.certificate.as_slice()),
             })
@@ -856,6 +887,46 @@ impl Host {
             self.shared.keep_devices();
         }
         renamed
+    }
+
+    /// The owner lets the device known as `key` do what `right` is for, or
+    /// no longer: bits of [`rights::EVERY_RIGHT`]. What it does of it at
+    /// this moment ends. Returns whether there is such a device.
+    pub fn allow_device(&self, key: &str, right: u32, allowed: bool) -> bool {
+        let right = right & rights::EVERY_RIGHT;
+        let certificate = {
+            let mut paired = lock(&self.shared.paired);
+            let device = paired.iter_mut().find(|device| key_of(&device.certificate) == key);
+            let Some(device) = device else { return false };
+            let before = device.rights;
+            device.rights = if allowed { before | right } else { before & !right };
+            if device.rights == before {
+                return true;
+            }
+            log::info!("the device {key} may now do {:#x} on this PC", device.rights);
+            device.certificate.clone()
+        };
+        self.shared.keep_devices();
+
+        {
+            let mut playing = lock(&self.shared.playing);
+            if playing.device.as_deref() == Some(certificate.as_slice()) {
+                // Read again: the owner may have changed it once more since.
+                let rights = self.shared.may(&certificate).unwrap_or(u32::MAX);
+                playing.rights.store(rights, Ordering::SeqCst);
+                if rights & VIEW_OR_LAUNCH == 0 {
+                    // The app keeps running, as on Apollo.
+                    playing.end_stream(true);
+                }
+            }
+        }
+        if let Some(cameras) = &self.shared.cameras
+            && !allowed
+        {
+            let camera = right & permission::CAMERA != 0;
+            cameras.cut(&certificate, camera, right & permission::MICROPHONE != 0);
+        }
+        true
     }
 
     /// The owner removes the device known as `key`: its stream ends, and
@@ -901,6 +972,10 @@ impl Host {
     /// [`Options::permissions`].
     pub fn set_permissions(&self, permissions: Option<u32>) {
         *lock(&self.shared.permissions) = permissions;
+        if !self.shared.options.rights_by_device {
+            let rights = permissions.unwrap_or(u32::MAX);
+            lock(&self.shared.playing).rights.store(rights, Ordering::SeqCst);
+        }
     }
 
     /// The host's owner removes every paired device.
@@ -1250,11 +1325,19 @@ fn serve(
                                 // Like the rest of the host, only for a
                                 // device it is paired with.
                                 let access = |device: &[u8]| {
-                                    let paired = lock(&shared.paired);
-                                    if paired.iter().any(|known| known.certificate == device) {
-                                        Access::Paired { camera: true }
-                                    } else {
-                                        Access::Stranger
+                                    if !knows(&shared, device) {
+                                        return Access::Stranger;
+                                    }
+                                    // A device of the stand-in for Apollo
+                                    // sends all of it, whatever Apollo's own
+                                    // permissions, which know nothing of it.
+                                    let rights = shared.options.rights_by_device;
+                                    let rights = rights.then(|| shared.may(device)).flatten();
+                                    let may = |right| rights.is_none_or(|held| held & right != 0);
+                                    Access::Paired {
+                                        camera: may(permission::CAMERA),
+                                        microphone: may(permission::MICROPHONE),
+                                        files: may(permission::FILES),
                                     }
                                 };
                                 camera::handle(
@@ -1339,7 +1422,7 @@ fn clipboard(shared: &Shared, asked: &Asked, client: Option<&[u8]>) -> (&'static
     };
     let reads = asked.method == "GET";
     let needed = if reads { permission::CLIPBOARD_READ } else { permission::CLIPBOARD_SET };
-    let permissions = *lock(&shared.permissions);
+    let permissions = shared.may(certificate);
     if permissions.is_some_and(|granted| granted & needed == 0 || granted & VIEW_OR_LAUNCH == 0) {
         return (UNAUTHORIZED, Vec::new());
     }
@@ -1555,7 +1638,7 @@ fn respond(
     if secure && !authorized {
         return unauthorized(path);
     }
-    let permissions = *lock(&shared.permissions);
+    let permissions = shared.may(client.as_deref().unwrap_or_default());
     // Whether the device may do something that needs one of `needed`.
     let allowed = |needed: u32| permissions.is_none_or(|granted| granted & needed != 0);
 
@@ -1572,6 +1655,9 @@ fn respond(
             // Apollo tells a paired device what it may do, and a device it
             // does not know that it may do nothing.
             let permission = match (authorized, permissions) {
+                (true, Some(granted)) if shared.options.rights_by_device => {
+                    format!("<Permission>{}</Permission>", rights::as_apollo_says(granted))
+                }
                 (true, Some(granted)) => format!("<Permission>{granted}</Permission>"),
                 (false, Some(_)) => "<Permission>0</Permission>".to_owned(),
                 (_, None) => String::new(),
@@ -1579,7 +1665,9 @@ fn respond(
             let mut leto =
                 if shared.options.takes_pin { "<LetoPairing>1</LetoPairing>" } else { "" }
                     .to_owned();
-            if shared.options.clipboard.is_some() && permissions.is_none() {
+            if shared.options.clipboard.is_some()
+                && (permissions.is_none() || shared.options.rights_by_device)
+            {
                 leto.push_str("<LetoClipboard>1</LetoClipboard>");
             }
             if shared.options.steered() {
@@ -1691,6 +1779,9 @@ fn respond(
             shared.closed(playing.app.take());
             xml("<cancel>1</cancel>")
         }
+        "/appasset" if secure && !allowed(permission::LIST_APPS | VIEW_OR_LAUNCH) => {
+            ("image/png", COVER_PNG.to_vec())
+        }
         "/appasset" if secure => {
             let wanted = query.get("appid").and_then(|id| id.parse::<u32>().ok());
             let app = lock(&shared.apps).iter().find(|app| Some(app.id) == wanted).cloned();
@@ -1728,6 +1819,14 @@ fn launch(
         }
     };
     let starts = !resume;
+    // Looked at again now that the stream is this request's to start: the
+    // owner of the PC may have taken it away, or unpaired the device, since
+    // it asked.
+    let rights = shared.may(device.as_deref().unwrap_or_default()).unwrap_or(u32::MAX);
+    if rights & if resume { VIEW_OR_LAUNCH } else { permission::LAUNCH_APPS } == 0 {
+        return failure(403, "Permission denied");
+    }
+    let rights = Arc::new(AtomicU32::new(rights));
 
     // The key and the number every part of the stream is encrypted with.
     let key = query.get("rikey").and_then(|key| unhex(key)).and_then(|key| key.try_into().ok());
@@ -1745,6 +1844,7 @@ fn launch(
         screen: Arc::clone(&shared.options.screen),
         sound: Arc::clone(&shared.options.sound),
         controls: shared.options.controls.clone(),
+        rights: Arc::clone(&rights),
         microphone: shared.options.microphone,
         camera: shared.cameras.clone(),
         encodes: shared.encodes(),
@@ -1797,6 +1897,7 @@ fn launch(
     playing.app = Some(app);
     playing.session = Some(session);
     playing.device = device;
+    playing.rights = rights;
     if resume {
         xml(&format!("<sessionUrl0>{url}</sessionUrl0><resume>1</resume>"))
     } else {
@@ -2130,7 +2231,12 @@ fn pair(
                         } else {
                             pairing.name.clone()
                         };
-                        paired.push(Paired { certificate, name });
+                        let rights = if shared.options.rights_by_device {
+                            rights::AT_FIRST
+                        } else {
+                            rights::EVERY_RIGHT
+                        };
+                        paired.push(Paired { certificate, name, rights });
                     }
                 }
                 paired.len()

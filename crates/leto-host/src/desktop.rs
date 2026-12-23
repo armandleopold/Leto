@@ -304,8 +304,8 @@ pub fn computer_name() -> String {
 }
 
 /// The options of a host that is someone's PC: what it keeps is in
-/// `folder`, a paired device may do everything a host of Leto does, and
-/// only the device that asks is forgotten. It offers the apps of `starts`.
+/// `folder`, a paired device may do what the owner of the PC lets it do,
+/// everything at first, and only the device that asks is forgotten. It offers the apps of `starts`.
 pub fn options(
     folder: &Path,
     sharing: &Sharing,
@@ -328,6 +328,7 @@ pub fn options(
         encrypt_rtsp: true,
         encrypt_video: true,
         permissions: None,
+        rights_by_device: true,
         // The microphone is asked for on Leto's API, like the camera, and
         // not inside the stream: see `Received`.
         microphone: false,

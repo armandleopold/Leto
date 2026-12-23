@@ -158,8 +158,8 @@ pub enum Error {
     #[error("another app is running on the PC")]
     OtherAppRunning,
     #[error(
-        "the PC does not let this device {0}: allow \"{name}\" for it on Apollo's PIN page, \
-         under Device Management",
+        "the PC does not let this device {0}: its owner can allow it on the PC, on this \
+         device's card in Leto, or as \"{name}\" on Apollo's PIN page",
         name = .0.apollo_name()
     )]
     NotAllowed(Permission),
@@ -194,6 +194,9 @@ pub enum Error {
 }
 
 /// Something the owner of a PC allows or refuses device by device.
+///
+/// Leto's own host does it, on the card of each device: one may only list
+/// the apps and watch until the owner lets it do more.
 ///
 /// Apollo does it: the first device paired with it may do everything, and
 /// every device paired after that may only list the apps and watch, until the
@@ -1174,7 +1177,8 @@ impl Client {
 
     /// The way to the clipboard of a paired host, once it is known to share
     /// it with this device for `wanted`: Apollo says what each device may do,
-    /// Leto's own host shares it with every one, Sunshine has none.
+    /// and so does Leto's own host, which shared it with every one in
+    /// earlier versions. Sunshine has none.
     fn clipboard_way(&self, id: &HostId, wanted: Permission) -> Result<(Transport, String), Error> {
         let handle = self.handle(id)?;
         if !handle.is_paired()? {
