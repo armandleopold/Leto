@@ -11,14 +11,17 @@ use std::{
     fmt,
     io::{self, BufRead as _, BufReader, Read as _, Write as _},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use leto_core::{invite::Invitation, model::Pin};
-use leto_system::pipe::{self, Connection, Listener};
+use leto_system::{
+    networks::{self, Network},
+    pipe::{self, Connection, Listener},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -75,6 +78,9 @@ pub enum Ask {
     TakeApps,
     /// The cover of the app `id`.
     AppCover { id: u32 },
+    /// Windows is to count the public network `id` as private: see
+    /// `Running::unreached`.
+    MakePrivate { id: String },
 }
 
 /// `apps::Cover`, with its picture in base64.
@@ -129,6 +135,9 @@ impl fmt::Debug for Ask {
             Self::RemoveApp { id } => formatter.debug_struct("RemoveApp").field("id", id).finish(),
             Self::TakeApps => formatter.write_str("TakeApps"),
             Self::AppCover { id } => formatter.debug_struct("AppCover").field("id", id).finish(),
+            Self::MakePrivate { id } => {
+                formatter.debug_struct("MakePrivate").field("id", id).finish()
+            }
         }
     }
 }
@@ -175,6 +184,27 @@ pub struct Running {
     /// version, which has no list to change.
     #[serde(default)]
     pub apps: Option<Box<Apps>>,
+    /// Where devices do not reach it. `None` when they do everywhere, and
+    /// from a host that does not say: only the service does, which has the
+    /// firewall keep them out.
+    #[serde(default)]
+    pub unreached: Option<Box<Unreached>>,
+}
+
+/// Where devices do not reach a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unreached {
+    /// The networks this PC is on that Windows counts as public.
+    pub public: Vec<PublicNetwork>,
+}
+
+/// A network Windows counts as public.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicNetwork {
+    /// What Windows knows it by.
+    pub id: String,
+    /// The name the person knows it by.
+    pub name: String,
 }
 
 /// The list of apps of a host, for its owner.
@@ -203,6 +233,7 @@ impl Running {
                 list: shared.apps().sheets(),
                 beside_apollo: shared.apps().beside_apollo(),
             })),
+            unreached: None,
         }
     }
 }
@@ -226,7 +257,7 @@ struct Invited {
 
 /// A host as it answers through the link, from its start.
 #[derive(Default)]
-pub struct Served(Mutex<Serving>, Word);
+pub struct Served(Mutex<Serving>, Word, Mutex<Vec<PublicNetwork>>);
 
 #[derive(Default)]
 enum Serving {
@@ -245,6 +276,41 @@ impl Served {
     /// The host streams this PC.
     pub fn running(&self, shared: Shared) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Serving::Running(Arc::new(shared));
+    }
+
+    /// The networks this PC is on that count as public.
+    pub fn on_public(&self, networks: Vec<Network>) {
+        *self.public() = networks
+            .into_iter()
+            .map(|network| PublicNetwork { id: network.id, name: network.name })
+            .collect();
+    }
+
+    fn public(&self) -> MutexGuard<'_, Vec<PublicNetwork>> {
+        self.2.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has Windows count one of those as private, and no other network.
+    fn make_private(&self, id: &str) -> bool {
+        let Some(asked) = self.public().iter().find(|network| network.id == id).cloned() else {
+            return false;
+        };
+        match networks::make_private(id) {
+            Ok(made) => {
+                if made {
+                    log::info!(
+                        "the network \u{201c}{}\u{201d} is private now, as asked",
+                        asked.name
+                    );
+                }
+                self.public().retain(|network| network.id != id);
+                made
+            }
+            Err(error) => {
+                log::warn!("Windows does not make the network private: {error}");
+                false
+            }
+        }
     }
 
     /// What the app says of updates.
@@ -271,7 +337,11 @@ impl Served {
         let shared = self.shared();
         let done = |done: bool| to_line(&Done { done });
         match (ask, shared) {
-            (Ask::Status, Some(shared)) => to_line(&Status::Running(Running::of(&shared))),
+            (Ask::Status, Some(shared)) => {
+                let public = self.public().clone();
+                let unreached = (!public.is_empty()).then(|| Box::new(Unreached { public }));
+                to_line(&Status::Running(Running { unreached, ..Running::of(&shared) }))
+            }
             (Ask::Status, None) => {
                 let status = match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
                     Serving::Failed(why) => Status::Failed { why: why.clone() },
@@ -328,6 +398,7 @@ impl Served {
             (Ask::PutApp { .. } | Ask::RemoveApp { .. } | Ask::TakeApps, None) => {
                 to_line(&Answered::<u32>::Err("This PC is not streamed yet.".to_owned()))
             }
+            (Ask::MakePrivate { id }, _) => done(self.make_private(&id)),
             (Ask::AppCover { .. }, None) => to_line(&None::<String>),
             // Nothing to change before the host runs.
             (_, None) => done(false),
@@ -480,6 +551,16 @@ impl Link {
         self.ask::<Done>(&Ask::EndStream { key: key.to_owned() }).map(drop)
     }
 
+    /// Has Windows count the public network known as `id` as private. Returns
+    /// whether it does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn make_private(&self, id: &str) -> io::Result<bool> {
+        Ok(self.ask::<Done>(&Ask::MakePrivate { id: id.to_owned() })?.done)
+    }
+
     /// Lets one device pair by the QR code that holds the answer.
     ///
     /// # Errors
@@ -603,6 +684,7 @@ mod tests {
             Ask::RemoveApp { id: 7 },
             Ask::TakeApps,
             Ask::AppCover { id: 7 },
+            Ask::MakePrivate { id: "{12}".to_owned() },
         ];
         for ask in asks {
             let line = to_line(&ask);
@@ -647,10 +729,22 @@ mod tests {
                 }],
                 beside_apollo: true,
             })),
+            unreached: Some(Box::new(Unreached {
+                public: vec![PublicNetwork { id: "{12}".to_owned(), name: "Livebox".to_owned() }],
+            })),
         });
         for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {
             assert_eq!(serde_json::from_str::<Status>(&to_line(&status)).expect("read"), status);
         }
+    }
+
+    #[test]
+    fn only_a_network_the_app_was_told_of_is_made_private() {
+        let served = Served::default();
+        served.on_public(vec![Network { id: "{12}".to_owned(), name: "Livebox".to_owned() }]);
+        let answer = served.answer(Ask::MakePrivate { id: "{34}".to_owned() });
+        assert_eq!(answer, to_line(&Done { done: false }));
+        assert_eq!(served.public().len(), 1);
     }
 
     #[test]

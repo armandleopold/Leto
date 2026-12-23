@@ -39,7 +39,7 @@ use leto_host::{
     apps::Edit,
     desktop::{self, Shared, Sharing},
     invite::{LASTS, main_address},
-    link::{Running, Status},
+    link::{PublicNetwork, Running, Status},
     received::Report,
     rights::{EVERY_RIGHT, RIGHTS},
     server::{Asking, Outcome, PairedDevice},
@@ -1130,6 +1130,9 @@ fn seen_apart(
         Seen::Status(Status::Running(now)) => {
             ui.add_space(6.0);
             let asked = running(ui, &now, address, gamepads, !shown && now.asking.is_some());
+            if let Some(id) = now.unreached.and_then(|networks| unreached(ui, &networks.public)) {
+                apart.make_private(id);
+            }
             let said = if cfg!(windows) {
                 "Started with Windows: devices reach this PC even before anyone signs in. Leto \
                  has to be open on this PC for a new device to pair."
@@ -1177,6 +1180,29 @@ fn seen_apart(
         }
     }
     false
+}
+
+/// Says why devices on the `public` networks do not reach this PC, and what
+/// to do. Returns the one the person makes private.
+fn unreached(ui: &mut Ui, public: &[PublicNetwork]) -> Option<String> {
+    let mut asked = None;
+    for network in public {
+        ui.add_space(6.0);
+        problem(
+            ui,
+            &format!(
+                "Devices on the network \u{201c}{}\u{201d} cannot reach this PC: Windows counts it as \
+                 public, as in a caf\u{e9} or a hotel, and Leto stays closed there.",
+                network.name
+            ),
+        );
+        ui.add(egui::Label::new(widgets::dim("At home, make it private.")).wrap());
+        ui.add_space(4.0);
+        if widgets::quiet_button(ui, "Make it private").clicked() {
+            asked = Some(network.id.clone());
+        }
+    }
+    asked
 }
 
 /// What a PC that is streamed says of itself. `waits` says that a device

@@ -1532,7 +1532,8 @@ program do it as one (`leto_system::elevate::run_as_administrator`), with
 - takes over the host of the app the first time, its certificate, its key
   and its devices, in `C:\ProgramData\Leto\host`, which only the system
   and the administrators reach: the same PC to every device;
-- lets that program through Windows' firewall, and sets the service up to
+- lets that program through Windows' firewall on private networks and those of
+  a company, not on public ones, and sets the service up to
   start with Windows, as the system, and to be started again when it fails
   (`leto_system::service`).
 
@@ -1550,6 +1551,15 @@ refused, it follows the screen Windows shows at that moment
 paired with this PC can therefore answer Windows when it asks for an
 administrator, as with Apollo: only devices of people trusted with the PC
 are to be paired.
+
+The host looks at the networks of the PC every three seconds
+(`leto_system::networks`). Windows mostly counts a tunnel of WireGuard as
+public, so a rule apart, "Leto (WireGuard)", is for the cards of WireGuard's
+driver alone and follows them as tunnels open, close or change. It also
+replaces the rule an earlier version made, which was for every network. On a
+public network that leads somewhere, "This PC" says that devices cannot reach
+the PC, and offers to make that network private, which the service does. The
+tunnels of other programs only pass where their network is private.
 
 The app is then only the window of that host. It asks the host how it goes
 a few times a second, through a named pipe (`leto_host::link`,
