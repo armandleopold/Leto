@@ -231,7 +231,10 @@ kbit/s.
 ### Camera packets
 
 UDP from client to host, to the port of the answer (the base port + 13 by
-default), at most 1400 bytes each. Numbers are little endian.
+default). A host takes at most 1400 bytes each; a client makes at most 1200,
+so that they cross a tunnel in one piece: WireGuard carries 1420 bytes with
+the 28 of IP and UDP, less on some networks, and the tunnel inside Leto cuts
+nothing up. Numbers are little endian.
 
 | Offset | Size | Field | Value |
 |---|---|---|---|

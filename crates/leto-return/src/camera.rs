@@ -37,18 +37,25 @@ use aes_gcm::{
 /// What marks a packet as one of the camera's.
 pub const PACKET_TYPE: u8 = 0x62;
 
-/// The largest packet, header and seal included: what crosses an ordinary
-/// network in one piece.
+/// The largest packet a host takes, header and seal included.
 pub const MAX_PACKET: usize = 1400;
+
+/// The largest packet a client makes, header and seal included.
+///
+/// With the 28 bytes of IP and UDP it fits a tunnel that carries 1280 bytes
+/// at once, the least a network may. Clients used to fill [`MAX_PACKET`]:
+/// that is 1428 bytes with those headers, and WireGuard carries 1420. Leto's
+/// own tunnel cuts nothing up, so no key frame ever crossed it.
+pub const LARGEST_SENT: usize = 1200;
 
 const HEADER: usize = 16;
 const SEAL: usize = 16;
 
 /// The most of a picture that one packet carries.
-pub const MAX_PIECE: usize = MAX_PACKET - HEADER - SEAL;
+pub const MAX_PIECE: usize = LARGEST_SENT - HEADER - SEAL;
 
 /// The most pieces a picture is cut into, which allows key frames of more
-/// than five megabytes: far beyond what a camera makes.
+/// than four megabytes: far beyond what a camera makes.
 pub const MAX_PIECES: usize = 4096;
 
 /// How many times a second the clock of the pictures ticks.
@@ -175,7 +182,7 @@ impl Packer {
             key_id: key.id,
             sequence: 0,
             next: Some(0),
-            packet: Vec::with_capacity(MAX_PACKET),
+            packet: Vec::with_capacity(LARGEST_SENT),
         }
     }
 
@@ -432,7 +439,7 @@ mod tests {
             let timestamp = number as u32 * 3000;
             let packets = packets(&mut packer, timestamp, number == 0, &sent);
             assert_eq!(packets.len(), size.div_ceil(MAX_PIECE));
-            assert!(packets.iter().all(|packet| packet.len() <= MAX_PACKET));
+            assert!(packets.iter().all(|packet| packet.len() <= LARGEST_SENT));
 
             let (last, first) = packets.split_last().expect("a picture has a packet");
             for packet in first {
@@ -481,7 +488,7 @@ mod tests {
 
         // One bit, anywhere: in what the packet says about itself, in the
         // piece or in the seal.
-        for at in [0, 3, 5, 9, 12, 14, HEADER, HEADER + 700, MAX_PACKET - 1] {
+        for at in [0, 3, 5, 9, 12, 14, HEADER, HEADER + 700, LARGEST_SENT - 1] {
             let mut assembler = Assembler::new(&key());
             let mut changed = packets[0].clone();
             changed[at] ^= 1;

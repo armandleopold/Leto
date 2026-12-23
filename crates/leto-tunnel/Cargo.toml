@@ -34,3 +34,7 @@ smoltcp = { version = "0.14", default-features = false, features = [
 # A receive buffer large enough for a burst of pictures.
 socket2 = "0.6"
 thiserror = "2"
+
+[dev-dependencies]
+# The packets of a camera, which have to fit a tunnel.
+leto-return = { workspace = true }
