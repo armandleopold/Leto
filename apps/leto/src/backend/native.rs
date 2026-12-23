@@ -12,7 +12,7 @@ use std::{
 
 use leto_client::{
     CameraSettings, Client, Service, Shell, StreamSettings,
-    engine::{self, Codecs, Decodable, ImageFile},
+    engine::{self, Codecs, Decodable, FULL_COLOUR_PIXEL_RATE, ImageFile, full_colour_keeps_pace},
     input::Input,
     service::{explain, sentence},
 };
@@ -846,6 +846,26 @@ impl Backend {
             choices.hdr = choices.hdr.shared_with(leto_media::decodable_in_ten_bits());
             if choices.hdr == Codecs::NONE {
                 log::info!("HDR is not asked for: the graphics card here decodes no ten bits");
+            }
+        }
+        if let Request::Play { screen, choices, .. } = &mut request
+            && choices.full_colour
+        {
+            let asked = StreamSettings::chosen(*screen, *choices);
+            choices.full_colour = full_colour_keeps_pace(
+                asked.width,
+                asked.height,
+                asked.fps,
+                FULL_COLOUR_PIXEL_RATE,
+            );
+            if !choices.full_colour {
+                log::info!(
+                    "a colour for every pixel (4:4:4) is not asked for: {} by {} at {} pictures a \
+                     second may be more than the graphics card here decodes in time that way",
+                    asked.width,
+                    asked.height,
+                    asked.fps
+                );
             }
         }
         if let Request::Play { screen, choices, .. } = &mut request

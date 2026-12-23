@@ -587,6 +587,29 @@ pub const fn full_colour_fits(codec: Codec, width: u32, height: u32) -> bool {
     width <= most_across && down <= most_down && width as u64 * down <= most_pixels
 }
 
+/// The most pixels a second this device is asked to decode in full colour,
+/// where there is a limit: on Windows on Arm, as many as 3840 by 2160 at 60
+/// pictures a second.
+///
+/// A picture in full colour goes as one twice as high, which counts whole
+/// here. The limit is a careful guess, measured on no device: the decoders
+/// of the Snapdragon X are made for 2160p at that pace, and a stream of
+/// 3840 by 1080 at 120 pictures a second in full colour asks twice as much.
+/// Ordinary pictures that keep the pace are better than sharper ones that
+/// come late.
+pub const FULL_COLOUR_PIXEL_RATE: Option<u64> =
+    if cfg!(all(windows, target_arch = "aarch64")) { Some(3840 * 2160 * 60) } else { None };
+
+/// Whether pictures of `width` by `height` in full colour, `fps` times a
+/// second, stay within `most` pixels a second to decode, as
+/// [`FULL_COLOUR_PIXEL_RATE`] says it.
+pub const fn full_colour_keeps_pace(width: u32, height: u32, fps: u32, most: Option<u64>) -> bool {
+    match most {
+        Some(most) => width as u64 * (height as u64 * 2) * fps as u64 <= most,
+        None => true,
+    }
+}
+
 /// The camera a PC takes from the device that watches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameraOffer {
@@ -718,6 +741,23 @@ mod tests {
     fn there_and_back<T: Serialize + for<'de> Deserialize<'de>>(value: &T) -> T {
         let text = serde_json::to_string(value).expect("these types have no map keys to refuse");
         serde_json::from_str(&text).expect("what was just written reads back")
+    }
+
+    #[test]
+    fn full_colour_stays_within_what_a_device_decodes_in_time() {
+        let most = Some(3840 * 2160 * 60);
+        // Twice 1080 lines at 120 is just as many, and one more picture a
+        // second or two more lines too many.
+        assert!(full_colour_keeps_pace(1920, 1080, 120, most));
+        assert!(!full_colour_keeps_pace(1920, 1080, 121, most));
+        assert!(!full_colour_keeps_pace(1920, 1082, 120, most));
+        // Two such screens side by side, at 60 and at 120.
+        assert!(full_colour_keeps_pace(3840, 1080, 60, most));
+        assert!(!full_colour_keeps_pace(3840, 1080, 120, most));
+        // Without a limit, everything.
+        assert!(full_colour_keeps_pace(7680, 4320, 240, None));
+        let limited = cfg!(all(windows, target_arch = "aarch64"));
+        assert_eq!(FULL_COLOUR_PIXEL_RATE.is_some(), limited);
     }
 
     #[test]

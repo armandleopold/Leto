@@ -16,7 +16,7 @@ const PACES: [u32; 13] = [30, 50, 60, 75, 90, 100, 120, 144, 165, 170, 180, 200,
 
 /// The pace a screen that reports `hz` is sold with.
 #[cfg_attr(not(any(windows, target_os = "android")), allow(dead_code))]
-fn pace(hz: u32) -> u32 {
+pub(crate) fn pace(hz: u32) -> u32 {
     if PACES.contains(&(hz + 1)) { hz + 1 } else { hz }
 }
 

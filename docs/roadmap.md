@@ -76,6 +76,11 @@ Progress:
   buttons and wheel, gamepad
   buttons, silence in the background and statistics. Leto keeps them. See
   [architecture.md](architecture.md#a-stream).
+- Done: a stream across several external screens as one ("Span all external
+  screens", off by default), on Windows, for graphics cards whose driver does
+  not make one screen of them. Tested with made-up layouts, never yet on real
+  external screens. See
+  [architecture.md](architecture.md#a-stream-across-several-screens).
 - Done: a colour for every pixel ("Full colour (4:4:4)", on by default), for
   sharp coloured text, from Leto's own host to the desktop app. Seen
   in AV1 between two real PCs. See

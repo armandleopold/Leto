@@ -213,6 +213,8 @@ the screen's size, so 125 for a laptop that draws text at 125 % made a
 the PC's new screen is the PC's setting, which Windows keeps for that screen.
 A screen the owner set for the device on Apollo's side wins. Sunshine ignores the question and shows its own screen. A browser says
 its screen's size but not its pace: it gets 60, lying down.
+"Span all external screens" makes the stream for several screens at once: see
+[A stream across several screens](#a-stream-across-several-screens).
 
 Those are the defaults, and the settings change them, after Moonlight's
 (`settings.rs`, drawn by `ui/settings.rs` behind the cog on the list of PCs).
@@ -456,6 +458,56 @@ three times at most.
 
 The statistics show the rate, the most it may reach and the link.
 
+### A stream across several screens
+
+Some graphics drivers make one wide screen of two, as Intel's Collage does.
+Qualcomm's has no such thing: a Snapdragon laptop with two external screens
+has two screens side by side, and full screen, in winit as in Windows, is the
+whole of one. "Span all external screens" (Picture, on Windows only, off by
+default) has a stream open without borders over all of them.
+
+- **Which screens.** Every active one but the laptop's own panel, which
+  Windows tells by how it is connected (`QueryDisplayConfig`). A PC without a
+  panel uses all of its screens. Two that show the same thing are one.
+- **Which rectangle.** The one around them, in physical pixels, below zero
+  for a screen left of the main one or above it. They have to fill it: with a
+  gap, a step or different heights, the stream fills one screen as usual, and
+  the settings, the stream's bar and the log say why. With fewer than two,
+  nothing changes at all. This is worked out by plain functions of
+  `leto_system::span`, tested without a screen.
+- **What the PC is asked for.** That size, at the pace of the slowest of the
+  screens, from the first request. A size or a frame rate chosen by hand comes
+  first, and "Scale" applies as to one screen. HDR is asked for only if every
+  one of the screens shows it. The protocol is the usual one, so any host
+  will do. A rectangle wider than 4096 pixels, as two screens of 2560 make, is
+  asked for smaller in the same shape, as a screen that large is: it is not
+  drawn pixel for pixel.
+- **The window.** `leto_system::span::Held` puts it there itself, behind
+  egui's back. As long as it is held, it listens to the window before winit:
+  whatever moves or resizes it is given the same rectangle, since winit
+  changes the size of a window whose scale changes, as one across two screens
+  of different scales may. Its inside is the whole of it: winit otherwise
+  moves the inside of a window without a frame one pixel down, for its shadow.
+  Windows 11 is asked for no round corners and no border. While it has the
+  keyboard it is above every window, so that no taskbar covers it.
+- **Full screen, for the rest of the app.** `window::fills_screen` says yes,
+  so the shortcuts, the bar, the edges and the buttons behave as in full
+  screen. Ctrl+Alt+Shift+X, the button of the bar and the end of the stream
+  give the window its place, its size and its maximized state back, and so
+  does F11 while a stream connects. Once connected, F11 is the PC's, as every
+  key is.
+- **Screens that change.** They are looked at twice a second, and as soon as
+  Windows says that they changed. If they still make a rectangle, as when
+  another becomes the main one, the window goes along. If one is unplugged,
+  the window fills one screen that is left, with the whole picture in it. The
+  stream is not started again, and keeps its size: the bar says so.
+  Ctrl+Alt+Shift+X twice fills all the screens again once they are back.
+
+The switch comes before "Full screen when a stream starts": with both screens
+there, a stream opens over them even when that one is off. None of this has
+been run on real external screens yet. The pipeline holds a window on a
+rectangle of the one screen its Windows runners have.
+
 ### A colour for every pixel
 
 A video carries a brightness for every pixel, but one colour for every four
@@ -481,6 +533,13 @@ as ever; the shader that draws it puts each colour back on its pixel.
 - It takes twice the pixels to encode and decode, so there is a limit to the
   size (`leto_core::engine::full_colour_fits`), much lower in H.264 than in
   H.265 and AV1. A client whose card does not decode that size does not ask.
+- Windows on Arm has a limit to the pace too
+  (`leto_core::engine::FULL_COLOUR_PIXEL_RATE`): no more pixels a second than
+  3840 × 2160 at 60, the doubled height counted. 1920 × 1080 at 120 is just
+  within it, 3840 × 1080 at 120 is twice that and comes in 4:2:0, and the log
+  says so. It is a careful guess, measured on no device yet. `leto-cli play
+  --full-colour` does not heed it, which is how to measure. Elsewhere there is
+  none.
 - An automatic bit rate is half as high again, from a PC that sends it. The
   others are asked for the ordinary one.
 - The browser and Android do not have it yet.
