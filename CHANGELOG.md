@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.7](https://github.com/armandleopold/Leto/compare/v0.2.6...v0.2.7) (2026-12-23)
+
+
+### Bug fixes
+
+* keep the stream when this device changes network ([#180](https://github.com/armandleopold/Leto/issues/180)) ([71f525a](https://github.com/armandleopold/Leto/commit/71f525a813de6e6098377e850cff27dd9c8dcc2a))
+* lock the keys of the host and the bridge on Windows ([#179](https://github.com/armandleopold/Leto/issues/179)) ([87c3a8f](https://github.com/armandleopold/Leto/commit/87c3a8f682e05f5ca2f174522b319fe3efe09278))
+
 ## [0.2.6](https://github.com/armandleopold/Leto/compare/v0.2.5...v0.2.6) (2026-12-23)
 
 
