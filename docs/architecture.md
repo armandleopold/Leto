@@ -1257,6 +1257,10 @@ pairs with as with a Sunshine. It is made of these parts.
   PIN is waited for keeps its place. The host stops once every connection is
   over. The control port of a stream only listens to who opens the
   connection with the secret of that stream.
+- A packet of the control connection is taken once, when it is encrypted. The
+  numbers of those that came go with the key of the stream and not with the
+  connection, and only a packet that opened counts. One may come up to 65,536
+  numbers late, as the channels of ENet overtake each other.
 - The screen is `leto_media::ScreenStream`, on Windows. Windows hands over
   each picture of the main screen as the graphics card shows it (DXGI
   desktop duplication, `screen/windows/capture.rs`), the card draws it as
