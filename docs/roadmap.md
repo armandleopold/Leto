@@ -303,8 +303,8 @@ Progress:
   [architecture.md](architecture.md#a-pc-shared-by-leto-itself).
 - Done: Leto's own host takes the camera and the microphone of a device, as
   the companion does and with the same code (`leto_host::received`): on
-  Leto's API, thirteen ports above its own, from every paired device. The
-  camera goes to OBS's virtual camera and the microphone to a virtual
+  Leto's API, thirteen ports above its own, from the paired devices that may.
+  The camera goes to OBS's virtual camera and the microphone to a virtual
   cable, whether the host runs in the app or in Leto's service, and "This
   PC" shows both. The output chosen for the microphone is kept beside the
   host, for the service to use before the app is opened. Checked in the
@@ -328,6 +328,11 @@ Progress:
   PC's network card, so that they can wake it with no Apollo there. A
   device learns it the first time it reaches that host. Never run on
   Windows yet.
+- Done: what each device may do on Leto's own host, chosen on the device's
+  page: list the apps, watch, start apps, write and read the clipboard, send
+  files, share its microphone, share its camera, gamepad, mouse, keyboard.
+  Every device has all of it at first. What is taken away stops at once,
+  during a stream too. Checked in the container: never run on Windows yet.
 - Done: a PC with no screen gets one of the device's size for the stream,
   through the SudoVDA driver. Before, such a PC streamed
   black unless an Apollo had just made a screen there. Run with the real

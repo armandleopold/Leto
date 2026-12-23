@@ -20,7 +20,8 @@ use leto_host::{
     apps::{Cover, Edit, Runs},
     desktop::{Shared, Sharing},
     link::{self, Link, Served, Status},
-    server::{Card, Tune},
+    rights::EVERY_RIGHT,
+    server::{Card, Tune, permission},
 };
 use leto_system::pipe::Listener;
 
@@ -182,6 +183,12 @@ fn the_app_pairs_renames_and_forgets_a_device_of_a_host_apart_from_it() {
     // Renamed, then forgotten.
     assert!(link.rename(&key, "Bureau").unwrap());
     assert_eq!(running(&link).devices[0].name, "Bureau");
+    // What it may do, chosen in the app.
+    let rights = || running(&link).devices[0].rights;
+    assert_eq!(rights(), Some(EVERY_RIGHT));
+    assert!(link.allow(&key, permission::CAMERA, false).unwrap());
+    assert_eq!(rights(), Some(EVERY_RIGHT & !permission::CAMERA));
+    assert!(!link.allow("ab12", permission::CAMERA, false).unwrap(), "no such device");
     link.end_stream(&key).unwrap();
     assert!(link.forget(&key).unwrap());
     assert!(running(&link).devices.is_empty());

@@ -55,6 +55,7 @@ enum Order {
     TypePin { number: u64, pin: Pin, name: String, taken: Sender<bool> },
     Refuse { number: u64 },
     Rename { key: String, name: String },
+    Allow { key: String, right: u32, allowed: bool },
     Forget { key: String },
     EndStream { key: String },
     Invite { told: Sender<Answer> },
@@ -135,6 +136,10 @@ impl Apart {
 
     pub fn rename(&self, key: &str, name: &str) {
         self.order(Order::Rename { key: key.to_owned(), name: name.to_owned() });
+    }
+
+    pub fn allow(&self, key: &str, right: u32, allowed: bool) {
+        self.order(Order::Allow { key: key.to_owned(), right, allowed });
     }
 
     pub fn forget(&self, key: &str) {
@@ -249,6 +254,7 @@ fn hand(link: &Link, order: Order) {
         }
         Order::Refuse { number } => link.refuse(number).map(drop),
         Order::Rename { key, name } => link.rename(&key, &name).map(drop),
+        Order::Allow { key, right, allowed } => link.allow(&key, right, allowed).map(drop),
         Order::Forget { key } => link.forget(&key).map(drop),
         Order::EndStream { key } => link.end_stream(&key),
         Order::Invite { told } => {

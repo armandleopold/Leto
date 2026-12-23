@@ -346,6 +346,21 @@ impl Cameras {
         }
     }
 
+    /// `device` may no longer send its `camera`, or its `microphone`: what it
+    /// sends of them now ends.
+    pub(crate) fn cut(&self, device: &[u8], camera: bool, microphone: bool) {
+        let mut state = self.state();
+        if camera && state.receiving.as_ref().is_some_and(|sent| sent.device == device) {
+            state.receiving = None;
+            state.seen = None;
+            state.report.open = false;
+        }
+        if microphone && state.hearing.as_ref().is_some_and(|sent| sent.device == device) {
+            state.hearing = None;
+            state.voice.open = false;
+        }
+    }
+
     /// Takes the packets of the camera until `stop` is set and
     /// [`Self::wake`] was called.
     ///
@@ -471,9 +486,8 @@ struct Request {
 pub enum Access {
     /// Not a device the host is paired with.
     Stranger,
-    /// A paired device, which the owner of the PC lets send its camera, its
-    /// microphone and files, or not.
-    Paired { camera: bool },
+    /// A paired device, and which of these the owner of the PC lets it send.
+    Paired { camera: bool, microphone: bool, files: bool },
 }
 
 /// Answers one connection to Leto's API, for a host that takes a camera, or
@@ -504,8 +518,8 @@ pub fn handle(
     }
     let device =
         stream.conn.peer_certificates().and_then(|chain| chain.first()).map(|c| c.to_vec());
-    let allowed = match device.as_deref().map(access) {
-        Some(Access::Paired { camera }) => camera,
+    let (camera, microphone, may_send_files) = match device.as_deref().map(access) {
+        Some(Access::Paired { camera, microphone, files }) => (camera, microphone, files),
         Some(Access::Stranger) | None => {
             write_response(&mut stream, 401, &[]);
             stream.conn.send_close_notify();
@@ -519,7 +533,7 @@ pub fn handle(
         // arrives.
         let arrived = start.len() as u64;
         let mut counted = Counted { inner: &mut stream, read: 0 };
-        let answer = put_file(files, &device, allowed, &head, start, &mut counted);
+        let answer = put_file(files, &device, may_send_files, &head, start, &mut counted);
         // A file refused before it was read is still on its way. Its bytes
         // are read, up to a bound, so that closing with them unread does not
         // reset the connection before the device has read the refusal.
@@ -528,7 +542,9 @@ pub fn handle(
         answer
     } else {
         match read_body(&mut stream, head, start) {
-            Some(request) => answer(cameras, files.is_some(), &device, allowed, &request),
+            Some(request) => {
+                answer(cameras, files.is_some(), &device, (camera, microphone), &request)
+            }
             None => return,
         }
     };
@@ -576,11 +592,13 @@ fn put_file(
     }
 }
 
+/// Answers a request that is not a file. `may_send` is whether `device` may
+/// send its camera, and its microphone.
 fn answer(
     cameras: Option<&Cameras>,
     takes_files: bool,
     device: &[u8],
-    allowed: bool,
+    may_send: (bool, bool),
     request: &Request,
 ) -> (u16, Vec<u8>) {
     match (request.method.as_str(), request.path.as_str()) {
@@ -596,7 +614,7 @@ fn answer(
             let Ok(ask) = serde_json::from_slice::<Ask>(&request.body) else {
                 return (400, Vec::new());
             };
-            if (ask.camera.is_some() || ask.microphone) && !allowed {
+            if (ask.camera.is_some() && !may_send.0) || (ask.microphone && !may_send.1) {
                 return (403, Vec::new());
             }
             let Some(cameras) = cameras else {

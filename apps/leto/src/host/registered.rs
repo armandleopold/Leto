@@ -172,30 +172,37 @@ impl Known {
 
     /// What it may do, in a few words, for its card.
     pub fn may(&self) -> String {
-        let every = RIGHTS.iter().flat_map(|(_, rights)| rights.iter());
-        if every.clone().all(|right| right.held_by(self.permissions)) {
-            return "May do everything".to_owned();
-        }
-        let [(_, apps), _, (_, input)] = RIGHTS;
-        // The last of the apps' rights it holds says the most.
-        let apps = match apps.iter().rposition(|right| right.held_by(self.permissions)) {
-            Some(2) => "Starts apps",
-            Some(1) => "Watches",
-            Some(_) => "Lists the apps",
-            None => "No stream",
-        };
-        let held: Vec<String> = input
-            .iter()
-            .filter(|right| right.held_by(self.permissions))
-            .map(|right| right.name.to_lowercase())
-            .collect();
-        let input = match held.len() {
-            0 => "no input".to_owned(),
-            count if count == input.len() => "every input".to_owned(),
-            _ => held.join(", "),
-        };
-        format!("{apps} \u{b7} {input}")
+        may(&RIGHTS, self.permissions)
     }
+}
+
+/// What a device with these `permissions` may do of `groups`, in a few
+/// words, for its card. The first group is about apps, the last about input.
+pub(super) fn may(groups: &[(&str, &'static [Right])], permissions: u32) -> String {
+    let mut every = groups.iter().flat_map(|(_, rights)| rights.iter());
+    if every.all(|right| right.held_by(permissions)) {
+        return "May do everything".to_owned();
+    }
+    let of = |group: Option<&(&str, &'static [Right])>| group.map_or(&[][..], |(_, of)| *of);
+    let (apps, input) = (of(groups.first()), of(groups.last()));
+    // The last of the apps' rights it holds says the most.
+    let apps = match apps.iter().rposition(|right| right.held_by(permissions)) {
+        Some(2) => "Starts apps",
+        Some(1) => "Watches",
+        Some(_) => "Lists the apps",
+        None => "No stream",
+    };
+    let held: Vec<String> = input
+        .iter()
+        .filter(|right| right.held_by(permissions))
+        .map(|right| right.name.to_lowercase())
+        .collect();
+    let input = match held.len() {
+        0 => "no input".to_owned(),
+        count if count == input.len() => "every input".to_owned(),
+        _ => held.join(", "),
+    };
+    format!("{apps} \u{b7} {input}")
 }
 
 /// The devices of Apollo, for as long as this PC is shared beside it.
@@ -310,11 +317,11 @@ impl Registered {
         }
 
         card(ui, "What it may do", |ui| {
-            if let Some(permissions) = rights(ui, known.permissions, client.is_some())
+            if let Some(right) = rights(ui, &RIGHTS, known.permissions, client.is_some())
                 && let Some(client) = &client
             {
                 let mut allowed = client.clone();
-                allowed.permissions = permissions;
+                allowed.permissions = known.permissions ^ right.bit;
                 ask = Some(Ask::Update(allowed));
             }
             ui.add_space(2.0);
@@ -580,11 +587,16 @@ fn icon_choice(ui: &mut Ui, icon: ClientIcon, chosen: bool) -> bool {
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// What a device may do, a group to a line. With `changes`, a press on one
-/// gives or takes it: the permissions that result are returned.
-fn rights(ui: &mut Ui, permissions: u32, changes: bool) -> Option<u32> {
+/// What a device may do of `groups`, a group to a line. With `changes`, a
+/// press on one gives or takes it: the one pressed is returned.
+pub(super) fn rights(
+    ui: &mut Ui,
+    groups: &[(&str, &'static [Right])],
+    permissions: u32,
+    changes: bool,
+) -> Option<Right> {
     let mut changed = None;
-    for (group, of_group) in RIGHTS {
+    for (group, of_group) in groups {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let (place, _) = ui.allocate_exact_size(vec2(72.0, 26.0), Sense::hover());
@@ -595,9 +607,9 @@ fn rights(ui: &mut Ui, permissions: u32, changes: bool) -> Option<u32> {
                 egui::FontId::proportional(theme::SMALL),
                 theme::dim(),
             );
-            for right in of_group {
-                if chip(ui, right, permissions, changes) {
-                    changed = Some(permissions ^ right.bit);
+            for right in *of_group {
+                if chip(ui, groups, right, permissions, changes) {
+                    changed = Some(*right);
                 }
             }
         });
@@ -607,7 +619,13 @@ fn rights(ui: &mut Ui, permissions: u32, changes: bool) -> Option<u32> {
 
 /// One thing a device may do: lit when it may. Returns whether it was
 /// pressed to change it.
-fn chip(ui: &mut Ui, right: &Right, permissions: u32, changes: bool) -> bool {
+fn chip(
+    ui: &mut Ui,
+    groups: &[(&str, &'static [Right])],
+    right: &Right,
+    permissions: u32,
+    changes: bool,
+) -> bool {
     let held = right.held_by(permissions);
     // One that comes with another cannot be taken away alone.
     let brought = right.brought_to(permissions);
@@ -627,7 +645,7 @@ fn chip(ui: &mut Ui, right: &Right, permissions: u32, changes: bool) -> bool {
     if pressed {
         response = response.on_hover_cursor(CursorIcon::PointingHand);
     } else if brought && changes {
-        let with = RIGHTS
+        let with = groups
             .iter()
             .flat_map(|(_, rights)| rights.iter())
             .find(|other| other.bit & right.comes_with & permissions != 0)

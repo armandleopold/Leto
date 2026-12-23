@@ -1258,8 +1258,9 @@ fn words(error: &Error) -> String {
             "Another app is running on this PC. Close it first, then start this one.".to_owned()
         }
         Error::NotAllowed(permission) => format!(
-            "This PC does not let this device {permission}. On the PC, open Apollo's PIN page \
-             and, under Device Management, allow \"{}\" for this device.",
+            "This PC does not let this device {permission}. Its owner can allow it on the PC: in \
+             Leto, on the card of this device, or on Apollo's PIN page, under Device Management, \
+             as \"{}\".",
             permission.apollo_name()
         ),
         Error::Unsupported(reason) => format!("This PC cannot stream to Leto yet: {reason}."),

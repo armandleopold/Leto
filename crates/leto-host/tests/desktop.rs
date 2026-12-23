@@ -19,7 +19,9 @@ use std::{
 };
 
 use leto_client::{
-    CameraRefusal, CameraSettings, Client, Counter, Ended, Error, HostSummary, Pin, StreamSettings,
+    CameraRefusal, CameraSettings, Client, Counter, Ended, Error, HostSummary, Permission, Pin,
+    StreamSettings,
+    files::{self, FilesRefusal},
 };
 use leto_core::{
     engine::{Codec, Codecs},
@@ -28,8 +30,9 @@ use leto_core::{
 };
 use leto_host::{
     desktop::{self, Controlled, DESKTOP, Shared, Sharing},
+    rights::EVERY_RIGHT,
     server::{
-        Card, Controls, Host, Outcome, Screen, Tune,
+        Card, Controls, Host, Outcome, Screen, Tune, permission,
         source::{Asked, Picture, Pictures, Watching},
     },
 };
@@ -1231,4 +1234,194 @@ fn the_output_chosen_for_a_microphone_is_remembered() {
     shared.choose_cable(None);
     drop(shared);
     assert_eq!(share(&folder, port).received().unwrap().cable, None);
+}
+
+/// A small stream, as the devices of these tests ask for one.
+fn small() -> StreamSettings {
+    StreamSettings {
+        width: 320,
+        height: 180,
+        fps: 30,
+        bitrate_kbps: 2000,
+        codecs: Codecs::of(Codec::H264),
+        ..StreamSettings::default()
+    }
+}
+
+#[test]
+fn what_a_device_may_do_is_its_own_and_is_kept() {
+    let folder = Folder::new("rights");
+    let (one, other) = (Folder::new("rights-one"), Folder::new("rights-other"));
+    let port = free_port();
+    let shared = share(&folder, port);
+    let host = shared.host();
+    let (first, second) = (Client::open(&one.0).unwrap(), Client::open(&other.0).unwrap());
+    let (pc, same_pc) = (pair(&first, host), pair(&second, host));
+    let rights = |host: &Host| host.devices().iter().map(|d| d.rights.unwrap()).collect::<Vec<_>>();
+    assert_eq!(rights(host), [EVERY_RIGHT; 2], "a device may do everything at first");
+
+    // Watching goes with starting apps: nothing is left of a stream.
+    let key = host.devices()[0].key.clone();
+    let apps = permission::LIST_APPS | permission::VIEW_STREAMS | permission::LAUNCH_APPS;
+    assert!(host.allow_device(&key, permission::LAUNCH_APPS, false));
+    assert!(first.apps(&pc.id).is_ok());
+    let counter = Counter::default();
+    let refused = first.play(&pc.id, DESKTOP, small(), counter.video(), counter.audio(), |_| {});
+    assert!(matches!(refused, Err(Error::NotAllowed(Permission::LaunchApps))));
+    assert_eq!(host.running_app(), None);
+    assert!(host.allow_device(&key, apps, false));
+    assert!(matches!(first.apps(&pc.id), Err(Error::NotAllowed(Permission::ListApps))));
+    assert!(second.apps(&same_pc.id).is_ok(), "the other device lost nothing");
+    assert!(!host.allow_device("nobody", apps, false));
+    // A bit that is no right is not one.
+    assert!(host.allow_device(&key, 1 << 31, true));
+    assert_eq!(rights(host), [EVERY_RIGHT & !apps, EVERY_RIGHT]);
+    drop(shared);
+
+    let shared = share(&folder, port);
+    assert_eq!(rights(shared.host()), [EVERY_RIGHT & !apps, EVERY_RIGHT], "kept");
+    // Pairing again gives nothing back.
+    pair(&first, shared.host());
+    assert_eq!(rights(shared.host()), [EVERY_RIGHT & !apps, EVERY_RIGHT]);
+}
+
+#[test]
+fn a_device_that_may_only_watch_joins_what_runs() {
+    let folder = Folder::new("watch");
+    let (one, other) = (Folder::new("watch-one"), Folder::new("watch-other"));
+    let shared = share(&folder, free_port());
+    let host = shared.host();
+    let (first, second) = (Client::open(&one.0).unwrap(), Client::open(&other.0).unwrap());
+    let (pc, same_pc) = (pair(&first, host), pair(&second, host));
+    host.allow_device(&host.devices()[1].key, permission::LAUNCH_APPS, false);
+
+    let counter = Counter::default();
+    let session =
+        first.play(&pc.id, DESKTOP, small(), counter.video(), counter.audio(), |_| {}).unwrap();
+    session.stop();
+    let counter = Counter::default();
+    let session = second
+        .play(&same_pc.id, DESKTOP, small(), counter.video(), counter.audio(), |_| {})
+        .unwrap();
+    until(|| counter.tally().frames > 0, "it does not see the screen");
+    session.stop();
+    // Not its to close.
+    assert!(second.quit_app(&same_pc.id).is_err());
+    assert_eq!(host.running_app(), Some(DESKTOP));
+}
+
+#[test]
+fn what_is_taken_from_a_device_that_streams_stops_at_once() {
+    let (folder, settings) = (Folder::new("taken"), Folder::new("taken-client"));
+    let client = Client::open(&settings.0).unwrap();
+    let told = Arc::new(Told::default());
+    let shared = share_with(&folder, free_port(), &told);
+    let host = shared.host();
+    let paired = pair(&client, host);
+    let key = host.devices()[0].key.clone();
+    let (tell, ended) = std::sync::mpsc::channel();
+    let counter = Counter::default();
+    let end = move |why| drop(tell.send(why));
+    let session =
+        client.play(&paired.id, DESKTOP, small(), counter.video(), counter.audio(), end).unwrap();
+
+    // A key of its own each time: a client says once that a key is down.
+    let press = |letter| Input::Key {
+        key: Key::letter(letter).unwrap(),
+        down: true,
+        modifiers: Modifiers::default(),
+    };
+    let w = press('W');
+    let click = Input::MouseButton { button: MouseButton::Left, down: true };
+    session.send(w).unwrap();
+    until(|| told.taken.lock().unwrap().len() == 1, "the key never came");
+
+    // The device still believes it may type: it is the PC that refuses.
+    host.allow_device(&key, permission::KEYBOARD, false);
+    until(|| *told.let_go.lock().unwrap() == 1, "the key it held stayed down");
+    session.send(press('E')).unwrap();
+    session.send(click).unwrap();
+    until(|| told.taken.lock().unwrap().contains(&click), "the mouse went with the keyboard");
+    // Long enough for the key to arrive too, which goes apart from the mouse.
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(*told.taken.lock().unwrap(), [w, click]);
+
+    // Given back, it types again, once the stream has seen it.
+    host.allow_device(&key, permission::KEYBOARD, true);
+    thread::sleep(Duration::from_millis(300));
+    session.send(press('A')).unwrap();
+    until(|| told.taken.lock().unwrap().contains(&press('A')), "the keyboard did not come back");
+
+    // No longer to watch at all: its stream ends, and does not come back.
+    let apps = permission::VIEW_STREAMS | permission::LAUNCH_APPS;
+    host.allow_device(&key, apps, false);
+    ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    drop(session);
+    let counter = Counter::default();
+    let again = client.play(&paired.id, DESKTOP, small(), counter.video(), counter.audio(), |_| {});
+    assert!(matches!(again, Err(Error::NotAllowed(Permission::ViewStreams))));
+}
+
+#[test]
+fn a_device_sends_only_what_its_owner_lets_it() {
+    let (folder, settings) = (Folder::new("sent"), Folder::new("sent-client"));
+    let shared = share(&folder, free_port());
+    let host = shared.host();
+    let client = Client::open(&settings.0).unwrap();
+    let paired = pair(&client, host);
+    let key = host.devices()[0].key.clone();
+    let _frames = host.cameras().expect("the host takes a camera").hear();
+    let sent = || {
+        let device = host.devices().remove(0);
+        (device.sends_camera, device.sends_microphone)
+    };
+    let refused =
+        |error: Option<Error>| matches!(error, Some(Error::Camera(CameraRefusal::NotAllowed)));
+
+    let camera = client.send_camera(&paired.id, FILM).unwrap();
+    let microphone = client.send_microphone(&paired.id).unwrap();
+    assert_eq!(sent(), (true, true));
+    // Each has a right of its own, and the one taken away ends.
+    host.allow_device(&key, permission::CAMERA, false);
+    assert_eq!(sent(), (false, true));
+    assert!(refused(client.send_camera(&paired.id, FILM).err()));
+    host.allow_device(&key, permission::CAMERA, true);
+    host.allow_device(&key, permission::MICROPHONE, false);
+    assert_eq!(sent(), (false, false));
+    assert!(refused(client.send_microphone(&paired.id).err()));
+    let again = client.send_camera(&paired.id, FILM).unwrap();
+    assert_eq!(sent(), (true, false));
+    drop((camera, microphone, again));
+
+    host.allow_device(&key, permission::FILES, false);
+    let file = settings.0.join("note.txt");
+    fs::write(&file, "a note").unwrap();
+    let sent = client.send_files(&paired.id, &files::gather(&[file]).unwrap(), &mut |_| true);
+    assert!(matches!(sent, Err(Error::Files(FilesRefusal::NotAllowed))));
+}
+
+#[test]
+fn the_clipboard_is_read_and_written_by_the_devices_that_may() {
+    let (folder, settings) = (Folder::new("pasted"), Folder::new("pasted-client"));
+    let shared = share(&folder, free_port());
+    let host = shared.host();
+    let client = Client::open(&settings.0).unwrap();
+    let paired = pair(&client, host);
+    let key = host.devices()[0].key.clone();
+    let clipboard = permission::CLIPBOARD_SET | permission::CLIPBOARD_READ;
+    // Before the device asks: this computer's own clipboard is not touched.
+    host.allow_device(&key, clipboard, false);
+    let counter = Counter::default();
+    let session = client
+        .play(&paired.id, DESKTOP, small(), counter.video(), counter.audio(), |_| {})
+        .unwrap();
+    assert!(matches!(
+        client.send_clipboard(&paired.id, "no"),
+        Err(Error::NotAllowed(Permission::SetClipboard))
+    ));
+    assert!(matches!(
+        client.pc_clipboard(&paired.id),
+        Err(Error::NotAllowed(Permission::ReadClipboard))
+    ));
+    session.stop();
 }

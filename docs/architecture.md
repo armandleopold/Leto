@@ -270,6 +270,19 @@ permissions in `serverinfo`, so the engine checks them before it asks, and
 says which one is missing (`Error::NotAllowed`) instead of passing on Apollo's
 bare "Permission denied".
 
+Leto's own host does the same with the same bits (`leto_host::rights`), and
+two of its own for the microphone and the camera, which it tells no device. A
+device may do everything once its owner accepted it, and the owner takes away
+what it should not do on the device's page, with no password since the page is
+on the PC itself. The host checks every request and every key, move and button
+against what is allowed at that moment, whatever the device was told: what is
+taken away during a stream stops at once, keys held included, and a device that
+may no longer watch has its stream ended. A client reads what it may do when a
+stream starts, so what is given meanwhile may wait for its next one. What each
+device may do is kept in `host.json` with the pairings. Nothing is written for a
+device that may do everything, which therefore gets the rights a later version
+adds; one that was limited does not.
+
 What this first version does, and what it leaves for later:
 
 - Video is AV1, H.265 or H.264. The PC is offered the codecs this device
@@ -661,7 +674,7 @@ passes them on.
   Ctrl+C, Ctrl+X, Ctrl+Insert or Shift+Delete went to the PC. Neither side
   gets again what it gave, so a newer copy is never overwritten. Apollo
   says with its permission bits what a device may do; Leto's own host
-  shares it with every paired device and says so with
+  says so too, device by device, and that it has a clipboard at all with
   `<LetoClipboard>1</LetoClipboard>` in its `serverinfo`. On Android, whose
   system shows that an app read the clipboard each time it does, the
   clipboard is read only when its stamp changed. What was copied never goes

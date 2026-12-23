@@ -387,7 +387,7 @@ two virtual devices.
   the host certificate and key (`credentials/`). It can then present the same
   identity as Apollo and accept exactly the devices Apollo has paired.
 - Leto's own host answers the same API with the same code, thirteen ports
-  above its own (48102), from every device paired with it.
+  above its own (48102), from the devices paired with it that may send them.
 
 The companion exists for the camera: the crate `leto-host`, which the Leto
 app runs from its "This PC" screen, and `leto-cli companion` without a
@@ -406,8 +406,8 @@ window. Where it had to choose:
   the mouse, which is how its owner says a device is trusted with the PC:
   the first device paired has both, and the others once ticked on Apollo's
   page. The others are answered 403. A Sunshine keeps no permissions, and
-  every device it is paired with may. Leto's own permission for the camera
-  comes with Leto's own list of devices.
+  every device it is paired with may. Leto's own host has a right for the
+  camera and one for the microphone, device by device (`leto_host::rights`).
 - **The private key** is read into the TLS setup and nowhere else: not
   logged, not copied.
 
@@ -425,9 +425,10 @@ window. Where it had to choose:
   when the person first turns the switch on.
 - Both switches are off at the start of every session unless the person chose
   "remember for this host".
-- The host has two per-device permissions, "may send microphone" and "may send
-  camera", next to the ones Apollo already has. They are checked when the
-  return channel opens.
+- Leto's own host has two rights for each device, "Share its microphone" and
+  "Share its camera", next to the ones Apollo has too. They are checked when
+  the return channel opens, and what is being sent ends when its right is
+  taken away. Files have a right of their own, on Apollo's bit for them.
 - The host shows which device is sending while a stream is live.
 
 ## Targets to measure
@@ -449,8 +450,8 @@ window. Where it had to choose:
    Apollo or Sunshine.
 2. **Reading Apollo's key** in companion mode is what avoids a second pairing.
    The alternative is a separate, explicit pairing with the companion.
-3. **Default permissions** for a newly paired device: allowed or blocked until
-   the host owner ticks a box.
+3. **Default permissions** for a newly paired device: allowed for now, since
+   the owner accepted the device on the PC, and taken away on its page.
 4. **Camera when idle:** remove the device, or keep it with a "camera off"
    card so apps keep their camera selection.
 5. **A Leto audio driver** to remove the Steam or VB-CABLE requirement.
