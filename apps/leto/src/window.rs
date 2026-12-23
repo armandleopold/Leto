@@ -106,7 +106,7 @@ mod desktop {
         }
         log::warn!(
             "the external screens changed during the stream: it goes on in full screen, on one \
-             screen, as it is"
+             screen"
         );
         held.give_back();
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));

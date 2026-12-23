@@ -384,6 +384,19 @@ impl State {
         });
     }
 
+    /// The stream is on another screen from now on, as when the external
+    /// ones were unplugged: it is to fit that one.
+    pub fn fit_stream(&mut self, screen: Option<ScreenMode>, choices: Choices) {
+        if let Screen::Stream(view) = &self.screen {
+            self.requests.push(Request::Fit {
+                host: view.host.id.clone(),
+                attempt: view.attempt,
+                screen,
+                choices,
+            });
+        }
+    }
+
     /// The person put away the news of files sent to the PC: only once
     /// they arrived, or did not.
     pub fn forget_sent_files(&mut self) {
@@ -1482,8 +1495,23 @@ mod tests {
         let Screen::Stream(view) = &state.screen else { panic!("{:?}", state.screen) };
         assert!(view.connected);
 
+        // On another screen, it is asked to fit that one and stays.
+        let screen = Some(ScreenMode { width: 1920, height: 1200, refresh_hz: 60 });
+        state.fit_stream(screen, Choices::default());
+        let fit = Request::Fit {
+            host: salon.id.clone(),
+            attempt: 1,
+            screen,
+            choices: Choices::default(),
+        };
+        assert_eq!(state.take_requests(), [fit]);
+        assert!(matches!(&state.screen, Screen::Stream(view) if view.connected));
+
         state.leave_stream(false);
         assert_eq!(state.take_requests(), [Request::Leave, Request::Apps(salon.id)]);
+        // With no stream there is nothing to fit.
+        state.fit_stream(screen, Choices::default());
+        assert_eq!(state.take_requests(), []);
         let Screen::Apps(view) = &state.screen else { panic!("{:?}", state.screen) };
         assert_eq!(view.notice, None);
     }

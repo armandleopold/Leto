@@ -50,6 +50,18 @@ pub enum Request {
         #[serde(default)]
         choices: Choices,
     },
+    /// The stream on screen is shown on another screen from now on, as when
+    /// the external ones were unplugged: it is asked for again to fit that
+    /// one, with the same news as a stream that was lost, unless it already
+    /// does. `screen` and `choices` are as for [`Request::Play`].
+    Fit {
+        host: HostId,
+        attempt: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<ScreenMode>,
+        #[serde(default)]
+        choices: Choices,
+    },
     /// Stop watching. The app keeps running on the PC.
     Leave,
     /// Close the app running on a PC.

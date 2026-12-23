@@ -451,6 +451,58 @@ fn a_lost_stream_comes_back_by_itself_while_the_person_watches_it() {
     assert_eq!(host.running_app(), Some(1));
 }
 
+#[test]
+fn a_stream_shown_on_another_screen_comes_back_to_fit_it() {
+    let host = FakeHost::start();
+    let desk = Desk::new();
+    let id = desk.pair(&host);
+    let choices = Choices::default();
+    let screen = |width, height, refresh_hz| Some(ScreenMode { width, height, refresh_hz });
+    let mode = || host.screen_asked().and_then(|asked| asked.mode);
+    let comes_back = || {
+        desk.wait(|event| match event {
+            Event::Playing { attempt: 2, .. } => Some(()),
+            Event::PlayFailed { message, .. } => panic!("{message}"),
+            Event::StreamEnded { why, .. } => panic!("the stream ended: {why:?}"),
+            _ => None,
+        });
+    };
+    let fit = |screen| Request::Fit { host: id.clone(), attempt: 2, screen, choices };
+    let two = screen(3840, 1080, 120);
+    desk.service.ask(Request::Play { host: id.clone(), app: 1, attempt: 2, screen: two, choices });
+    comes_back();
+    assert_eq!(mode().as_deref(), Some("3840x1080x120"));
+
+    // The external screens are gone: the laptop's own is left.
+    desk.service.ask(fit(screen(1920, 1200, 60)));
+    desk.wait(|event| matches!(event, Event::Reconnecting { attempt: 2 }).then_some(()));
+    comes_back();
+    assert_eq!(mode().as_deref(), Some("1920x1200x60"));
+
+    // The cable went along with them: the stream is lost already, and
+    // fits the new screen once it is back.
+    host.refuse_streams(true);
+    host.drop_stream();
+    desk.wait(|event| matches!(event, Event::Reconnecting { attempt: 2 }).then_some(()));
+    desk.service.ask(fit(screen(1280, 720, 60)));
+    std::thread::sleep(Duration::from_millis(100));
+    host.refuse_streams(false);
+    comes_back();
+    if mode().as_deref() != Some("1280x720x60") {
+        // It was being asked for at that very moment: once more, then.
+        comes_back();
+    }
+    assert_eq!(mode().as_deref(), Some("1280x720x60"));
+
+    // One that fits already plays on.
+    desk.service.ask(fit(screen(1280, 720, 60)));
+    // And a stream left earlier is not asked for again.
+    desk.service.ask(Request::Fit { host: id, attempt: 1, screen: two, choices });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(desk.service.streaming(), Some(2));
+    assert_eq!(mode().as_deref(), Some("1280x720x60"));
+}
+
 /// The next piece of news of the bit rate of attempt 1.
 fn rate(desk: &Desk) -> Rate {
     desk.wait(|event| match event {

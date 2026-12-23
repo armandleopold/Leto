@@ -11,7 +11,7 @@ use egui::{
 use std::{path::PathBuf, time::Duration};
 
 use leto_core::{
-    engine::{Codec, LinkKind, Rate, SendEnd, Sending},
+    engine::{Codec, LinkKind, Rate, ScreenMode, SendEnd, Sending},
     input::Input,
     model::{Encrypted, HostKind, Way},
 };
@@ -37,6 +37,10 @@ const BAR_RETURNS: f64 = 4.0;
 const BACK_WAITS: f64 = 8.0;
 /// Seconds the bar says why a stream is on one screen and not on several.
 const SCREENS_SAID: f64 = 10.0;
+/// Seconds the screen under a stream has to stay the same before the stream
+/// is asked to fit it. Screens go one after the other when a dock is
+/// unplugged, and the window goes from one to the next.
+const SCREEN_SETTLES: f64 = 1.5;
 /// Seconds the grip that opens the bar stays after the pointer last moved.
 const GRIP_STAYS: f32 = 2.5;
 /// Resting the pointer here, at the top of the window, opens the bar.
@@ -175,6 +179,12 @@ pub struct Player {
     /// Android's back gesture or button, since the last frame: it is
     /// Leto's, never the PC's.
     went_back: bool,
+    /// The screens under the stream changed, and the stream is to fit what
+    /// it is on now, once that settles.
+    settling: Option<Settling>,
+    /// The stream left the external screens it went across, so it fits one:
+    /// back across them, it is to fit them again.
+    off_screens: bool,
     /// Files and folders dropped on the stream since the last frame, for
     /// the backend to send.
     dropped: Vec<PathBuf>,
@@ -190,6 +200,29 @@ pub struct Player {
     waiting_since: Option<f64>,
     /// The first picture has been drawn, and the log told when.
     first_drawn: bool,
+}
+
+/// A stream whose screens changed, until it is known which one it is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Settling {
+    /// It goes across the external screens again.
+    across: bool,
+    /// The screen it was last seen on, and the app time it was first there.
+    seen: Option<(ScreenMode, f64)>,
+}
+
+impl Settling {
+    /// Whether the stream has been on `screen` for long enough, now that it
+    /// is seen there.
+    fn settled(&mut self, screen: ScreenMode, now: f64) -> bool {
+        match self.seen {
+            Some((seen, since)) if seen == screen => now - since >= SCREEN_SETTLES,
+            _ => {
+                self.seen = Some((screen, now));
+                false
+            }
+        }
+    }
 }
 
 /// What the statistics show, and what they were worked out from.
@@ -345,6 +378,22 @@ impl Player {
     /// frame, and whether the person asked to stop the files on their way.
     pub fn take_files(&mut self) -> (Vec<PathBuf>, bool) {
         (std::mem::take(&mut self.dropped), std::mem::take(&mut self.files_stopped))
+    }
+
+    /// The screen the stream is to fit from now on, once the screens under
+    /// it changed and settled, and whether that is all the external ones.
+    pub fn new_screen(&mut self, ctx: &egui::Context, now: f64) -> Option<(ScreenMode, bool)> {
+        let settling = self.settling.as_mut()?;
+        let across = settling.across;
+        if let Some(screen) = window::screen(ctx, across)
+            && settling.settled(screen, now)
+        {
+            self.settling = None;
+            return Some((screen, across));
+        }
+        // Nothing else may draw meanwhile.
+        ctx.request_repaint_after_secs(SCREEN_SETTLES as f32 / 5.0);
+        None
     }
 
     /// Leaves the stream at the next frame, because the window is closing.
@@ -686,6 +735,10 @@ pub fn show(
             window::give_screen_back(ui.ctx());
         } else {
             window::fill_screen(ui.ctx(), settings.across());
+            if player.off_screens && window::goes_across(settings.across()) {
+                player.off_screens = false;
+                player.settling = Some(Settling { across: true, seen: None });
+            }
             // Someone who asked for all their screens and gets one is told
             // why, unless there are not several.
             if settings.across()
@@ -697,6 +750,8 @@ pub fn show(
         }
     }
     if screens_changed {
+        player.off_screens = true;
+        player.settling = Some(Settling { across: false, seen: None });
         tell_of_screens(player, News::ScreensChanged, now);
     }
     // This device's pointer shows on the picture instead of the PC's, where
@@ -1946,8 +2001,8 @@ fn of_screens(news: News) -> Option<String> {
     match news {
         News::OneScreen(why) => Some(format!("The stream fills one screen: {why}.")),
         News::ScreensChanged => Some(format!(
-            "The external screens changed. The stream goes on as it was, on one screen. Once \
-             they are back, {} twice fills them all again.",
+            "The external screens changed. The stream goes on, on one screen, and starts again \
+             to fit it. Once they are back, {} twice fills them all again.",
             Shortcut::FullScreen.keys()
         )),
         _ => None,
@@ -2305,6 +2360,19 @@ pub(super) mod tests {
         tell_of_screens(&mut player, News::ScreensChanged, 100.0);
         assert_eq!(player.bar_until, Some(100.0 + SCREENS_SAID));
         assert_eq!(player.talks_of, Some(Told::Screens(News::ScreensChanged)));
+    }
+
+    #[test]
+    fn a_stream_fits_another_screen_once_it_stays_there() {
+        let external = ScreenMode { width: 1920, height: 1080, refresh_hz: 120 };
+        let laptop = ScreenMode { width: 1920, height: 1200, refresh_hz: 60 };
+        let mut settling = Settling { across: false, seen: None };
+        // One external screen goes, and the other a moment later.
+        assert!(!settling.settled(external, 10.0));
+        assert!(!settling.settled(external, 11.0));
+        assert!(!settling.settled(laptop, 11.6));
+        assert!(!settling.settled(laptop, 12.6));
+        assert!(settling.settled(laptop, 11.6 + SCREEN_SETTLES));
     }
 
     #[test]

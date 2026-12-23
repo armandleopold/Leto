@@ -840,7 +840,7 @@ impl Backend {
     pub fn send(&self, mut request: Request) {
         let Ok(service) = &self.service else { return };
         let desk = service.shell();
-        if let Request::Play { choices, .. } = &mut request
+        if let Request::Play { choices, .. } | Request::Fit { choices, .. } = &mut request
             && choices.hdr != Codecs::NONE
         {
             choices.hdr = choices.hdr.shared_with(leto_media::decodable_in_ten_bits());
@@ -848,7 +848,8 @@ impl Backend {
                 log::info!("HDR is not asked for: the graphics card here decodes no ten bits");
             }
         }
-        if let Request::Play { screen, choices, .. } = &mut request
+        if let Request::Play { screen, choices, .. } | Request::Fit { screen, choices, .. } =
+            &mut request
             && choices.full_colour
         {
             let asked = StreamSettings::chosen(*screen, *choices);
@@ -868,7 +869,8 @@ impl Backend {
                 );
             }
         }
-        if let Request::Play { screen, choices, .. } = &mut request
+        if let Request::Play { screen, choices, .. } | Request::Fit { screen, choices, .. } =
+            &mut request
             && choices.full_colour
         {
             // Better ordinary pictures than none.
@@ -891,7 +893,7 @@ impl Backend {
                 choices.hdr = Codecs::NONE;
             }
         }
-        if let Request::Play { choices, .. } = &mut request
+        if let Request::Play { choices, .. } | Request::Fit { choices, .. } = &mut request
             && choices.sound.is_none()
         {
             choices.sound = Some(leto_media::output_layout(desk.chosen().speakers.as_deref()));

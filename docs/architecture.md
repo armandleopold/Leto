@@ -193,8 +193,7 @@ tunnel. When both lead to it directly, nothing fails at once: the PC goes on
 sending to the address the device no longer has. The engine therefore looks
 twice a second at which of its addresses the stream leaves from
 (`adaptive::Exit`), and starts the stream again from the new one within about
-a second, where the control connection takes ten to miss the PC. The stream
-that comes back keeps its size and its rate. A lost PC is asked first whether
+a second, where the control connection takes ten to miss the PC. A lost PC is asked first whether
 its owner closed the app, for two seconds at most (`lib.rs`, `Witness`).
 
 A stream that connects and brings no picture is given up and asked for again
@@ -521,13 +520,17 @@ default) has a stream open without borders over all of them.
 - **Screens that change.** They are looked at twice a second, and as soon as
   Windows says that they changed. If they still make a rectangle, as when
   another becomes the main one, the window goes along. If one is unplugged,
-  the window fills one screen that is left, with the whole picture in it. The
-  stream is not started again, and keeps its size: the bar says so.
-  Ctrl+Alt+Shift+X twice fills all the screens again once they are back.
+  the window fills one screen that is left, with the whole picture in it. Once
+  that screen has been the same for a second and a half, the stream is asked
+  for again to fit it (`Request::Fit`), unless a size chosen by hand already
+  makes it the same: it is off for about a second, with its last picture, and
+  the bar says so. The camera, the microphone and the app on the PC go on.
+  Ctrl+Alt+Shift+X twice fills all the screens again once they are back, and
+  the stream fits them again the same way.
 
 The switch comes before "Full screen when a stream starts": with both screens
-there, a stream opens over them even when that one is off. None of this has
-been run on real external screens yet. The pipeline holds a window on a
+there, a stream opens over them even when that one is off. It was tried on a
+laptop with two external screens; the change of size when they go was not. The pipeline holds a window on a
 rectangle of the one screen its Windows runners have.
 
 ### A colour for every pixel
