@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.10](https://github.com/armandleopold/Leto/compare/v0.2.9...v0.2.10) (2026-12-23)
+
+
+### Bug fixes
+
+* let a device's camera through the WireGuard tunnel ([#185](https://github.com/armandleopold/Leto/issues/185)) ([9ddf545](https://github.com/armandleopold/Leto/commit/9ddf545ab045282997004ef2c4613494f9c9a50b))
+
 ## [0.2.9](https://github.com/armandleopold/Leto/compare/v0.2.8...v0.2.9) (2026-12-23)
 
 
