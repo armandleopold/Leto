@@ -725,7 +725,7 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     if stream.adaptive {
         // A stream that comes back may come back over another link.
         let mut governor = lock(&stream.governor);
-        governor.moved(stream.way(), Instant::now());
+        governor.again(stream.way(), Instant::now());
         settings.bitrate_kbps = governor.kbps();
         let link = governor.way().link;
         log::info!(
