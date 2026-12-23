@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.8](https://github.com/armandleopold/Leto/compare/v0.2.7...v0.2.8) (2026-12-23)
+
+
+### Features
+
+* let several devices watch the same PC at once ([#182](https://github.com/armandleopold/Leto/issues/182)) ([1077ca6](https://github.com/armandleopold/Leto/commit/1077ca6e6bf0546dc5d0f310b2704e33844ee06c))
+
 ## [0.2.7](https://github.com/armandleopold/Leto/compare/v0.2.6...v0.2.7) (2026-12-23)
 
 
