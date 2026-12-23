@@ -180,10 +180,10 @@ where
         self.server_info(|info| info.external_port)
     }
 
-    /// Leto: whether the host is Leto's own, which takes the PIN with the
-    /// pairing request.
-    pub fn takes_pin(&self) -> Result<bool, Error> {
-        self.server_info(|info| info.leto_takes_pin)
+    /// Leto: whether the host says it is Leto's own. Before pairing this
+    /// proves nothing: nothing secret is given to a host on its word.
+    pub fn is_leto(&self) -> Result<bool, Error> {
+        self.server_info(|info| info.leto_pairing)
     }
 
     /// Leto: whether the host is Leto's own and shares its clipboard with
@@ -327,7 +327,7 @@ where
         // with nothing to drop they answer that the id is unknown.
         // Leto's own host keeps none, and with an invitation that turns out
         // to be over, the device that waits there for its PIN goes on.
-        let by_leto = self.server_info(|info| info.leto_takes_pin)?;
+        let by_leto = self.is_leto()?;
         if !(by_leto && invited.is_some()) {
             let _ = client.send_http::<PairEndpoint>(
                 client_info.clone(),
@@ -347,12 +347,9 @@ where
             pin,
             crypto_provider,
         )?;
-        // Leto: Leto's own host shows the PIN beside an Accept button.
-        // Invited by the host, nobody is asked for the PIN.
+        // Leto: invited by the host, nobody is asked for the PIN.
         if let Some(invited) = invited {
             pairing.be_invited(invited, by_leto)?;
-        } else if by_leto {
-            pairing.offer_pin();
         }
 
         match self.pair_impl(

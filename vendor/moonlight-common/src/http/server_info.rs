@@ -149,10 +149,9 @@ pub struct ServerInfoResponse {
     /// - <https://github.com/AlkaidLab/foundation-sunshine/blob/798d57e693f14769533abd8be43c2b82f5ca0957/src/nvhttp.cpp#L1053>
     /// Leto Extension
     ///
-    /// Leto's own host takes the PIN with the first request of a pairing
-    /// (`<LetoPairing>1</LetoPairing>`), so that the person accepts the
-    /// device with one click instead of typing its PIN.
-    pub leto_takes_pin: bool,
+    /// The host is Leto's own (`<LetoPairing>1</LetoPairing>`), and takes
+    /// the proof of an invitation as `letoinvite`.
+    pub leto_pairing: bool,
     /// Leto Extension
     ///
     /// Leto's own host shares its clipboard on Apollo's
@@ -305,7 +304,7 @@ impl TextResponse for ServerInfoResponse {
         }
 
         // <LetoPairing> (Leto Extension)
-        if self.leto_takes_pin {
+        if self.leto_pairing {
             body_writer.write_str("<LetoPairing>1</LetoPairing>")?;
         }
 
@@ -468,7 +467,7 @@ impl FromStr for ServerInfoResponse {
             apollo_permissions,
             apollo_game_uuid,
             foundation_app_list_etag,
-            leto_takes_pin: root
+            leto_pairing: root
                 .children()
                 .any(|child| child.has_tag_name("LetoPairing") && child.text() == Some("1")),
             leto_clipboard: root

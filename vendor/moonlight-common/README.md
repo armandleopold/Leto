@@ -115,7 +115,7 @@ Each is marked with a comment that starts with `Leto:`.
   (`shares_clipboard`): Leto's own host says with
   `<LetoClipboard>1</LetoClipboard>` in its `serverinfo` that it shares its
   clipboard on Apollo's `/actions/clipboard`, as `<LetoPairing>` says that
-  it takes the PIN with a pairing request.
+  it is Leto's own (`leto_pairing`, `is_leto`).
 - `src/high/std.rs` (`start_stream_as_known`): a stream can be started
   without asking the host again what it runs, for a caller that has just
   asked. The commit always asked, so Leto, which checks what the PC runs
