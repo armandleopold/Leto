@@ -13,7 +13,7 @@ use std::{
 use leto_system::vcam::{Feed, Refused};
 use serde::{Deserialize, Serialize};
 
-use crate::camera::{Cameras, Seen};
+use crate::camera::{CameraReport, Cameras, Seen};
 
 /// How often a new picture is looked for: far more often than a
 /// camera sends them, and next to no work when there is none.
@@ -21,6 +21,11 @@ const LOOK: Duration = Duration::from_millis(4);
 
 /// How often the virtual camera is asked for again once it was refused.
 const ASK_AGAIN: Duration = Duration::from_secs(2);
+
+/// How long a camera may take to give its first picture before the log says
+/// that something is wrong. A client sends a picture that decodes on its own
+/// every two seconds.
+const FIRST_PICTURE: Duration = Duration::from_secs(5);
 
 /// Whether the apps of this PC see the camera that is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,16 +86,18 @@ fn hand(cameras: &Cameras, stop: &AtomicBool, given: &Mutex<Given>) {
     let mut feed: Option<Feed> = None;
     let mut refused: Option<Instant> = None;
     let mut handed = 0;
-    let say = |now: Given| {
-        let mut given = given.lock().unwrap_or_else(PoisonError::into_inner);
-        if *given != now {
+    let mut arriving = Arriving::default();
+    let mut said: Option<Given> = None;
+    let mut say = |now: Given| {
+        *given.lock().unwrap_or_else(PoisonError::into_inner) = now;
+        if said.replace(now) != Some(now) {
             log::info!("the apps of this PC see the camera that is sent: {now:?}");
-            *given = now;
         }
     };
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(LOOK);
         let report = cameras.report();
+        arriving.note(&report, Instant::now());
         if !report.open {
             // The virtual camera shows its own card again.
             feed = None;
@@ -125,6 +132,46 @@ fn hand(cameras: &Cameras, stop: &AtomicBool, given: &Mutex<Given>) {
             let (luma, chroma) = nv12(&seen, width, height);
             let time = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             feed.write(&luma, &chroma, time);
+        }
+    }
+}
+
+/// What the log was told of the camera that is being sent.
+#[derive(Default)]
+struct Arriving {
+    /// When it was first seen, while none of its pictures arrived.
+    waiting: Option<Instant>,
+    open: bool,
+    /// It was said that no picture arrives.
+    warned: bool,
+}
+
+impl Arriving {
+    /// Says in the log that a camera is sent, that its first picture arrived,
+    /// or that none does: without it, a camera nobody sees leaves no trace.
+    fn note(&mut self, report: &CameraReport, now: Instant) {
+        if !report.open {
+            *self = Self::default();
+            return;
+        }
+        if !self.open {
+            *self = Self { waiting: Some(now), open: true, warned: false };
+            let (width, height, pace) = report.asked.unwrap_or_default();
+            log::info!("a device sends its camera: {width} by {height}, {pace} pictures a second");
+        }
+        let Some(since) = self.waiting else { return };
+        if report.pictures > 0 {
+            self.waiting = None;
+            log::info!("the first picture of the device's camera arrived");
+        } else if !self.warned && now.duration_since(since) >= FIRST_PICTURE {
+            self.warned = true;
+            log::warn!(
+                "no picture of the device's camera can be shown: {} packets arrived, {} of them \
+                 refused, and {} pictures lost a piece",
+                report.packets,
+                report.refused,
+                report.lost
+            );
         }
     }
 }
@@ -175,6 +222,24 @@ fn nv12(seen: &Seen, width: usize, height: usize) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_whose_pictures_never_arrive_is_said_once() {
+        let mut arriving = Arriving::default();
+        let start = Instant::now();
+        let mut report = CameraReport { open: true, ..CameraReport::default() };
+        arriving.note(&report, start);
+        assert!(arriving.open && !arriving.warned);
+        arriving.note(&report, start + FIRST_PICTURE);
+        assert!(arriving.warned);
+        // It may still arrive, and another camera starts anew.
+        report.pictures = 1;
+        arriving.note(&report, start + FIRST_PICTURE);
+        assert!(arriving.waiting.is_none());
+        report.open = false;
+        arriving.note(&report, start + FIRST_PICTURE);
+        assert!(!arriving.open && !arriving.warned);
+    }
 
     #[test]
     fn a_picture_becomes_nv12_in_the_narrow_range() {

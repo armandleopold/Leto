@@ -12,6 +12,7 @@ use std::{
 };
 
 use boringtun::x25519::{PublicKey, StaticSecret};
+use leto_return::camera::{Assembler, Key, Packer};
 use leto_tunnel::{Config, Door, Range, Relay, Tunnel};
 
 const HOME: Ipv4Addr = Ipv4Addr::new(10, 66, 0, 1);
@@ -181,6 +182,35 @@ fn a_relay_leads_from_the_tunnel_to_this_machine() {
     datagrams.send_to(b"hi", SocketAddrV4::new(HOME, udp)).unwrap();
     let (payload, from) = datagrams.recv_from(WAIT).expect("the service answers");
     assert_eq!((payload.as_slice(), from), (&b"hi"[..], SocketAddrV4::new(HOME, udp)));
+}
+
+/// They were larger than what WireGuard carries at once, and a device away
+/// from home sent a camera nobody saw.
+#[test]
+fn the_pictures_of_a_camera_go_through_a_door() {
+    let (home, laptop) = ends();
+    let port = free_port();
+    let at_home = home.bind(Some(port)).unwrap();
+    let door = Door::open(Arc::clone(&laptop), HOME, &[free_port()], &[port]).unwrap();
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+    let key = Key { bytes: [9; 16], id: 1 };
+    let picture: Vec<u8> = (0..20_000u32).map(|n| (n % 251) as u8).collect();
+    let mut packets = 0;
+    Packer::new(&key)
+        .pack(0, true, &picture, |packet| {
+            socket.send_to(packet, (door.address(), port)).unwrap();
+            packets += 1;
+        })
+        .unwrap();
+
+    let mut assembler = Assembler::new(&key);
+    let mut arrived = None;
+    for _ in 0..packets {
+        let (packet, _) = at_home.recv_from(WAIT).expect("every packet arrives");
+        arrived = arrived.or(assembler.push(&packet));
+    }
+    assert!(arrived.is_some_and(|arrived| arrived.data == picture));
 }
 
 #[test]

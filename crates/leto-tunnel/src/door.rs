@@ -143,6 +143,7 @@ impl Door {
             // answers find their way back.
             let mut flows: HashMap<SocketAddr, (Arc<Datagrams>, Instant)> = HashMap::new();
             let mut datagram = vec![0; CHUNK];
+            let mut too_large = false;
             while !shared.stopped.load(Ordering::SeqCst) {
                 let (length, sender) = match datagram::receive(&socket, &mut datagram, PATIENCE) {
                     Ok(received) => received,
@@ -171,7 +172,18 @@ impl Door {
                     }
                 };
                 if let Err(error) = flow.send_to(&datagram[..length], to) {
-                    log::debug!("a datagram to {to} did not go through the tunnel: {error}");
+                    // Said aloud once: whatever sends such datagrams loses
+                    // every one of them, and nothing else shows it.
+                    let level = if error.kind() == io::ErrorKind::InvalidInput && !too_large {
+                        too_large = true;
+                        log::Level::Warn
+                    } else {
+                        log::Level::Debug
+                    };
+                    log::log!(
+                        level,
+                        "{length} bytes to {to} did not go through the tunnel: {error}"
+                    );
                 }
             }
         })
