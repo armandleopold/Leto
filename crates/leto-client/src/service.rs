@@ -30,7 +30,7 @@ use leto_core::{
 use crate::{
     AudioSink, CameraLink, CameraRefusal, CameraSettings, Client, Ended, Error, HostId, InputError,
     ReturnOffer, Session, StreamSettings, VideoSink, VoiceLink,
-    adaptive::{Governor, LOOKS_EVERY, Look, Way},
+    adaptive::{Exit, Governor, LOOKS_EVERY, Look, Way},
     files::{self, FilesRefusal},
 };
 
@@ -143,6 +143,11 @@ struct Watching {
     /// The network has more to carry than it can: files on their way make
     /// room for the stream.
     crowded: bool,
+    /// What the PC was asked for when the session started.
+    asked: Option<StreamSettings>,
+    /// What the stream on screen is to be asked for since its screen
+    /// changed: see [`Request::Fit`].
+    fitted: Option<StreamSettings>,
 }
 
 /// The microphone of this device on its way to a PC that takes none inside
@@ -229,6 +234,7 @@ impl<S: Shell> Service<S> {
                 watching.voice = Voice::No;
                 watching.host = None;
                 watching.clipboard_told = false;
+                watching.fitted = None;
             }
             Request::Leave => {
                 let mut watching = lock(&watching);
@@ -284,13 +290,17 @@ impl<S: Shell> Service<S> {
                     host,
                     app,
                     attempt,
-                    settings,
+                    settings: Mutex::new(settings),
                     adaptive: choices.adaptive_bitrate,
                     link: choices.link,
                     governor: Mutex::new(governor),
                     without_picture,
                 };
                 play(&Arc::new(stream));
+            }
+            Request::Fit { host, attempt, screen, mut choices } => {
+                choices.full_colour &= client.sends_full_colour(&host);
+                fit(&watching, attempt, StreamSettings::chosen(screen, choices));
             }
             Request::Leave => {
                 // Winding a stream down takes a moment: not on the
@@ -631,7 +641,8 @@ struct Stream<S: Shell> {
     host: HostId,
     app: u32,
     attempt: u64,
-    settings: StreamSettings,
+    /// Changed when the stream comes back to another screen.
+    settings: Mutex<StreamSettings>,
     /// The bit rate follows the network. Otherwise the governor only
     /// watches.
     adaptive: bool,
@@ -673,11 +684,44 @@ fn play<S: Shell>(stream: &Arc<Stream<S>>) {
     }
 }
 
+/// Has the stream of `attempt` ask for `settings` from now on. One that
+/// plays with others is given up, which is heard as a lost stream: it is
+/// asked for again. One that is lost already asks for them the next time.
+fn fit(watching: &Mutex<Watching>, attempt: u64, settings: StreamSettings) {
+    let mut watching = lock(watching);
+    if watching.wanted != Some(attempt) {
+        return;
+    }
+    watching.fitted = Some(settings);
+    if watching.asked != Some(settings)
+        && let Some(session) = watching.session.as_ref().filter(|session| !session.is_over())
+    {
+        session.give_up();
+    }
+}
+
 /// Asks the PC for `stream`, and tells once it plays.
 fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     let Stream { client, shell, watching, host, app, attempt, .. } = &**stream;
     let attempt = *attempt;
-    let mut settings = stream.settings;
+    // The screen may have changed since the stream was last asked for.
+    let fitted = {
+        let watching = lock(watching);
+        watching.fitted.filter(|_| watching.wanted == Some(attempt))
+    };
+    if let Some(fitted) = fitted.filter(|fitted| *fitted != *lock(&stream.settings)) {
+        log::info!(
+            "the stream is asked for at {} by {}, {} pictures a second, to fit its screen",
+            fitted.width,
+            fitted.height,
+            fitted.fps
+        );
+        *lock(&stream.settings) = fitted;
+        let way = stream.way();
+        let known = client.carried(host, way.link.kind);
+        *lock(&stream.governor) = Governor::new(way, fitted.bitrate_kbps, known);
+    }
+    let mut settings = *lock(&stream.settings);
     if stream.adaptive {
         // A stream that comes back may come back over another link.
         let mut governor = lock(&stream.governor);
@@ -729,6 +773,13 @@ fn start<S: Shell>(stream: &Arc<Stream<S>>) -> Result<(), NotStarted> {
     now.host = Some(host.clone());
     now.connected += 1;
     let number = now.connected;
+    now.asked = Some(*lock(&stream.settings));
+    if now.fitted.is_some_and(|fitted| now.asked != Some(fitted))
+        && let Some(session) = &now.session
+    {
+        // The screen changed while the stream started.
+        session.give_up();
+    }
     drop(now);
     // Winding down a stream waits for its threads, and one of them may be
     // waiting to say that it ended.
@@ -960,8 +1011,10 @@ impl<S: Shell> Stream<S> {
 /// long as it plays, and asks its PC for what the network carries.
 fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
     let mut asked = None;
+    let mut exit = stream.client.exit_to(&stream.host);
     for looks in 1_u32.. {
         thread::sleep(LOOKS_EVERY);
+        let moved = exit.as_mut().is_some_and(Exit::moved);
         // Asked of the system before anything is held.
         let way = looks.is_multiple_of(LINK_EVERY).then(|| stream.way());
         let waiting = stream.shell.waiting();
@@ -973,6 +1026,15 @@ fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
         let Some(session) = watching.session.as_ref().filter(|session| !session.is_over()) else {
             return;
         };
+        if moved {
+            log::info!(
+                "this device went over to another network, where the PC does not send the \
+                 stream: it is started again from there"
+            );
+            // Heard as a lost stream, which is asked for again.
+            session.give_up();
+            return;
+        }
         let arrived = session.arrived();
         if arrived.pictures == 0 {
             // `first_picture` waits for that one.
@@ -1031,7 +1093,7 @@ fn follow_network<S: Shell>(stream: &Stream<S>, number: u64) {
                 session.set_bitrate(governor.kbps(), spread(way));
             }
         } else if spread(way) != spread_before {
-            session.set_bitrate(stream.settings.bitrate_kbps, spread(way));
+            session.set_bitrate(lock(&stream.settings).bitrate_kbps, spread(way));
         }
         let told = (changed.is_some() || way.link.kind != before).then(|| stream.rate(&governor));
         let crowded = governor.crowded();
@@ -1106,7 +1168,11 @@ fn reconnect<S: Shell>(stream: &Arc<Stream<S>>) {
             log::info!("the person left the lost stream");
             return;
         }
-        match start(stream) {
+        // This device may have lost the network it reached the PC over, and
+        // reach it another way now: over Wi-Fi once the cable is out, or
+        // through the tunnel once away from home.
+        let found = stream.client.find_again(&stream.host).map_err(NotStarted::Client);
+        match found.and_then(|()| start(stream)) {
             Ok(()) => {
                 log::info!("the lost stream is back, asked for {tried} times");
                 return;

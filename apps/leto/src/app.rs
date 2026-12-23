@@ -805,6 +805,14 @@ impl eframe::App for LetoApp {
                 // Before anything else is asked of the backend: what was
                 // held down is let go of before the stream is left.
                 self.backend.input(inputs);
+                if let Some((screen, across)) = self.player.new_screen(ui.ctx(), now) {
+                    let (screen, choices) = self.settings.stream(
+                        Some(screen),
+                        self.backend.decodable(),
+                        crate::window::shows_hdr(across),
+                    );
+                    self.state.fit_stream(screen, choices);
+                }
                 let (dropped, stop) = self.player.take_files();
                 if !dropped.is_empty() || stop {
                     self.backend.send_files(dropped, stop);

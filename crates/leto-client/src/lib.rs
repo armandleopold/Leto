@@ -929,6 +929,26 @@ impl Client {
         }
     }
 
+    /// Asks a host at every address known for it, as after a stream was lost:
+    /// this device may have left the network of the address it was streamed
+    /// from. The next stream goes the way that answers.
+    pub(crate) fn find_again(&self, id: &HostId) -> Result<(), Error> {
+        self.reach(id).map(drop)
+    }
+
+    /// Where a stream from a host is sent from, to notice when this device
+    /// goes over to another network. `None` through Leto's tunnel, which
+    /// finds its own way when the network changes.
+    pub(crate) fn exit_to(&self, id: &HostId) -> Option<adaptive::Exit> {
+        let (address, port) = {
+            let hosts = self.lock();
+            let entry = hosts.get(id).filter(|entry| entry.door.is_none())?;
+            (entry.summary.address.clone(), entry.summary.port)
+        };
+        let host = (address.as_str(), port).to_socket_addrs().ok()?.next()?;
+        adaptive::Exit::towards(host)
+    }
+
     /// The bit rate that got through to a host lately over a link of this
     /// kind.
     pub(crate) fn carried(&self, id: &HostId, kind: LinkKind) -> Option<u32> {
@@ -1665,6 +1685,10 @@ impl Asker {
     }
 }
 
+/// How long a host may take to say why a stream ended. One that is still
+/// there answers well within that, and the person waits for the stream.
+const WITNESS_PATIENCE: Duration = Duration::from_secs(2);
+
 /// What a stream needs to find out why it ended, after the call that started
 /// it has returned.
 struct Witness {
@@ -1683,11 +1707,25 @@ impl Witness {
     ///
     /// The stream cannot tell a closed app from a lost connection:
     /// `moonlight-common` drops the host's goodbye (see `docs/inventory.md`).
-    /// The host can: it says over HTTPS which app it is running.
+    /// The host can: it says over HTTPS which app it is running. One that
+    /// does not within [`WITNESS_PATIENCE`] is lost.
     fn confirm(self, reason: Ended) -> Ended {
         if reason != Ended::ConnectionLost {
             return reason;
         }
+        let (sender, answer) = mpsc::channel();
+        let asking = thread::Builder::new().name("leto: Witness".to_owned()).spawn(move || {
+            // Nobody listens any more once the wait is over.
+            let _ = sender.send(self.ask());
+        });
+        if let Err(error) = asking {
+            log::error!("could not start a worker thread: {error}");
+        }
+        answer.recv_timeout(WITNESS_PATIENCE).unwrap_or(Ended::ConnectionLost)
+    }
+
+    /// Asks the host whether it still runs the app of the stream.
+    fn ask(self) -> Ended {
         let running = self.certificate.as_deref().ok_or(Error::NotPaired).and_then(|certificate| {
             let handle = paired_handle(
                 &self.address,
