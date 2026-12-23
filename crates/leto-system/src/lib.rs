@@ -8,7 +8,8 @@
 //! one that comes. On a PC that is shared, its keyboard and its
 //! mouse moved for a device, and the service of Windows that shares it
 //! before anyone signs in, and a screen made for it when it has none.
-//! Whether apps are to be light or dark. On Android, the clipboard.
+//! Whether apps are to be light or dark, and the private keys kept so that
+//! only the person signed in opens them. On Android, the clipboard.
 //!
 //! Only Windows is asked for the rest for now. Elsewhere these find nothing, and a stream
 //! gets the keys its window gets.
@@ -58,6 +59,7 @@ pub mod priority;
 pub mod programs;
 pub mod run;
 pub mod screen_driver;
+pub mod secret;
 pub mod service;
 pub mod shown;
 pub mod span;
