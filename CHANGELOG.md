@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.6](https://github.com/armandleopold/Leto/compare/v0.2.5...v0.2.6) (2026-12-23)
+
+
+### Features
+
+* require encryption on a PC streamed by Leto itself ([#178](https://github.com/armandleopold/Leto/issues/178)) ([e9235a8](https://github.com/armandleopold/Leto/commit/e9235a8233c0a07265e5d3b1a46f4809c56c99ff))
+
+
+### Bug fixes
+
+* bound the connections a host takes ([#173](https://github.com/armandleopold/Leto/issues/173)) ([e1ca602](https://github.com/armandleopold/Leto/commit/e1ca6023df9e2a04f837ef21ec8d3f7daa6fd2ba))
+* keep Leto's service off public networks ([#176](https://github.com/armandleopold/Leto/issues/176)) ([e603081](https://github.com/armandleopold/Leto/commit/e60308190b54fdc50c765f44e7d06d5c78ed3c24))
+* lock this device's private keys on Windows ([#177](https://github.com/armandleopold/Leto/issues/177)) ([f0b95ef](https://github.com/armandleopold/Leto/commit/f0b95ef2d3476d11072f14221a11d8091b4fd51a))
+* take each control packet once ([#175](https://github.com/armandleopold/Leto/issues/175)) ([81b20bb](https://github.com/armandleopold/Leto/commit/81b20bb108a6c5cb09253591eac9b19c3873287e))
+
 ## [0.2.5](https://github.com/armandleopold/Leto/compare/v0.2.4...v0.2.5) (2026-12-23)
 
 
