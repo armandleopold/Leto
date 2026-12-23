@@ -104,6 +104,9 @@ pub(crate) struct Launch {
     pub encrypt_rtsp: bool,
     /// Offer to encrypt the pictures.
     pub encrypt_video: bool,
+    /// Refuse a stream that is not encrypted whole: its owner can change it
+    /// at any time.
+    pub requires_encryption: Arc<AtomicBool>,
     /// Where the pictures and the sound of the stream come from.
     pub screen: Arc<dyn Screen>,
     pub sound: Arc<dyn Sound>,
@@ -404,6 +407,12 @@ impl Session {
         }
     }
 
+    /// Whether the client settled a stream that is not encrypted whole.
+    pub fn in_clear(&self) -> bool {
+        let negotiated = *lock(&self.inner.negotiated);
+        negotiated.is_some_and(|negotiated| !encrypted_whole(&self.inner, negotiated.encryption))
+    }
+
     /// The next picture leaves `late`, once: made at its time, and kept
     /// that long before it is sent.
     pub fn hold_a_picture(&self, late: Duration) {
@@ -648,6 +657,12 @@ struct RtspResponse {
     payload: String,
 }
 
+/// Whether nothing of a stream settled with `encryption` travels in clear.
+fn encrypted_whole(inner: &Inner, encryption: u32) -> bool {
+    const ALL: u32 = ENCRYPT_CONTROL | ENCRYPT_VIDEO | ENCRYPT_AUDIO;
+    inner.launch.encrypt_rtsp && encryption & ALL == ALL
+}
+
 fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
     let mut response = RtspResponse {
         status: "200 OK",
@@ -664,6 +679,12 @@ fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
                 supported |= ENCRYPT_VIDEO;
             }
             let mut requested = ENCRYPT_CONTROL;
+            if inner.launch.requires_encryption.load(Ordering::SeqCst) {
+                // Asked for too: a client that can then does it, whatever
+                // its own settings say.
+                supported |= ENCRYPT_VIDEO;
+                requested |= ENCRYPT_VIDEO | ENCRYPT_AUDIO;
+            }
             let mut microphone = String::new();
             if inner.launch.microphone {
                 // The way the Apollo microphone fork says it takes one.
@@ -727,6 +748,13 @@ fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
             response.headers.push(extra);
         }
         "ANNOUNCE" => match parse_announce(&request.payload) {
+            Some(negotiated)
+                if inner.launch.requires_encryption.load(Ordering::SeqCst)
+                    && !encrypted_whole(inner, negotiated.encryption) =>
+            {
+                log::warn!("a stream that is not encrypted whole was refused");
+                response.status = "403 FORBIDDEN";
+            }
             Some(negotiated) => start_media(inner, negotiated),
             None => response.status = "400 BAD REQUEST",
         },
@@ -1545,6 +1573,88 @@ mod tests {
         assert!(speaks_for(&mut known, device, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
         assert!(!speaks_for(&mut known, stranger, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
         assert!(speaks_for(&mut Vec::new(), device, &opens(7, false), 7));
+    }
+
+    /// A stream as a device launches one, by default as one that encrypts.
+    fn launched(encrypt_rtsp: bool, required: bool) -> Session {
+        let launch = Launch {
+            key: AesKey([7; 16]),
+            key_id: AesIv(1),
+            encrypt_rtsp,
+            encrypt_video: false,
+            requires_encryption: Arc::new(AtomicBool::new(required)),
+            screen: Arc::new(super::super::Card),
+            sound: Arc::new(super::super::Tune),
+            sound_on_pc: false,
+            controls: None,
+            rights: Arc::new(AtomicU32::new(u32::MAX)),
+            microphone: false,
+            camera: None,
+            encodes: Codecs::of(Codec::H264),
+            encodes_in_hdr: Codecs::NONE,
+            steered: false,
+            full_colour: false,
+            losing: Arc::default(),
+            waits_for_goodbye: false,
+            blank: false,
+        };
+        Session::start(IpAddr::from([127, 0, 0, 1]), launch, Ports::default()).expect("it starts")
+    }
+
+    fn asked(session: &Session, method: &str, payload: String) -> RtspResponse {
+        let request = RtspRequest {
+            method: method.to_owned(),
+            target: "streamid=control/13/0".to_owned(),
+            sequence: "1".to_owned(),
+            payload,
+        };
+        answer_rtsp(&session.inner, &request)
+    }
+
+    #[test]
+    fn a_stream_with_anything_in_clear_is_refused_once_encryption_is_required() {
+        let all = ENCRYPT_CONTROL | ENCRYPT_VIDEO | ENCRYPT_AUDIO;
+        let settles = |encrypt_rtsp, required, encryption: Option<u32>| {
+            let mut session = launched(encrypt_rtsp, required);
+            let said = encryption
+                .map(|bits| format!("a=x-ss-general.encryptionEnabled:{bits} \r\n"))
+                .unwrap_or_default();
+            let status = asked(&session, "ANNOUNCE", announced(&said)).status;
+            let settled = lock(&session.inner.negotiated).is_some();
+            let in_clear = session.in_clear();
+            session.stop(false);
+            assert_eq!(settled, status == "200 OK", "a stream refused starts nothing");
+            (settled, in_clear)
+        };
+        for bits in 0..=all {
+            assert_eq!(settles(true, true, Some(bits)), (bits == all, false), "{bits:#x}");
+        }
+        assert_eq!(settles(true, true, None), (false, false), "one that says nothing");
+        assert_eq!(settles(false, true, Some(all)), (false, false), "the handshake in clear");
+        // Not required, it is as before, and known for what it is.
+        assert_eq!(settles(true, false, Some(ENCRYPT_CONTROL)), (true, true));
+        assert_eq!(settles(false, false, Some(all)), (true, true));
+        assert_eq!(settles(true, false, Some(all)), (true, false));
+    }
+
+    #[test]
+    fn a_device_is_asked_to_encrypt_all_of_a_stream_once_it_is_required() {
+        let offered = |required| {
+            let mut session = launched(true, required);
+            let said = asked(&session, "DESCRIBE", String::new()).payload;
+            session.stop(false);
+            let bits = |name: &str| {
+                said.lines()
+                    .find_map(|line| {
+                        line.strip_prefix(name)?.strip_prefix(':')?.parse::<u32>().ok()
+                    })
+                    .expect("the host says it")
+            };
+            [bits("a=x-ss-general.encryptionSupported"), bits("a=x-ss-general.encryptionRequested")]
+        };
+        let all = ENCRYPT_CONTROL | ENCRYPT_VIDEO | ENCRYPT_AUDIO;
+        assert_eq!(offered(false), [ENCRYPT_CONTROL | ENCRYPT_AUDIO, ENCRYPT_CONTROL]);
+        assert_eq!(offered(true), [all, all]);
     }
 
     // The numbers of Sunshine and Apollo, worked out by hand from their
