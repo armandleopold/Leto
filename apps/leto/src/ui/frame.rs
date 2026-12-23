@@ -11,7 +11,7 @@ use egui::{
 
 use leto_core::platform::Platform;
 
-use crate::theme;
+use crate::{theme, window};
 
 /// Whether Leto draws the window's frame itself.
 pub const OWN: bool = matches!(Platform::current(), Some(Platform::Windows));
@@ -37,12 +37,11 @@ struct Lying {
 
 impl Lying {
     fn of(ctx: &Context) -> Self {
+        // One screen, or several.
+        let full_screen = window::fills_screen(ctx);
         ctx.input(|input| {
             let viewport = input.viewport();
-            Self {
-                maximized: viewport.maximized.unwrap_or(false),
-                full_screen: viewport.fullscreen.unwrap_or(false),
-            }
+            Self { maximized: viewport.maximized.unwrap_or(false), full_screen }
         })
     }
 
@@ -114,7 +113,7 @@ pub fn edges(ctx: &Context) {
 
 fn toggle_maximized(ctx: &Context, lying: Lying) {
     if lying.full_screen {
-        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        window::give_screen_back(ctx);
     } else {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!lying.maximized));
     }

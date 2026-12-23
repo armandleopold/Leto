@@ -141,6 +141,8 @@ impl LetoApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::window::opened(window_of(cc));
         Self {
             backend: Backend::new(&cc.egui_ctx),
             state: State::new(),
@@ -228,8 +230,8 @@ impl LetoApp {
 
 /// The handle Windows gave Leto's window. `None` anywhere else.
 #[cfg(not(target_arch = "wasm32"))]
-fn window_of(window: &eframe::Frame) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+fn window_of(window: &impl raw_window_handle::HasWindowHandle) -> Option<isize> {
+    use raw_window_handle::RawWindowHandle;
 
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
@@ -299,7 +301,7 @@ impl LetoApp {
         use ui::settings::Section;
         match section {
             Section::Picture => {
-                let native = crate::window::screen(ui.ctx());
+                let native = crate::window::screen(ui.ctx(), self.settings.across());
                 let decodable = self.backend.decodable();
                 ui::settings::picture(ui, &mut self.settings, native, decodable);
             }

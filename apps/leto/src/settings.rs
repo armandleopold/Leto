@@ -6,7 +6,10 @@
 //! read is all defaults.
 
 use leto_core::{
-    engine::{Choices, Codec, Codecs, Decodable, ScreenMode, bitrate_for, full_colour_bitrate_for},
+    engine::{
+        Choices, Codec, Codecs, Decodable, FULL_COLOUR_PIXEL_RATE, ScreenMode, bitrate_for,
+        full_colour_bitrate_for, full_colour_keeps_pace,
+    },
     model::HostId,
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +48,10 @@ pub const FULL_COLOUR: bool = cfg!(not(any(target_arch = "wasm32", target_os = "
 /// decodes such pictures nor asks the screen for them.
 pub const HDR: bool = cfg!(windows);
 
+/// Whether a stream can go across several screens of this device. Only
+/// Windows says where its screens are, and holds a window across them.
+pub const ACROSS: bool = cfg!(windows);
+
 /// A screen as a PC makes one when the window does not know its own.
 const PLAIN: ScreenMode = ScreenMode { width: 1920, height: 1080, refresh_hz: 60 };
 
@@ -77,6 +84,9 @@ pub struct Settings {
     pub hdr: bool,
     /// A stream fills the screen as soon as it connects.
     pub full_screen: bool,
+    /// A stream fills all the external screens of this device as one, where
+    /// they make a rectangle together. Windows only: see [`Self::across`].
+    pub span_external_screens: bool,
     /// The window waits for the screen before it shows a picture, so none
     /// is ever cut in two. Only read when Leto starts.
     pub vsync: bool,
@@ -309,6 +319,7 @@ impl Default for Settings {
             full_colour: true,
             hdr: true,
             full_screen: true,
+            span_external_screens: false,
             vsync: true,
             virtual_display: true,
             mute_pc: true,
@@ -407,6 +418,11 @@ impl Settings {
         (self.screen(native), choices)
     }
 
+    /// Whether a stream is to go across the external screens of this device.
+    pub const fn across(&self) -> bool {
+        self.span_external_screens && ACROSS
+    }
+
     /// The codecs the PC may send, of those this device decodes: the one
     /// chosen, or by default those the graphics card decodes. H.264 always,
     /// as every PC makes it: the PC picks the best of them it can.
@@ -472,8 +488,11 @@ impl Settings {
     /// device asks for that.
     pub fn automatic_full_colour_bitrate(&self, native: Option<ScreenMode>) -> Option<u32> {
         let screen = self.screen(native).unwrap_or(PLAIN);
-        (self.full_colour && FULL_COLOUR)
-            .then(|| full_colour_bitrate_for(screen.width, screen.height, screen.refresh_hz))
+        let ScreenMode { width, height, refresh_hz } = screen;
+        let asked = self.full_colour
+            && FULL_COLOUR
+            && full_colour_keeps_pace(width, height, refresh_hz, FULL_COLOUR_PIXEL_RATE);
+        asked.then(|| full_colour_bitrate_for(screen.width, screen.height, screen.refresh_hz))
     }
 
     /// What was saved, read back. Anything else is the defaults.
@@ -608,6 +627,36 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_across_screens_is_a_choice_older_settings_never_made() {
+        let older = r#"{"resolution":[3840,1080],"frame_rate":120,"full_screen":false}"#;
+        let read = Settings::from_saved(older);
+        let told = Settings {
+            resolution: Some([3840, 1080]),
+            frame_rate: Some(120),
+            full_screen: false,
+            ..Settings::default()
+        };
+        assert_eq!(read, told);
+        assert!(!read.span_external_screens && !read.across());
+        let on = Settings { span_external_screens: true, ..read };
+        assert_eq!(Settings::from_saved(&on.to_saved()), on);
+        assert_eq!(on.across(), cfg!(windows));
+    }
+
+    #[test]
+    fn a_size_or_pace_chosen_by_hand_comes_before_that_of_the_screens_together() {
+        let together = Some(ScreenMode { width: 3840, height: 1080, refresh_hz: 120 });
+        let across = Settings { span_external_screens: true, ..Settings::default() };
+        assert_eq!(across.screen(together), together);
+        let slower = Settings { frame_rate: Some(60), ..across.clone() };
+        let asked = ScreenMode { width: 3840, height: 1080, refresh_hz: 60 };
+        assert_eq!(slower.screen(together), Some(asked));
+        let smaller = Settings { resolution: Some([1920, 1080]), ..across };
+        let asked = ScreenMode { width: 1920, height: 1080, refresh_hz: 120 };
+        assert_eq!(smaller.screen(together), Some(asked));
+    }
+
+    #[test]
     fn a_chosen_size_or_pace_keeps_the_rest_of_the_screen() {
         let sized = Settings { resolution: Some([1920, 1080]), ..Settings::default() };
         assert_eq!(
@@ -711,7 +760,10 @@ mod tests {
         assert_eq!(settings.automatic_bitrate(None), 20_000);
         let four_k = Settings { resolution: Some([3840, 2160]), frame_rate: Some(60), ..settings };
         assert_eq!(four_k.automatic_bitrate(Some(NATIVE)), 80_000);
-        assert_eq!(four_k.automatic_full_colour_bitrate(Some(NATIVE)), Some(120_000));
+        // More than Windows on Arm is asked to decode, which gets none.
+        let limited = FULL_COLOUR_PIXEL_RATE.is_some();
+        let full = (!limited).then_some(120_000);
+        assert_eq!(four_k.automatic_full_colour_bitrate(Some(NATIVE)), full);
         let ordinary = Settings { full_colour: false, ..four_k };
         assert_eq!(ordinary.automatic_full_colour_bitrate(Some(NATIVE)), None);
     }
