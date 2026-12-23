@@ -7,6 +7,8 @@
 
 use std::collections::VecDeque;
 
+use crate::surround::arrange;
+
 /// How much the queue keeps beyond what the speakers take at once, before
 /// it starts playing: room for the network's unevenness.
 const CUSHION: f32 = 0.015;
@@ -28,11 +30,21 @@ const CALM: f32 = 10.0;
 /// is heard as a click.
 const FADE: f32 = 0.004;
 
-/// Stereo sound on its way to speakers with `channels` channels.
+/// ALSA keeps the speakers behind before the centre and the bass. Every
+/// other system Leto plays on keeps them as Windows does, and as the sound
+/// of a stream comes.
+const BEHIND_FIRST: bool = cfg!(target_os = "linux");
+
+/// Sound on its way to speakers with `channels` channels.
 pub(crate) struct Queue {
     /// Samples laid out for the speakers.
     samples: VecDeque<f32>,
+    /// Channels of the sound that arrives.
+    arriving: usize,
     channels: usize,
+    /// One moment of sound, laid out for the speakers.
+    moment: Vec<f32>,
+    behind_first: bool,
     /// Frames (one sample per channel) the queue holds before it plays.
     cushion: usize,
     growth: usize,
@@ -58,11 +70,15 @@ pub(crate) struct Queue {
 }
 
 impl Queue {
-    pub fn new(sample_rate: u32, channels: usize) -> Self {
+    /// For sound of `arriving` channels, on speakers with `channels`.
+    pub fn new(sample_rate: u32, arriving: usize, channels: usize) -> Self {
         let frames = |seconds: f32| (sample_rate as f32 * seconds) as usize;
         Self {
             samples: VecDeque::new(),
+            arriving: arriving.max(1),
             channels: channels.max(1),
+            moment: vec![0.0; channels.max(1)],
+            behind_first: BEHIND_FIRST,
             cushion: frames(CUSHION),
             growth: frames(GROWTH),
             longest_cushion: frames(LONGEST_CUSHION),
@@ -84,18 +100,14 @@ impl Queue {
         self.largest_take + self.cushion
     }
 
-    /// Adds stereo samples (left, right, left, right…).
-    pub fn push(&mut self, stereo: &[f32]) {
-        for pair in stereo.chunks_exact(2) {
-            match self.channels {
-                // One speaker gets both sides.
-                1 => self.samples.push_back((pair[0] + pair[1]) / 2.0),
-                // More than two: the front pair plays, the others stay quiet.
-                channels => {
-                    self.samples.extend(pair);
-                    self.samples.extend(std::iter::repeat_n(0.0, channels - 2));
-                }
+    /// Adds samples of every channel that arrives, interleaved.
+    pub fn push(&mut self, sound: &[f32]) {
+        for moment in sound.chunks_exact(self.arriving) {
+            arrange(moment, &mut self.moment);
+            if self.behind_first && self.channels >= 6 {
+                self.moment[2..6].rotate_left(2);
             }
+            self.samples.extend(&self.moment);
         }
 
         // Too much waiting means the speakers fell behind. Skip ahead rather
@@ -185,7 +197,7 @@ mod tests {
     /// A queue that neither fades in nor out, for the tests that count
     /// samples.
     fn abrupt(channels: usize) -> Queue {
-        Queue { fade: 0, ..Queue::new(RATE, channels) }
+        Queue { fade: 0, behind_first: false, ..Queue::new(RATE, 2, channels) }
     }
 
     fn stereo(frames: usize, value: f32) -> Vec<f32> {
@@ -259,7 +271,7 @@ mod tests {
 
     #[test]
     fn after_a_calm_while_the_cushion_shrinks_back_to_where_it_started() {
-        let mut queue = Queue::new(RATE, 2);
+        let mut queue = Queue::new(RATE, 2, 2);
         let mut out = vec![0.0; TAKE * 2];
         queue.take(&mut out);
         let start = queue.cushion();
@@ -322,8 +334,29 @@ mod tests {
     }
 
     #[test]
+    fn surround_sound_keeps_its_speakers_in_the_order_of_the_system() {
+        let moment = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6];
+        for (behind_first, wanted) in [(false, moment), (true, [0.1, 0.2, 0.5, 0.6, 0.3, 0.4])] {
+            let mut queue = Queue { fade: 0, behind_first, ..Queue::new(RATE, 6, 6) };
+            let mut out = vec![9.0; 6];
+            queue.take(&mut out);
+            queue.push(&moment.repeat(1000));
+            queue.take(&mut out);
+            assert_eq!(out, wanted);
+        }
+        // On two speakers, all of it but the bass.
+        let mut queue = Queue { fade: 0, ..Queue::new(RATE, 6, 2) };
+        let mut out = vec![9.0; 2];
+        queue.take(&mut out);
+        queue.push(&moment.repeat(1000));
+        queue.take(&mut out);
+        assert!((out[0] - (0.1 + 0.2121 + 0.25)).abs() < 1e-4, "{out:?}");
+        assert!((out[1] - (0.2 + 0.2121 + 0.3)).abs() < 1e-4, "{out:?}");
+    }
+
+    #[test]
     fn sound_comes_up_from_silence_and_goes_down_to_it_when_it_ends() {
-        let mut queue = Queue::new(RATE, 2);
+        let mut queue = Queue::new(RATE, 2, 2);
         let mut out = vec![0.0; TAKE * 2];
         queue.take(&mut out);
         // Enough to start, and exactly three chunks: then nothing more, as

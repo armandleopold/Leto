@@ -18,23 +18,25 @@ use leto_core::{
     input::Input,
 };
 
+use leto_media::{PLAYED_RATE, SoundCoding};
+
 use super::media::{Hands, Melody, TestCard};
 use crate::camera::Seen;
 
 /// How long the sound of one packet lasts. Hosts send five milliseconds at
 /// a time unless a client asks otherwise, and Leto's clients do not.
 pub const SOUND_PACKET: Duration = Duration::from_millis(5);
-/// Samples a second, of each of the two channels.
-pub const SOUND_RATE: u32 = 48_000;
-/// Bits a second of the encoded sound. Every packet has the same size: the
-/// recovery packets that go with them are computed over equal lengths.
-pub const SOUND_BITRATE: u32 = 96_000;
-/// The size of every packet of sound, in bytes.
-pub const SOUND_PACKET_BYTES: usize =
-    SOUND_BITRATE as usize / 8 * SOUND_PACKET.as_millis() as usize / 1000;
-/// Samples of each channel in one packet.
-pub const SOUND_PACKET_SAMPLES: usize =
-    SOUND_RATE as usize * SOUND_PACKET.as_millis() as usize / 1000;
+/// Samples a second, of each channel.
+pub const SOUND_RATE: u32 = PLAYED_RATE;
+
+/// What a client asked of the sound of its stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SoundAsked {
+    /// The speakers it is for, and how it is encoded.
+    pub coding: SoundCoding,
+    /// The PC's own speakers are to keep playing.
+    pub on_pc: bool,
+}
 
 /// What a client asked of the pictures of its stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,15 +127,15 @@ pub trait Screen: fmt::Debug + Send + Sync {
 /// The sound of one stream.
 pub trait Packets: Send {
     /// Waits until the next [`SOUND_PACKET`] of sound is there, and gives it
-    /// encoded: Opus, two channels at [`SOUND_RATE`], in exactly
-    /// [`SOUND_PACKET_BYTES`] bytes. `None` when there is none this time.
+    /// encoded: Opus at [`SOUND_RATE`], as [`SoundAsked::coding`] says, in
+    /// exactly [`SoundCoding::packet_bytes`] bytes. `None` when there is none this time.
     fn next(&mut self) -> Option<&[u8]>;
 }
 
 /// Something to stream the sound of.
 pub trait Sound: fmt::Debug + Send + Sync {
     /// Starts the sound of one stream. `None` when there is none to send.
-    fn open(&self) -> Option<Box<dyn Packets>>;
+    fn open(&self, asked: SoundAsked) -> Option<Box<dyn Packets>>;
 }
 
 /// What the keyboard, the mouse and the gamepads of a device are handed
@@ -205,12 +207,12 @@ impl Screen for Card {
 }
 
 /// The melody that goes with the test card: it repeats every two seconds.
+/// With more than two speakers, each note plays on the next one around.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Tune;
 
 impl Sound for Tune {
-    fn open(&self) -> Option<Box<dyn Packets>> {
-        let melody = Melody::new(SOUND_RATE, SOUND_BITRATE as i32, SOUND_PACKET_SAMPLES)?;
-        Some(Box::new(melody))
+    fn open(&self, asked: SoundAsked) -> Option<Box<dyn Packets>> {
+        Some(Box::new(Melody::new(asked.coding)?))
     }
 }

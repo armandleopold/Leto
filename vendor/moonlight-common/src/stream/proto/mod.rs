@@ -107,6 +107,10 @@ impl From<MoonlightStreamSetupError> for Error {
     }
 }
 
+/// Leto: from this bit rate on, surround sound comes in high quality
+/// (`HIGH_AUDIO_BITRATE_THRESHOLD` of moonlight-common-c).
+const HIGH_QUALITY_AUDIO_KBPS: u32 = 15_000;
+
 pub const MOONLIGHT_STREAM_SETUP_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug)]
@@ -955,11 +959,6 @@ impl MoonlightStreamSetup {
                 mapping: [0, 1, 0, 0, 0, 0, 0, 0],
             }
         } else {
-            // TODO: is this correct?
-
-            // See
-            // https://github.com/moonlight-stream/moonlight-common-c/blob/435bc6a5a4852c90cfb037de1378c0334ed36d8e/src/RtspConnection.c#L750-L830
-
             // Figure out if the preferred audio config is supported, else just use stereo
             let mut selected_config = OpusMultistreamConfig {
                 sample_rate: 48000,
@@ -970,16 +969,35 @@ impl MoonlightStreamSetup {
                 mapping: [0, 1, 0, 0, 0, 0, 0, 0],
             };
 
-            for opus_config in &server_sdp.audio_surround_params {
-                if opus_config.channel_count == self.client_settings.audio_config.channel_count {
-                    high_quality_audio = true;
-                    selected_config = opus_config.clone();
-                    break;
-                }
+            // Leto: the ordinary quality comes first and the high one after
+            // it. The high one is taken from 15 Mbit/s on, as
+            // moonlight-common-c does. Before this change the ordinary
+            // streams were decoded while the host was asked for the others.
+            let mut offered = server_sdp.audio_surround_params.iter().filter(|offered| {
+                offered.channel_count == self.client_settings.audio_config.channel_count
+            });
+            if let Some(ordinary) = offered.next() {
+                let high = offered
+                    .next()
+                    .filter(|_| self.client_settings.bitrate >= HIGH_QUALITY_AUDIO_KBPS);
+                high_quality_audio = high.is_some();
+                selected_config = OpusMultistreamConfig {
+                    samples_per_frame: selected_config.samples_per_frame,
+                    ..high.unwrap_or(ordinary).clone()
+                };
             }
 
             selected_config
         };
+
+        // Leto: a host that offers no such sound is asked for stereo, which
+        // is what is decoded then.
+        let audio_config =
+            if opus_config.channel_count == self.client_settings.audio_config.channel_count {
+                self.client_settings.audio_config
+            } else {
+                AudioConfig::STEREO
+            };
 
         // -- Select Video Format
         // See https://github.com/moonlight-stream/moonlight-common-c/blob/7b026e77be62175104640e7e722b758df6d3d0d7/src/RtspConnection.c#L1090-L1136
@@ -1134,7 +1152,7 @@ impl MoonlightStreamSetup {
             "0.0.0.0".to_string(),
             self.rtsp.target_addr().addr.port(),
             fec_repair_percent,
-            self.client_settings.audio_config,
+            audio_config,
             high_quality_audio,
             slices_per_frame,
             max_num_reference_frames,

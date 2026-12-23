@@ -102,9 +102,18 @@ impl ServerSdp {
                 // fmtp line looks like this "a=fmtp:97 surround-params=%d"
                 // https://github.com/moonlight-stream/moonlight-common-c/blob/b126e481a195fdc7152d211def17190e3434bcce/src/RtspConnection.c#L759
 
-                parsed
+                // Leto: the first of a number of channels is the ordinary
+                // quality, and the second the high one.
+                let ordinary = OpusMultistreamConfig::from_surround_param(value);
+                let second = parsed
                     .audio_surround_params
-                    .push(OpusMultistreamConfig::from_surround_param(value));
+                    .iter()
+                    .any(|other| other.channel_count == ordinary.channel_count);
+                parsed.audio_surround_params.push(if second {
+                    OpusMultistreamConfig::from_high_quality_surround_param(value)
+                } else {
+                    ordinary
+                });
             }
         }
 
