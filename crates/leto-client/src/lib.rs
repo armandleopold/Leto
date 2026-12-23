@@ -25,7 +25,6 @@ mod describe;
 pub mod discovery;
 pub mod files;
 pub mod logs;
-mod safe;
 pub mod service;
 pub mod session;
 pub mod store;

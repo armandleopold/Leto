@@ -694,7 +694,7 @@ impl Starts {
     }
 }
 
-/// Copies the apps kept in `from` to `to`: see [`crate::server::copy_kept`].
+/// Copies the apps kept in `from` to `to`: see [`crate::server::pass_on`].
 ///
 /// # Errors
 ///
