@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.5](https://github.com/armandleopold/Leto/compare/v0.2.4...v0.2.5) (2026-12-23)
+
+
+### Features
+
+* choose what each device may do on Leto's own host ([#166](https://github.com/armandleopold/Leto/issues/166)) ([5c90b4a](https://github.com/armandleopold/Leto/commit/5c90b4ae0b5b2cdb2a2b54fccb572fcd13af5f2c))
+* surround sound (5.1 and 7.1) ([#172](https://github.com/armandleopold/Leto/issues/172)) ([ccb84be](https://github.com/armandleopold/Leto/commit/ccb84bef69acd34061ecedf990940622ba1f40ef))
+* **windows:** span a stream across external screens ([#169](https://github.com/armandleopold/Leto/issues/169)) ([9545899](https://github.com/armandleopold/Leto/commit/954589942e7facf917516b8a5423b6839135fbaa))
+
+
+### Bug fixes
+
+* move to rsa 0.10 and update Rust ([#168](https://github.com/armandleopold/Leto/issues/168)) ([a1098bc](https://github.com/armandleopold/Leto/commit/a1098bcc55f548504fe3f507b1d02699e4c70cc9))
+* pair every device by the code typed on the PC ([#170](https://github.com/armandleopold/Leto/issues/170)) ([803290c](https://github.com/armandleopold/Leto/commit/803290c2139638f25ca4e431156de21683bb3c26))
+* **windows:** keep a device's microphone out of the sound it hears ([#171](https://github.com/armandleopold/Leto/issues/171)) ([bb16894](https://github.com/armandleopold/Leto/commit/bb16894e1f443cc946e7d2cc66e91593cca677b7))
+
 ## [0.2.4](https://github.com/armandleopold/Leto/compare/v0.2.3...v0.2.4) (2026-12-22)
 
 
