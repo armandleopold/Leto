@@ -19,6 +19,8 @@ gethostname = "1"
 httparse = "1"
 leto-client = { workspace = true }
 leto-core = { workspace = true }
+# What locks the key of the certificate for the person signed in.
+leto-system = { workspace = true }
 log = { workspace = true }
 # The certificate browsers ask of a page before they let it decode video.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }

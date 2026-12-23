@@ -223,8 +223,11 @@ fn follow_networks(served: &Served) {
 
 /// Starts streaming this PC, and tries again until it does.
 fn start(store: &Path, served: &Served) {
+    // Its folder is the lock: whoever takes the service away hands the key
+    // back, and runs as someone else.
+    let sharing = Sharing { locks_key: false, ..Sharing::default() };
     loop {
-        match desktop::start_here(store, &Sharing::default()) {
+        match desktop::start_here(store, &sharing) {
             Ok(shared) => {
                 served.running(shared);
                 return;
@@ -289,7 +292,7 @@ pub fn install(owner: Option<&str>, kept: Option<&Path>) -> io::Result<()> {
     service::keep_to_administrators(&store, false)?;
     if first
         && let Some(kept) = kept
-        && server::copy_kept(kept, &store)?
+        && server::pass_on(kept, &store)?
     {
         log::info!("the service takes over the host of the app: the same PC to every device");
     }
@@ -324,7 +327,7 @@ pub fn uninstall(kept: Option<&Path>) -> io::Result<()> {
             "the host of the service is not handed back: {} leads elsewhere",
             kept.display()
         ),
-        Some(kept) if server::copy_kept(&store, kept)? => {
+        Some(kept) if server::hand_back(&store, kept)? => {
             log::info!("the app takes the host of the service back: the same PC to every device");
         }
         _ => {}

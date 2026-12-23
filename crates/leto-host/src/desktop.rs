@@ -275,6 +275,8 @@ pub struct Sharing {
     /// Where the files devices send go: the desktop of the person signed
     /// in, or the folder `LETO_HOST_FILES` names in the environment.
     pub files: FilesTo,
+    /// See [`Options::locks_key`].
+    pub locks_key: bool,
 }
 
 impl Default for Sharing {
@@ -291,6 +293,7 @@ impl Default for Sharing {
                 Some(folder) if !folder.is_empty() => FilesTo::folder(folder),
                 _ => FilesTo::desktop(),
             },
+            locks_key: true,
         }
     }
 }
@@ -343,6 +346,7 @@ pub fn options(
         controls,
         starter: Some(starts),
         store: Some(folder.to_owned()),
+        locks_key: sharing.locks_key,
         // This computer's own.
         card: None,
         forgets_for_anyone: false,

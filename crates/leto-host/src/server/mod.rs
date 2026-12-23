@@ -70,7 +70,7 @@ use crate::{
 pub use source::{Card, Clipboard, Controls, KeptText, Screen, Sound, Starter, Tune};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
-use store::{Paired, Store};
+use store::{Opens, Paired, Store};
 
 /// A tiny valid PNG: one transparent pixel.
 pub const COVER_PNG: &[u8] = &[
@@ -211,6 +211,10 @@ pub struct Options {
     /// new host every time, that no device knows. A host that was kept
     /// reports the id it was kept with, not `id`.
     pub store: Option<PathBuf>,
+    /// Whether the key in that folder is locked for the person this program
+    /// runs as, where the system does so. The folder of Leto's service is
+    /// not a person's, and only administrators open it.
+    pub locks_key: bool,
     /// The address of the network card, told to paired devices so that
     /// they can wake the PC. Without one, that of this computer's own,
     /// looked up each time: a PC that starts may not be on its network yet.
@@ -300,6 +304,7 @@ impl Default for Options {
             controls: None,
             starter: None,
             store: None,
+            locks_key: true,
             card: Some(HOST_CARD.to_owned()),
             forgets_for_anyone: true,
             keeps_attempts: true,
@@ -335,14 +340,54 @@ fn own_card(local: IpAddr) -> Option<String> {
 }
 
 /// Copies what a host keeps in the folder `from` (who it is, the devices
-/// paired with it, and its list of apps) to the folder `to`, where another host takes it
-/// up: the same PC to every device. Returns whether `from` held any.
+/// paired with it, and its list of apps) to `service`, the folder of Leto's
+/// service, whose host takes it up: the same PC to every device. Returns
+/// whether `from` held any.
+///
+/// # Errors
+///
+/// When a file cannot be read or written, or the key in `from` does not
+/// open for the account this runs as: see [`ready_to_pass_on`].
+pub fn pass_on(from: &Path, service: &Path) -> io::Result<bool> {
+    copy_kept(from, service, Opens::Folder)
+}
+
+/// Copies the same back from the folder of Leto's service to `to`, that of
+/// a person. The key is locked for this PC there, and for the person once
+/// their Leto calls [`lock_kept`] or starts the host: this may run as an
+/// administrator of another account.
 ///
 /// # Errors
 ///
 /// When a file cannot be read or written.
-pub fn copy_kept(from: &Path, to: &Path) -> io::Result<bool> {
-    let copied = store::copy(from, to)?;
+pub fn hand_back(service: &Path, to: &Path) -> io::Result<bool> {
+    copy_kept(service, to, Opens::Pc)
+}
+
+/// Has the key of the host kept in `folder` open for an administrator of
+/// this PC too, who is about to [`pass_on`] what is there. [`lock_kept`]
+/// ends it.
+///
+/// # Errors
+///
+/// When the key does not open, or cannot be written.
+pub fn ready_to_pass_on(folder: &Path) -> io::Result<()> {
+    store::turn_over(folder, Opens::Pc)
+}
+
+/// Locks the key of the host kept in `folder` for the person this program
+/// runs as, where the system does so. Nothing happens when there is none,
+/// or when it is locked already.
+///
+/// # Errors
+///
+/// When the key does not open, or cannot be written.
+pub fn lock_kept(folder: &Path) -> io::Result<()> {
+    store::turn_over(folder, Opens::Person)
+}
+
+fn copy_kept(from: &Path, to: &Path, opens: Opens) -> io::Result<bool> {
+    let copied = store::copy(from, to, opens)?;
     if copied {
         crate::apps::copy_kept(from, to)?;
     }
@@ -656,7 +701,9 @@ impl Host {
     /// Starts a host. Fails when its ports are taken, or when what an
     /// earlier host kept cannot be read.
     pub fn start(options: Options) -> io::Result<Self> {
-        let store = options.store.as_deref().map(Store::new);
+        let store = options.store.as_deref().map(|folder| {
+            Store::new(folder, if options.locks_key { Opens::Person } else { Opens::Folder })
+        });
         let kept = store.as_ref().map(Store::load).transpose()?.flatten();
         let (identity, id, paired, requires_encryption) = match kept {
             Some(kept) => {

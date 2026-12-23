@@ -18,10 +18,20 @@ pub const LOCKS: bool = cfg!(windows);
 ///
 /// When the system refuses, or has no such thing.
 pub fn lock(plain: &[u8]) -> io::Result<Vec<u8>> {
-    imp::lock(plain)
+    imp::lock(plain, imp::Opens::Person)
 }
 
-/// What [`lock`] was given.
+/// `plain`, as any program of this PC can open it again, and no other PC:
+/// for a file that two accounts pass on, and that its folder protects.
+///
+/// # Errors
+///
+/// As [`lock`].
+pub fn lock_for_pc(plain: &[u8]) -> io::Result<Vec<u8>> {
+    imp::lock(plain, imp::Opens::Pc)
+}
+
+/// What [`lock`] or [`lock_for_pc`] was given.
 ///
 /// # Errors
 ///
@@ -38,9 +48,17 @@ mod imp {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
+            CryptProtectData, CryptUnprotectData,
         },
     };
+
+    /// Who opens what is locked.
+    #[derive(Debug, Clone, Copy)]
+    pub enum Opens {
+        Person,
+        Pc,
+    }
 
     /// What Windows handed back, wiped and freed with this.
     struct Given(CRYPT_INTEGER_BLOB);
@@ -80,7 +98,11 @@ mod imp {
         Ok(CRYPT_INTEGER_BLOB { cbData: size, pbData: bytes.as_ptr().cast_mut() })
     }
 
-    pub fn lock(plain: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn lock(plain: &[u8], opens: Opens) -> io::Result<Vec<u8>> {
+        let whose = match opens {
+            Opens::Person => 0,
+            Opens::Pc => CRYPTPROTECT_LOCAL_MACHINE,
+        };
         let from = blob(plain)?;
         let mut to = Given::none();
         // SAFETY: `from` points into `plain`, which outlives the call and is
@@ -94,7 +116,7 @@ mod imp {
                 ptr::null(),
                 ptr::null(),
                 ptr::null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
+                CRYPTPROTECT_UI_FORBIDDEN | whose,
                 &raw mut to.0,
             )
         };
@@ -128,7 +150,13 @@ mod imp {
         Err(io::Error::new(io::ErrorKind::Unsupported, "this system locks no secret for a person"))
     }
 
-    pub fn lock(_plain: &[u8]) -> io::Result<Vec<u8>> {
+    #[derive(Debug, Clone, Copy)]
+    pub enum Opens {
+        Person,
+        Pc,
+    }
+
+    pub fn lock(_plain: &[u8], _opens: Opens) -> io::Result<Vec<u8>> {
         none()
     }
 
@@ -148,6 +176,15 @@ mod tests {
         assert!(!locked.windows(plain.len()).any(|part| part == plain));
         assert_eq!(unlock(&locked).expect("Windows opens it"), plain);
         assert_eq!(unlock(&lock(b"").expect("nothing is locked too")).expect("and opens"), b"");
+    }
+
+    /// What is told apart is only who opens it: here, both do.
+    #[test]
+    fn what_is_locked_for_the_pc_opens_again_and_is_not_in_clear() {
+        let plain = b"a private key, as text";
+        let locked = lock_for_pc(plain).expect("Windows locks it");
+        assert!(!locked.windows(plain.len()).any(|part| part == plain));
+        assert_eq!(unlock(&locked).expect("Windows opens it"), plain);
     }
 
     #[test]

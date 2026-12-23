@@ -8,7 +8,7 @@
 
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError, Weak,
         mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
@@ -21,6 +21,7 @@ use leto_core::model::Pin;
 use leto_host::{
     apps::Edit,
     link::{Link, Running, Status},
+    server,
     service::{self, FROM, INSTALL, NO_ROOM, OWNER, TO, UNINSTALL},
 };
 use leto_system::service::State;
@@ -350,6 +351,31 @@ impl Changing {
 }
 
 fn change(what: Change, kept: Option<&PathBuf>) -> Changed {
+    // The administrator may be of another account, who does not open what
+    // is locked for this one.
+    if let (Change::SetUp, Some(kept)) = (what, kept)
+        && let Err(error) = server::ready_to_pass_on(kept)
+    {
+        return Changed::Failed(format!("what this PC is known by is not passed on: {error}."));
+    }
+    let changed = asked(what, kept);
+    if let Some(kept) = kept {
+        lock_kept(kept);
+    }
+    changed
+}
+
+/// Locks the key of the app's own host for the person again, whether the
+/// service has it now or gave it back.
+pub(super) fn lock_kept(kept: &Path) {
+    if let Err(error) = server::lock_kept(kept) {
+        log::warn!("the key of this PC as a host is not locked: {error}");
+    }
+}
+
+/// Has this same program make `what` as an administrator, once Windows
+/// asked the person.
+fn asked(what: Change, kept: Option<&PathBuf>) -> Changed {
     let kept = kept.map(|kept| kept.to_string_lossy().into_owned());
     let mut arguments: Vec<String> = Vec::new();
     match what {

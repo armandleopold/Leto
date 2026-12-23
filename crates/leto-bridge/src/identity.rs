@@ -4,7 +4,8 @@
 //! camera, when the page came over HTTPS. No authority vouches for an
 //! address on a home network, so the bridge vouches for itself: the browser
 //! warns the first time, and the person accepts once. The certificate is
-//! kept between runs so that once stays once.
+//! kept between runs so that once stays once. Its private key is locked for
+//! the person signed in where the system does so ([`leto_system::safe`]).
 
 use std::{
     fs, io,
@@ -14,7 +15,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use leto_client::store::write_private;
+use leto_client::store::replace_private;
+use leto_system::safe::{self, Safe};
 use rcgen::{CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair};
 use ring::digest;
 use rustls::{
@@ -36,7 +38,18 @@ const RENEWED_BEFORE: Duration = Duration::from_secs(30 * 24 * 3600);
 /// behind.
 const BACKDATED: Duration = Duration::from_secs(24 * 3600);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What that file holds: the key in clear, or locked.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    certificate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
+    /// See [`Safe::lock`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    locked_private_key: Option<String>,
+    expires: u64,
+}
+
 pub struct Identity {
     /// The certificate, as PEM.
     pub certificate: String,
@@ -50,13 +63,17 @@ impl Identity {
     /// The identity kept in `directory`, or a new one when there is none or
     /// the old one is about to run out.
     pub fn load_or_create(directory: &Path, now: SystemTime) -> io::Result<Self> {
+        Self::kept_with(directory, now, Safe::of_this_system())
+    }
+
+    fn kept_with(directory: &Path, now: SystemTime, safe: Option<Safe>) -> io::Result<Self> {
         let file = directory.join(FILE_NAME);
         match fs::read(&file) {
             Ok(bytes) => {
-                let saved: Self = serde_json::from_slice(&bytes)
+                let saved: Written = serde_json::from_slice(&bytes)
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                if saved.good_at(now + RENEWED_BEFORE) {
-                    return Ok(saved);
+                if seconds(now + RENEWED_BEFORE) < saved.expires {
+                    return Self::opened(saved, &file, safe);
                 }
                 log::info!("the bridge's certificate is running out: making a new one");
             }
@@ -65,13 +82,54 @@ impl Identity {
         }
 
         let identity = Self::create(&names(), now)?;
-        fs::create_dir_all(directory)?;
-        let json = serde_json::to_vec_pretty(&identity)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let temporary = file.with_extension("json.tmp");
-        write_private(&temporary, &json)?;
-        fs::rename(&temporary, &file)?;
+        identity.keep(&file, safe)?;
         Ok(identity)
+    }
+
+    /// The identity `file` holds. A key in clear, where the system locks
+    /// secrets, is written again locked. The old file stays until the new
+    /// one is whole, and is still good when that fails.
+    fn opened(saved: Written, file: &Path, safe: Option<Safe>) -> io::Result<Self> {
+        let Written { certificate, private_key, locked_private_key, expires } = saved;
+        let in_clear = private_key.is_some();
+        let private_key = match (private_key, locked_private_key) {
+            (Some(key), _) => key,
+            (None, Some(locked)) => safe
+                .and_then(|safe| safe.unlock(&locked))
+                .ok_or_else(|| safe::closed(file, "have every browser accept a new certificate"))?,
+            (None, None) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{} holds no private key", file.display()),
+                ));
+            }
+        };
+        let identity = Self { certificate, private_key, expires };
+        if in_clear && safe.is_some() {
+            match identity.keep(file, safe) {
+                Ok(()) => log::info!("the private key in {} is now locked", file.display()),
+                Err(error) => {
+                    log::warn!(
+                        "the private key in {} could not be locked: {error}",
+                        file.display()
+                    );
+                }
+            }
+        }
+        Ok(identity)
+    }
+
+    fn keep(&self, file: &Path, safe: Option<Safe>) -> io::Result<()> {
+        let locked = safe.map(|safe| safe.lock(self.private_key.as_bytes())).transpose()?;
+        let written = Written {
+            certificate: self.certificate.clone(),
+            private_key: locked.is_none().then(|| self.private_key.clone()),
+            locked_private_key: locked,
+            expires: self.expires,
+        };
+        let json = serde_json::to_vec_pretty(&written)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        replace_private(file, &json)
     }
 
     /// A new certificate for a bridge reached under `names`: host names and
@@ -92,10 +150,6 @@ impl Identity {
             private_key: key.serialize_pem(),
             expires: seconds(now + VALID_FOR),
         })
-    }
-
-    fn good_at(&self, time: SystemTime) -> bool {
-        seconds(time) < self.expires
     }
 
     /// What a browser shows as the certificate's SHA-256 fingerprint, for
@@ -206,6 +260,38 @@ mod tests {
         let later = now + VALID_FOR - RENEWED_BEFORE + Duration::from_secs(1);
         let renewed = Identity::load_or_create(&folder, later).unwrap();
         assert_ne!(first.certificate, renewed.certificate);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_key_in_clear_is_locked_and_stays_the_same() {
+        let folder = folder("identity-locked");
+        let now = SystemTime::now();
+        let kept = |safe| Identity::kept_with(&folder, now, safe);
+        let on_disk = || fs::read_to_string(folder.join(FILE_NAME)).unwrap();
+        // As every Leto wrote it before.
+        let first = kept(None).unwrap();
+        let before = on_disk();
+        assert!(before.contains("PRIVATE KEY") && !before.contains("locked"));
+
+        // A system that does not lock it leaves it as it was, still good.
+        let same = kept(Some(Safe::that_never_locks())).unwrap();
+        assert_eq!((same.private_key, on_disk()), (first.private_key.clone(), before));
+
+        for _ in 0..2 {
+            let same = kept(Some(Safe::for_tests())).unwrap();
+            assert_eq!(same.certificate, first.certificate);
+            assert_eq!(same.private_key, first.private_key);
+            assert!(!on_disk().contains("PRIVATE KEY"));
+        }
+
+        // One that does not open is told, and no other takes its place.
+        let locked = on_disk();
+        for safe in [None, Some(Safe::that_never_opens())] {
+            let error = kept(safe).err().unwrap();
+            assert!(error.to_string().contains("does not open"), "{error}");
+            assert_eq!(on_disk(), locked);
+        }
         let _ = fs::remove_dir_all(&folder);
     }
 

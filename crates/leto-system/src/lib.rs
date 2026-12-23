@@ -58,6 +58,7 @@ pub mod pipe;
 pub mod priority;
 pub mod programs;
 pub mod run;
+pub mod safe;
 pub mod screen_driver;
 pub mod secret;
 pub mod service;

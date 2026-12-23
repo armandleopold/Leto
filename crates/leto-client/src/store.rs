@@ -3,7 +3,7 @@
 //! Everything lives in one JSON file. The private key in it is what the hosts
 //! trust, so the file is created readable by its owner only where the system
 //! allows that to be said, and the key in it is locked for that person where
-//! the system does so ([`crate::safe`]).
+//! the system does so ([`leto_system::safe`]).
 
 use std::{
     fs, io,
@@ -11,9 +11,8 @@ use std::{
 };
 
 use leto_core::model::{HostId, HostKind};
+use leto_system::safe::{self, Safe};
 use serde::{Deserialize, Serialize};
-
-use crate::safe::Safe;
 
 const FILE_NAME: &str = "client.json";
 
@@ -162,9 +161,13 @@ impl Store {
     }
 
     fn unlock(&self, locked: &str) -> io::Result<String> {
-        let safe = self.safe.ok_or_else(|| crate::safe::closed(&self.path))?;
-        safe.unlock(locked).ok_or_else(|| crate::safe::closed(&self.path))
+        let safe = self.safe.ok_or_else(|| closed(&self.path))?;
+        safe.unlock(locked).ok_or_else(|| closed(&self.path))
     }
+}
+
+fn closed(path: &Path) -> io::Error {
+    safe::closed(path, "pair this device again")
 }
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
@@ -173,7 +176,11 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 
 /// Writes a private file in the place of another in one step, as
 /// [`write_private`] does a new one.
-pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+///
+/// # Errors
+///
+/// When it cannot be written: the old one stays.
+pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)?;
     }

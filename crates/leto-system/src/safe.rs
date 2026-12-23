@@ -1,32 +1,56 @@
 //! The private keys Leto keeps on disk, locked for the person signed in
-//! where the system does that ([`leto_system::secret`]: Windows). Elsewhere
+//! where the system does that ([`crate::secret`]: Windows). Elsewhere
 //! the file is readable by its owner alone, and holds them as text.
 
 use std::{fmt::Write as _, io, path::Path};
 
-use leto_system::secret;
+use crate::secret;
 
 type Turn = fn(&[u8]) -> io::Result<Vec<u8>>;
 
 /// How a system locks a secret, and opens it again.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Safe {
+pub struct Safe {
     lock: Turn,
+    lock_for_pc: Turn,
     unlock: Turn,
 }
 
 impl Safe {
     /// The one of this system, if it has one.
+    #[must_use]
     pub fn of_this_system() -> Option<Self> {
-        secret::LOCKS.then_some(Self { lock: secret::lock, unlock: secret::unlock })
+        secret::LOCKS.then_some(Self {
+            lock: secret::lock,
+            lock_for_pc: secret::lock_for_pc,
+            unlock: secret::unlock,
+        })
     }
 
     /// `plain` locked, as text to write in a file. Opened again before it is
     /// given, since what it replaces may be the only copy.
+    ///
+    /// # Errors
+    ///
+    /// When the system does not lock it, or does not open it again.
     pub fn lock(self, plain: &[u8]) -> io::Result<String> {
+        self.locked_by(self.lock, plain)
+    }
+
+    /// As [`Self::lock`], for whoever reads the file on this PC: the time an
+    /// administrator takes to pass a key on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub fn lock_for_pc(self, plain: &[u8]) -> io::Result<String> {
+        self.locked_by(self.lock_for_pc, plain)
+    }
+
+    fn locked_by(self, lock: Turn, plain: &[u8]) -> io::Result<String> {
         let failed =
             |error: io::Error| io::Error::other(format!("the system did not lock a key: {error}"));
-        let locked = (self.lock)(plain).map_err(failed)?;
+        let locked = lock(plain).map_err(failed)?;
         if (self.unlock)(&locked).map_err(failed)? != plain {
             return Err(io::Error::other("the system did not give back the key it locked"));
         }
@@ -37,6 +61,7 @@ impl Safe {
     }
 
     /// What was locked, or nothing when it does not open.
+    #[must_use]
     pub fn unlock(self, locked: &str) -> Option<String> {
         let digits = locked.trim().as_bytes();
         if !digits.len().is_multiple_of(2) {
@@ -57,44 +82,49 @@ impl Safe {
 }
 
 /// What the person is told when the key in `path` does not open. The file is
-/// left as it is: it opens again in the account it belongs to.
-pub(crate) fn closed(path: &Path) -> io::Error {
+/// left as it is: it opens again in the account it belongs to. `over` is
+/// what starting over is: "pair this device again".
+#[must_use]
+pub fn closed(path: &Path, over: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
             "the private key in {} does not open. Only the Windows account that made it can open \
              it, on the same PC: it may come from another account or another PC, or the password \
-             of the account was reset. Leto left the file as it is. To start over and pair this \
-             device again, move it elsewhere",
+             of the account was reset. Leto left the file as it is. To start over and {over}, move \
+             it elsewhere",
             path.display()
         ),
     )
 }
 
-#[cfg(test)]
+/// Those of the tests, in every crate that keeps a key: they protect
+/// nothing.
+#[doc(hidden)]
 impl Safe {
     /// One that turns every byte around: enough to tell what is locked from
     /// what is not.
+    #[must_use]
     pub fn for_tests() -> Self {
-        Self { lock: turned, unlock: turned }
+        Self { lock: turned, lock_for_pc: turned, unlock: turned }
     }
 
+    #[must_use]
     pub fn that_never_locks() -> Self {
-        Self { lock: refused, unlock: turned }
+        Self { lock: refused, lock_for_pc: refused, unlock: turned }
     }
 
+    #[must_use]
     pub fn that_never_opens() -> Self {
-        Self { lock: turned, unlock: refused }
+        Self { lock: turned, lock_for_pc: turned, unlock: refused }
     }
 }
 
-#[cfg(test)]
 #[allow(clippy::unnecessary_wraps)]
 fn turned(bytes: &[u8]) -> io::Result<Vec<u8>> {
     Ok(bytes.iter().map(|byte| !byte).collect())
 }
 
-#[cfg(test)]
 fn refused(_bytes: &[u8]) -> io::Result<Vec<u8>> {
     Err(io::Error::from(io::ErrorKind::PermissionDenied))
 }

@@ -19,13 +19,10 @@ use std::{
 };
 
 use leto_core::model::TunnelSummary;
+use leto_system::safe::{self, Safe};
 use leto_tunnel::{Config, Door, Tunnel};
 
-use crate::{
-    Error,
-    safe::{self, Safe},
-    store,
-};
+use crate::{Error, store};
 
 /// The file beside the settings. It holds a private key, as `client.json`
 /// does, and is kept as private: locked whole where the system locks
@@ -66,7 +63,7 @@ impl Kept {
             return self
                 .safe
                 .and_then(|safe| safe.unlock(locked))
-                .ok_or_else(|| safe::closed(&self.path));
+                .ok_or_else(|| safe::closed(&self.path, "add the tunnel again"));
         }
         if self.safe.is_some() {
             match self.write(&text) {

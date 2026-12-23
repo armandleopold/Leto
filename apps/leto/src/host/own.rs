@@ -73,6 +73,20 @@ pub fn kept() -> Option<std::path::PathBuf> {
     apart::places().map(|(_, kept)| kept)
 }
 
+/// Locks the key an earlier Leto left there in clear, on a thread of its
+/// own: once the service streams this PC, no host of the app reads it, and
+/// it is the same key.
+fn lock_kept() {
+    if !leto_system::secret::LOCKS {
+        return;
+    }
+    let Some(kept) = kept() else { return };
+    let locking = move || apart::lock_kept(&kept);
+    if let Err(error) = thread::Builder::new().name("leto-host key".to_owned()).spawn(locking) {
+        log::warn!("the key of this PC as a host is not looked at: {error}");
+    }
+}
+
 /// What the card says on a PC without the driver that plugs gamepads.
 const NO_GAMEPADS: &str = "Gamepads are not passed on: this PC lacks the ViGEmBus driver that \
                            plugs them. Leto's installer for Windows adds it, from leto.re. Stream again once it is there.";
@@ -451,6 +465,8 @@ pub struct Own {
     /// The handle of Leto's window, which the one that chooses a file
     /// opens over.
     handle: Option<isize>,
+    /// The key of this PC as a host was looked at, see [`lock_kept`].
+    key_seen: bool,
 }
 
 impl Default for Own {
@@ -470,6 +486,7 @@ impl Default for Own {
             cable: None,
             apps: List::default(),
             handle: None,
+            key_seen: false,
         }
     }
 }
@@ -488,6 +505,9 @@ impl Own {
         ctx: &egui::Context,
     ) {
         self.handle = window;
+        if !std::mem::replace(&mut self.key_seen, true) {
+            lock_kept();
+        }
         self.service.look(false);
         if self.code.follow(ctx)
             && let Some(hosting) = hosting(&self.state)

@@ -7,12 +7,21 @@
 //! lose it and every device has to pair again. `host.json` holds the id the
 //! host gives itself, and the paired devices: the certificate of each, the
 //! name it goes by, and what it may do.
+//!
+//! Where the system locks secrets for a person ([`leto_system::safe`]), the
+//! key is locked in the folder of a person, and the file says so on its
+//! first line. It is not in the folder of Leto's service, which only the
+//! system and administrators open: the host there runs as neither of the
+//! accounts that hand it over and take it back. In between it is locked for
+//! this PC, so that an administrator of another account can pass it on.
 
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use leto_system::safe::{self, Safe};
 use serde::{Deserialize, Serialize};
 
 use crate::rights::EVERY_RIGHT;
@@ -20,6 +29,96 @@ use crate::rights::EVERY_RIGHT;
 const KEY: &str = "host-key.pem";
 const CERTIFICATE: &str = "host-cert.pem";
 const STATE: &str = "host.json";
+
+/// The first line of a key that is locked for a person: see [`Safe::lock`].
+const LOCKED: &str = "# Locked by Leto for the Windows account that shares this PC.";
+
+/// The first line of a key on its way between a person and Leto's service:
+/// see [`Safe::lock_for_pc`].
+const ON_ITS_WAY: &str = "# Locked by Leto for this PC.";
+
+/// Held while a key is read and written again: the app does both from
+/// several threads.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Who may open a key once it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opens {
+    /// Whoever may open its folder.
+    Folder,
+    /// The person this program runs as.
+    Person,
+    /// Whoever may open its folder, on this PC only.
+    Pc,
+}
+
+/// The file of a key, and how the system locks one.
+struct Key {
+    path: PathBuf,
+    safe: Option<Safe>,
+}
+
+impl Key {
+    fn of(folder: &Path, safe: Option<Safe>) -> Self {
+        Self { path: folder.join(KEY), safe }
+    }
+
+    /// The key, as PEM, and whom it was written for.
+    fn read(&self) -> io::Result<(String, Opens)> {
+        let text = fs::read_to_string(&self.path)?;
+        let (locked, opens) = if let Some(locked) = text.strip_prefix(LOCKED) {
+            (locked, Opens::Person)
+        } else if let Some(locked) = text.strip_prefix(ON_ITS_WAY) {
+            (locked, Opens::Pc)
+        } else {
+            return Ok((text, Opens::Folder));
+        };
+        let key = self
+            .safe
+            .and_then(|safe| safe.unlock(locked))
+            .ok_or_else(|| safe::closed(&self.path, "pair every device again"))?;
+        Ok((key, opens))
+    }
+
+    /// Writes it whole or not at all: the one that was there stays until
+    /// then. Where the system locks nothing, it is written as it is.
+    fn write(&self, key: &str, opens: Opens) -> io::Result<()> {
+        let written = match (self.safe, opens) {
+            (None, _) | (_, Opens::Folder) => key.to_owned(),
+            (Some(safe), Opens::Person) => format!("{LOCKED}\n{}\n", safe.lock(key.as_bytes())?),
+            (Some(safe), Opens::Pc) => {
+                format!("{ON_ITS_WAY}\n{}\n", safe.lock_for_pc(key.as_bytes())?)
+            }
+        };
+        let draft = self.path.with_extension("pem.new");
+        write_private(&draft, written.as_bytes())?;
+        fs::rename(draft, &self.path)
+    }
+
+    /// Has the key open for `opens` alone from now on.
+    fn turn_over(&self, opens: Opens) -> io::Result<()> {
+        if self.safe.is_none() {
+            return Ok(());
+        }
+        let (key, now) = match self.read() {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if now == opens { Ok(()) } else { self.write(&key, opens) }
+    }
+}
+
+/// Has the key kept in `folder`, if there is one, open for `opens` alone.
+/// Nothing changes where the system locks nothing.
+pub(crate) fn turn_over(folder: &Path, opens: Opens) -> io::Result<()> {
+    let _one = one_at_a_time();
+    Key::of(folder, Safe::of_this_system()).turn_over(opens)
+}
 
 /// What `host.json` holds.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -70,6 +169,9 @@ pub(crate) struct Paired {
 #[derive(Debug, Clone)]
 pub(crate) struct Store {
     folder: PathBuf,
+    /// Whom the key is written for.
+    opens: Opens,
+    safe: Option<Safe>,
 }
 
 /// What a host that ran before left behind.
@@ -82,19 +184,30 @@ pub(crate) struct Kept {
 }
 
 impl Store {
-    pub fn new(folder: &Path) -> Self {
-        Self { folder: folder.to_owned() }
+    pub fn new(folder: &Path, opens: Opens) -> Self {
+        Self { folder: folder.to_owned(), opens, safe: Safe::of_this_system() }
     }
 
     /// What was kept, or `None` for a host that starts for the first time.
     /// Files that are there and cannot be read are an error: starting over
-    /// would silently unpair every device.
+    /// would silently unpair every device. A key that is not locked as it
+    /// should be is written again, and still good when that fails.
     pub fn load(&self) -> io::Result<Option<Kept>> {
-        let key = match fs::read_to_string(self.folder.join(KEY)) {
-            Ok(key) => key,
+        let _one = one_at_a_time();
+        let file = Key::of(&self.folder, self.safe);
+        let (key, opens) = match file.read() {
+            Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        if self.safe.is_some() && opens != self.opens {
+            match file.write(&key, self.opens) {
+                Ok(()) => log::info!("{} is now kept for: {:?}", file.path.display(), self.opens),
+                Err(error) => {
+                    log::warn!("{} could not be written again: {error}", file.path.display());
+                }
+            }
+        }
         let certificate = fs::read_to_string(self.folder.join(CERTIFICATE))?;
         let state = match fs::read(self.folder.join(STATE)) {
             Ok(state) => serde_json::from_slice(&state).map_err(io::Error::other)?,
@@ -126,8 +239,9 @@ impl Store {
 
     /// Keeps who the host is. Done once, when it first starts.
     pub fn keep_identity(&self, certificate: &pem::Pem, key: &pem::Pem) -> io::Result<()> {
+        let _one = one_at_a_time();
         fs::create_dir_all(&self.folder)?;
-        write_private(&self.folder.join(KEY), pem::encode(key).as_bytes())?;
+        Key::of(&self.folder, self.safe).write(&pem::encode(key), self.opens)?;
         fs::write(self.folder.join(CERTIFICATE), pem::encode(certificate))
     }
 
@@ -165,10 +279,17 @@ impl Store {
 
 /// Copies what a host keeps in `from` to `to`, for another host to take it
 /// up there: the same PC to every device. Returns whether `from` held any.
-/// Each file is written anew, and takes what the folder `to` allows.
-pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<bool> {
-    let key = match fs::read(from.join(KEY)) {
-        Ok(key) => key,
+/// Each file is written anew, and takes what the folder `to` allows. The
+/// key is written there for `opens`, and never as a lock that does not open
+/// here: that is an error, before anything is written.
+pub(crate) fn copy(from: &Path, to: &Path, opens: Opens) -> io::Result<bool> {
+    copy_with(from, to, opens, Safe::of_this_system())
+}
+
+fn copy_with(from: &Path, to: &Path, opens: Opens, safe: Option<Safe>) -> io::Result<bool> {
+    let _one = one_at_a_time();
+    let key = match Key::of(from, safe).read() {
+        Ok((key, _)) => key,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
@@ -179,7 +300,7 @@ pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<bool> {
         Err(error) => return Err(error),
     };
     fs::create_dir_all(to)?;
-    write_private(&to.join(KEY), &key)?;
+    Key::of(to, safe).write(&key, opens)?;
     fs::write(to.join(CERTIFICATE), certificate)?;
     match state {
         Some(state) => fs::write(to.join(STATE), state)?,
@@ -229,7 +350,7 @@ mod tests {
     #[test]
     fn a_host_finds_again_who_it_is_and_its_devices() {
         let folder = folder("again");
-        let store = Store::new(&folder);
+        let store = Store::new(&folder, Opens::Person);
         assert!(store.load().expect("an empty folder reads").is_none());
 
         let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
@@ -256,10 +377,10 @@ mod tests {
     #[test]
     fn a_host_copied_elsewhere_is_the_same_host_there() {
         let (from, to) = (folder("copied-from"), folder("copied-to"));
-        assert!(!copy(&from, &to).expect("nothing to copy is no error"));
+        assert!(!copy(&from, &to, Opens::Folder).expect("nothing to copy is no error"));
         assert!(!to.exists());
 
-        let store = Store::new(&from);
+        let store = Store::new(&from, Opens::Person);
         let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
         let key = pem::Pem::new("PRIVATE KEY", vec![4, 5, 6]);
         store.keep_identity(&certificate, &key).expect("the identity is kept");
@@ -270,8 +391,11 @@ mod tests {
         fs::create_dir_all(&to).expect("made");
         fs::write(to.join(KEY), "another key").expect("written");
 
-        assert!(copy(&from, &to).expect("copied"));
-        let kept = Store::new(&to).load().expect("the folder reads").expect("a host is there");
+        assert!(copy(&from, &to, Opens::Folder).expect("copied"));
+        let kept = Store::new(&to, Opens::Folder)
+            .load()
+            .expect("the folder reads")
+            .expect("a host is there");
         assert_eq!((kept.certificate, kept.key, kept.id), (certificate, key, "an id".to_owned()));
         assert_eq!(kept.devices, devices);
         #[cfg(unix)]
@@ -284,12 +408,90 @@ mod tests {
         let _ = fs::remove_dir_all(&to);
     }
 
+    #[test]
+    fn a_key_in_clear_is_locked_and_the_host_stays_the_same() {
+        let folder = folder("locked");
+        let with = |safe| Store { folder: folder.clone(), opens: Opens::Person, safe };
+        let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
+        let key = pem::Pem::new("PRIVATE KEY", vec![4, 5, 6]);
+        // As every Leto wrote it before.
+        with(None).keep_identity(&certificate, &key).expect("the identity is kept");
+        let on_disk = || fs::read_to_string(folder.join(KEY)).expect("the key is there");
+        assert_eq!(on_disk(), pem::encode(&key));
+        // What a stop in the middle leaves behind does no harm.
+        fs::write(folder.join("host-key.pem.new"), "half a ke").expect("written");
+
+        // A system that does not lock it leaves it as it was, still good.
+        let kept = with(Some(Safe::that_never_locks())).load().expect("it reads").expect("a host");
+        assert_eq!((kept.key, on_disk()), (key.clone(), pem::encode(&key)));
+
+        for _ in 0..2 {
+            let kept = with(Some(Safe::for_tests())).load().expect("it reads").expect("a host");
+            assert_eq!((&kept.key, &kept.certificate), (&key, &certificate));
+            assert!(on_disk().starts_with(LOCKED) && !on_disk().contains("PRIVATE KEY"));
+        }
+
+        // One that does not open is told, and no other takes its place.
+        let locked = on_disk();
+        for safe in [None, Some(Safe::that_never_opens())] {
+            let error = with(safe).load().err().expect("nothing to start from");
+            assert!(error.to_string().contains("does not open"), "{error}");
+            assert_eq!(on_disk(), locked);
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// The way of the key to Leto's service and back: the person's app
+    /// readies it, and an administrator, perhaps of another account, passes
+    /// it on.
+    #[test]
+    fn a_locked_key_goes_to_the_service_and_comes_back() {
+        let (app, service) = (folder("way-app"), folder("way-service"));
+        let safe = Some(Safe::for_tests());
+        let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
+        let key = pem::Pem::new("PRIVATE KEY", vec![4, 5, 6]);
+        let store = Store { folder: app.clone(), opens: Opens::Person, safe };
+        store.keep_identity(&certificate, &key).expect("the identity is kept");
+        let on_disk =
+            |folder: &Path| fs::read_to_string(folder.join(KEY)).expect("the key is there");
+        assert!(on_disk(&app).starts_with(LOCKED));
+
+        // One that does not open here is not passed on as it is.
+        let closed = copy_with(&app, &service, Opens::Folder, Some(Safe::that_never_opens()));
+        assert!(closed.is_err() && !service.exists());
+
+        Key::of(&app, safe).turn_over(Opens::Pc).expect("readied");
+        assert!(on_disk(&app).starts_with(ON_ITS_WAY) && !on_disk(&app).contains("PRIVATE KEY"));
+        assert!(copy_with(&app, &service, Opens::Folder, safe).expect("copied"));
+        // The service opens it with no one's account.
+        assert_eq!(on_disk(&service), pem::encode(&key));
+
+        // What stays with the person is locked for them again.
+        Key::of(&app, safe).turn_over(Opens::Person).expect("locked");
+        assert!(on_disk(&app).starts_with(LOCKED));
+
+        assert!(copy_with(&service, &app, Opens::Pc, safe).expect("copied"));
+        assert!(on_disk(&app).starts_with(ON_ITS_WAY));
+        let kept = store.load().expect("it reads").expect("a host");
+        assert_eq!((kept.key, kept.certificate), (key, certificate));
+        assert!(on_disk(&app).starts_with(LOCKED));
+        let _ = fs::remove_dir_all(&app);
+        let _ = fs::remove_dir_all(&service);
+    }
+
+    #[test]
+    fn a_host_that_never_was_has_no_key_to_turn_over() {
+        let folder = folder("no-key");
+        Key::of(&folder, Some(Safe::for_tests())).turn_over(Opens::Pc).expect("nothing to do");
+        assert!(!folder.exists());
+    }
+
     /// Armand's PC paired its first device on 2026-11-30, before devices
     /// had names: that device stays paired.
     #[test]
     fn devices_kept_before_they_had_names_are_still_paired() {
         let folder = folder("unnamed");
-        let store = Store::new(&folder);
+        let store = Store::new(&folder, Opens::Person);
         let certificate = pem::Pem::new("CERTIFICATE", vec![1, 2, 3]);
         store.keep_identity(&certificate, &pem::Pem::new("PRIVATE KEY", vec![4])).expect("kept");
         let device = pem::encode(&pem::Pem::new("CERTIFICATE", vec![7, 8]));
@@ -316,7 +518,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let folder = folder("private");
-        let store = Store::new(&folder);
+        let store = Store::new(&folder, Opens::Person);
         let certificate = pem::Pem::new("CERTIFICATE", vec![1]);
         store.keep_identity(&certificate, &pem::Pem::new("PRIVATE KEY", vec![2])).expect("kept");
         let mode = fs::metadata(folder.join(KEY)).expect("the key is there").permissions().mode();
@@ -330,7 +532,7 @@ mod tests {
         fs::create_dir_all(&folder).expect("a folder");
         fs::write(folder.join(KEY), "secret words that are no key").expect("written");
         fs::write(folder.join(CERTIFICATE), "neither is this").expect("written");
-        let error = Store::new(&folder).load().err().expect("nothing to start from");
+        let error = Store::new(&folder, Opens::Person).load().err().expect("nothing to start from");
         assert!(!error.to_string().contains("secret"), "{error}");
         let _ = fs::remove_dir_all(&folder);
     }

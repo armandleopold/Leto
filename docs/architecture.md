@@ -1184,9 +1184,18 @@ rather than changed. Leto never makes a new identity in its place, since every
 PC would then have to be paired again. An earlier version of Leto does not
 read a locked file, and says so. A program that runs as the same person can
 still open both: what the lock keeps out is whoever gets a copy of the files,
-or the disk. Not locked: the certificate of the bridge, and the key of Leto's own
-host, in a folder that only the system and administrators may open when its
-service runs it, and in the person's profile otherwise.
+or the disk.
+
+The private key of the bridge's certificate (`bridge/certificate.json`) and that
+of Leto's own host (`host/host-key.pem`) are locked the same way, under the same
+rules. The host that Leto's service runs is apart: its key is in clear in a
+folder that only the system and administrators may open. The administrator who
+sets the service up may be of another account than the person, and would not
+open their lock. So the app locks the key for the PC instead of the person
+(`CRYPTPROTECT_LOCAL_MACHINE`) while Windows asks for an administrator, and for
+the person again once the change is made or refused. The key comes back from the
+service locked for the PC too, until the person's Leto starts. A key that does
+not open stops the change before the service is set up.
 
 What it does not do, and what was tried:
 
