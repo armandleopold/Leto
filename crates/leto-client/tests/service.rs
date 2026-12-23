@@ -566,10 +566,10 @@ fn a_stream_starts_with_what_its_link_carries_and_spreads_its_pictures_there() {
         choices: Choices { bitrate_kbps: Some(50_000), link, ..Choices::default() },
     });
     let started = rate(&desk);
-    assert_eq!((started.kbps, started.most_kbps), (8_000, 50_000));
+    assert_eq!((started.kbps, started.most_kbps), (15_000, 50_000));
     assert_eq!(started.link, LinkKind::Cellular);
     wait_for("the host to spread its pictures", || {
-        host.stream_report().is_some_and(|report| report.spread && report.bitrate_kbps == 8_000)
+        host.stream_report().is_some_and(|report| report.spread && report.bitrate_kbps >= 15_000)
     });
     wait_for("pictures", || desk.service.shell().counter.tally().frames > 20);
     let tally = desk.service.shell().counter.tally();

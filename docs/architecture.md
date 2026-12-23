@@ -456,14 +456,23 @@ rate of the settings is the most a stream gets, and the engine's `Governor`
   knows itself (`Choices::link`), as its engine runs on the bridge.
 - Its speed, as far as the card says. A stream never takes more than six
   tenths of a Wi-Fi link or nine of a cable, and on a mobile network or
-  towards a PC far away it starts at 8 or 15 Mbit/s and climbs from there. A
-  rate that got through in the last hour is what the next stream starts with.
+  towards a PC far away it starts at 15 or 20 Mbit/s and climbs from there. A
+  rate that got through in the last hour is what the next stream starts with,
+  but never less than half of those.
 - How steady it is, twice a second: the packets that never came, and how much
   longer than at its best the PC takes to answer. Answers that slow down come
-  before any loss, and cost 15 % of the rate. Losses that would break
-  pictures cost 30 % or more. It goes up by small steps after 3 to 10 seconds
-  without trouble, depending on the link, and waits longer before a rate that
-  failed.
+  before any loss, and cost 15 % of the rate, down to a third of what a
+  stream starts with: when that did not help, the stream is not the cause.
+  Losses that break pictures cost 30 % or more. On anything but a cable at
+  home a bad moment is an accident, and only trouble that goes on for a
+  second or two counts, while the stream uses enough of its rate to be the
+  cause. The rate goes up by a quarter after each two or three seconds
+  without trouble, and by small steps with longer waits near one that failed.
+
+A stream that is lost and asked for again starts as a new one on the link it
+finds (`Governor::again`). A Wi-Fi that is left looks, as it dies, like one
+that carries less and less: a phone that went over to 5G used to come back at
+1 Mbit/s and took minutes to climb.
 
 Nothing in the GameStream protocol changes a bit rate once a stream plays.
 Leto's own host says that it can (`<LetoBitrate>1</LetoBitrate>` in its
