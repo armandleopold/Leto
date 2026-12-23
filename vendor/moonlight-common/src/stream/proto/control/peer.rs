@@ -26,6 +26,7 @@ use crate::{
                     encrypt_clientbound_control_packet_into,
                     encrypt_serverbound_control_packet_into,
                 },
+                numbers::{NumbersByKey, number_of},
                 packet::{
                     ControlPacket, ControlPacketConfig, EncryptedControlHeader, EnetChannel,
                     PacketDirection,
@@ -178,13 +179,14 @@ pub enum ControlHostEvent {
 
 #[derive(Debug)]
 struct PeerData {
-    send_sequence_number: u32,
     config: ControlPeerConfig,
 }
 
 pub struct ControlHost {
     crypto_backend: DynCryptoBackend,
     peer_data: HashMap<ControlPeerId, PeerData>,
+    /// Leto: which packets came and how many were sent, by key.
+    numbers: NumbersByKey,
     host: EnetHost,
     events: VecDeque<ControlHostEvent>,
 }
@@ -199,6 +201,7 @@ impl ControlHost {
         Ok(Self {
             crypto_backend,
             peer_data: Default::default(),
+            numbers: Default::default(),
             host: EnetHost::new(
                 now,
                 EnetConfig {
@@ -258,13 +261,7 @@ impl ControlHost {
             return Err(PacketSendError::PeerNotFound.into());
         }
 
-        self.peer_data.insert(
-            id,
-            PeerData {
-                send_sequence_number: 0,
-                config,
-            },
-        );
+        self.peer_data.insert(id, PeerData { config });
 
         Ok(())
     }
@@ -322,12 +319,17 @@ impl ControlHost {
 
         let mut encrypted_buffer = [0; EncryptedControlHeader::SIZE + ControlPacket::MAX_SIZE];
         let buffer = if let Some((method, aes_key)) = data.config.encryption {
+            // Leto: a number is used once with a key, whatever happens to
+            // the connection.
+            let numbers = self
+                .numbers
+                .of(aes_key, data.config.role.incoming_direction());
             let encrypted_len = match data.config.role {
                 ControlPeerRole::Client => encrypt_serverbound_control_packet_into(
                     &self.crypto_backend,
                     method,
                     aes_key,
-                    data.send_sequence_number,
+                    numbers.next,
                     &unencrypted_buffer[0..len],
                     &mut encrypted_buffer,
                 )?,
@@ -335,14 +337,14 @@ impl ControlHost {
                     &self.crypto_backend,
                     method,
                     aes_key,
-                    data.send_sequence_number,
+                    numbers.next,
                     &unencrypted_buffer[0..len],
                     &mut encrypted_buffer,
                 )?,
             };
 
             // increase sequence number
-            data.send_sequence_number = data.send_sequence_number.wrapping_add(1);
+            numbers.next = numbers.next.wrapping_add(1);
 
             &encrypted_buffer[0..encrypted_len]
         } else {
@@ -440,6 +442,23 @@ impl ControlHost {
 
                     let mut unencrypted_buffer = [0; ControlPacket::MAX_SIZE];
                     let buffer = if let Some((method, aes_key)) = peer_data.config.encryption {
+                        // Leto: a packet that came already is dropped. Not
+                        // with the encryption of GeForce Experience: its
+                        // seal only holds the last byte of the number.
+                        let mut numbers = match (method, number_of(&data)) {
+                            (ControlEncryptionMethod::Sunshine, Some(number)) => {
+                                let incoming = peer_data.config.role.incoming_direction();
+                                Some((self.numbers.of(aes_key, incoming), number))
+                            }
+                            _ => None,
+                        };
+                        if let Some((numbers, number)) = &numbers
+                            && !numbers.came.is_new(*number)
+                        {
+                            debug!(number, "dropping a control packet that came already");
+                            continue;
+                        }
+
                         let unencrypted_result = match peer_data.config.role {
                             ControlPeerRole::Client => decrypt_clientbound_control_packet_into(
                                 &self.crypto_backend,
@@ -464,6 +483,10 @@ impl ControlHost {
                                 continue;
                             }
                         };
+
+                        if let Some((numbers, number)) = &mut numbers {
+                            numbers.came.note(*number);
+                        }
 
                         &unencrypted_buffer[0..unencrypted_len]
                     } else {

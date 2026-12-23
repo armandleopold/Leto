@@ -162,6 +162,11 @@ Each is marked with a comment that starts with `Leto:`.
   made up for it (Armand, 2026-12-22). After a second with nothing at all a
   keyframe is still asked for, and the next picture is taken all the same.
   Tested in `crates/leto-client/tests/stream.rs`.
+- `src/stream/proto/control/numbers.rs`, used by `peer.rs`: a packet of the
+  control stream is taken once, by its number, and only a packet that opened
+  counts. The numbers go with the key and not with the connection, in both
+  directions. The last 65,536 numbers are remembered. The commit took every
+  packet that opened. Tested in `crates/leto-host/tests/control.rs`.
 - `src/crypto/rustcrypto.rs` and `Cargo.toml`: `rsa` 0.10 in place of 0.9,
   whose timing could tell of the key (RUSTSEC-2023-0071), and the versions of
   `der`, `spki`, `pkcs8`, `signature`, `x509-cert`, `sha1` and `sha2` that go
