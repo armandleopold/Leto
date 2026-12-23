@@ -123,7 +123,7 @@ fn play_chime(speakers: Option<&str>) -> Result<(), String> {
     // every other time, through ALSA, and plays the time after.
     for _ in 0..3 {
         let mut speaker =
-            Speaker::open(CHIME_RATE, speakers).map_err(|error| sentence(&error.to_string()))?;
+            Speaker::open(CHIME_RATE, 2, speakers).map_err(|error| sentence(&error.to_string()))?;
         if chimed(&mut speaker) {
             return Ok(());
         }
@@ -890,6 +890,11 @@ impl Backend {
                 log::info!("HDR is not asked for: the graphics card here has no 4:4:4 with it");
                 choices.hdr = Codecs::NONE;
             }
+        }
+        if let Request::Play { choices, .. } = &mut request
+            && choices.sound.is_none()
+        {
+            choices.sound = Some(leto_media::output_layout(desk.chosen().speakers.as_deref()));
         }
         if matches!(request, Request::Play { .. }) {
             // A new stream leaves its pictures in a place of its own: what

@@ -23,13 +23,18 @@ const RETRY_EVERY: Duration = Duration::from_secs(2);
 /// How often the holes in the sound are told in the log, when there were.
 const TELL_EVERY: Duration = Duration::from_secs(5);
 
-/// Plays stereo sound on the output the person chose, or the system's
+/// Plays sound on the output the person chose, or the system's
 /// default one.
 ///
 /// Follows the system when the default output changes, and opens the output
 /// again when it was lost, for example when headphones were unplugged.
+///
+/// Sound with more channels than the output has speakers is mixed down to
+/// those there are.
 pub struct Speaker {
     sample_rate: u32,
+    /// Channels of the sound it is given.
+    channels: usize,
     /// The output asked for, by its name. `None`: the default one.
     name: Option<String>,
     output: Option<Output>,
@@ -44,6 +49,8 @@ pub struct Speaker {
 /// An open output and the sound waiting for it.
 struct Output {
     queue: Arc<Mutex<Queue>>,
+    /// Channels it plays on.
+    speakers: usize,
     /// Set by the output when it can no longer play.
     lost: Arc<AtomicBool>,
     /// Playing stops when this is dropped.
@@ -51,14 +58,15 @@ struct Output {
 }
 
 impl Speaker {
-    /// Opens the output named `name`, or the default one, for stereo sound
-    /// at `sample_rate`.
-    pub fn open(sample_rate: u32, name: Option<&str>) -> Result<Self, Error> {
-        let output = Output::open(sample_rate, name)?;
+    /// Opens the output named `name`, or the default one, for sound of
+    /// `channels` channels at `sample_rate`.
+    pub fn open(sample_rate: u32, channels: usize, name: Option<&str>) -> Result<Self, Error> {
+        let output = Output::open(sample_rate, channels, name)?;
         let name = name.map(str::to_owned);
         let now = Instant::now();
         Ok(Self {
             sample_rate,
+            channels: channels.max(1),
             name,
             output: Some(output),
             last_try: now,
@@ -67,22 +75,27 @@ impl Speaker {
         })
     }
 
+    /// How many channels the output plays on. None while there is no output.
+    pub fn speakers(&self) -> usize {
+        self.output.as_ref().map_or(0, |output| output.speakers)
+    }
+
     /// Whether the output stopped playing, and none has taken its place
     /// yet. [`Speaker::play`] looks for another every now and then.
     pub fn is_lost(&self) -> bool {
         self.output.as_ref().is_none_or(|output| output.lost.load(Ordering::Relaxed))
     }
 
-    /// Plays stereo samples (left, right, left, right…) after the ones
-    /// already waiting. Never blocks: sound that cannot be played is dropped.
-    pub fn play(&mut self, stereo: &[f32]) {
+    /// Plays samples of every channel, interleaved (left, right, left,
+    /// right…), after the ones already waiting. Never blocks: sound that cannot be played is dropped.
+    pub fn play(&mut self, sound: &[f32]) {
         if self.output.as_ref().is_some_and(|output| output.lost.load(Ordering::Relaxed)) {
             log::warn!("the sound output was lost, looking for another");
             self.output = None;
         }
         if self.output.is_none() && self.last_try.elapsed() >= RETRY_EVERY {
             self.last_try = Instant::now();
-            match Output::open(self.sample_rate, self.name.as_deref()) {
+            match Output::open(self.sample_rate, self.channels, self.name.as_deref()) {
                 Ok(output) => {
                     self.output = Some(output);
                     // A new queue counts from nothing.
@@ -94,8 +107,8 @@ impl Speaker {
         }
         if let Some(output) = &self.output {
             let mut queue = lock(&output.queue);
-            queue.push(stereo);
-            self.arrived += (stereo.len() / 2) as u64;
+            queue.push(sound);
+            self.arrived += (sound.len() / self.channels) as u64;
             let (when, dry_runs, dropped) = self.told;
             let gone_by = when.elapsed();
             if gone_by >= TELL_EVERY {
@@ -119,14 +132,15 @@ impl Speaker {
 }
 
 impl Output {
-    fn open(sample_rate: u32, name: Option<&str>) -> Result<Self, Error> {
+    fn open(sample_rate: u32, channels: usize, name: Option<&str>) -> Result<Self, Error> {
         let device = endpoints::output(name)?;
         let offered = device.supported_output_configs().map_err(speaker_error)?;
-        let chosen = choose(offered, sample_rate).ok_or_else(|| {
+        let chosen = choose(offered, sample_rate, channels).ok_or_else(|| {
             Error::Speaker(format!("the sound output cannot play at {sample_rate} Hz"))
         })?;
 
-        let queue = Arc::new(Mutex::new(Queue::new(sample_rate, usize::from(chosen.channels()))));
+        let queue = Queue::new(sample_rate, channels, usize::from(chosen.channels()));
+        let queue = Arc::new(Mutex::new(queue));
         let lost = Arc::new(AtomicBool::new(false));
 
         // Ask for small chunks to keep the delay low. Not every output takes
@@ -145,11 +159,12 @@ impl Output {
             match start(&device, &chosen, config, &queue, &lost) {
                 Ok(stream) => {
                     log::info!(
-                        "sound plays on {} channels as {} at {sample_rate} Hz",
+                        "sound of {channels} channels plays on {} as {} at {sample_rate} Hz",
                         chosen.channels(),
                         chosen.sample_format(),
                     );
-                    return Ok(Self { queue, lost, _stream: stream });
+                    let speakers = usize::from(chosen.channels());
+                    return Ok(Self { queue, speakers, lost, _stream: stream });
                 }
                 Err(error) => failure = Some(error),
             }
@@ -158,12 +173,13 @@ impl Output {
     }
 }
 
-/// Picks the configuration to play stereo at `sample_rate` among those the
-/// output offers: two channels when it can, in the sample format that loses
-/// the least.
+/// Picks the configuration to play `wanted` channels at `sample_rate` among
+/// those the output offers: as many channels when it can, more rather than
+/// fewer when it cannot, in the sample format that loses the least.
 fn choose(
     offered: impl IntoIterator<Item = SupportedStreamConfigRange>,
     sample_rate: u32,
+    wanted: usize,
 ) -> Option<SupportedStreamConfig> {
     offered
         .into_iter()
@@ -177,9 +193,9 @@ fn choose(
             };
             let channels = match range.channels() {
                 0 => return None,
-                2 => (0, 0),
-                1 => (2, 0),
-                more => (1, more),
+                same if usize::from(same) == wanted => (0, 0),
+                more if usize::from(more) > wanted => (1, more),
+                fewer => (2, u16::MAX - fewer),
             };
             Some(((channels, format), range.try_with_sample_rate(sample_rate)?))
         })
@@ -265,7 +281,14 @@ mod tests {
     }
 
     fn chosen(offered: &[SupportedStreamConfigRange]) -> Option<(u16, SampleFormat)> {
-        choose(offered.iter().cloned(), 48_000)
+        chosen_for(offered, 2)
+    }
+
+    fn chosen_for(
+        offered: &[SupportedStreamConfigRange],
+        channels: usize,
+    ) -> Option<(u16, SampleFormat)> {
+        choose(offered.iter().cloned(), 48_000, channels)
             .map(|config| (config.channels(), config.sample_format()))
     }
 
@@ -289,6 +312,17 @@ mod tests {
         ];
         assert_eq!(chosen(&offered), Some((6, SampleFormat::I16)));
         assert_eq!(chosen(&offered[..1]), Some((1, SampleFormat::F32)));
+    }
+
+    #[test]
+    fn surround_sound_takes_the_speakers_there_are() {
+        let offered = [2, 6, 8].map(|count| offer(count, 48_000, 48_000, SampleFormat::F32));
+        let count = |offered: &[_], wanted| chosen_for(offered, wanted).map(|chosen| chosen.0);
+        assert_eq!(count(&offered, 6), Some(6));
+        assert_eq!(count(&offered, 8), Some(8));
+        assert_eq!(count(&offered[..2], 8), Some(6));
+        assert_eq!(count(&[offered[0], offered[2]], 6), Some(8));
+        assert_eq!(count(&offered[..1], 8), Some(2));
     }
 
     #[test]

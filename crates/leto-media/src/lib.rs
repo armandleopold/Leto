@@ -40,11 +40,15 @@ mod microphone;
 mod played;
 mod queue;
 mod screen;
+// Windows' sound outputs are set through C interfaces.
+#[allow(unsafe_code)]
+mod sink;
 mod sound;
 mod speaker;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod straight;
+mod surround;
 mod video;
 mod voice;
 
@@ -52,14 +56,16 @@ pub use camera::{Camera, camera_names, look_for_cameras};
 pub use card::Card;
 pub use convert::Planes;
 pub use encode::{Encoded, PictureEncoder, Sending};
-pub use endpoints::{microphones, speakers};
+pub use endpoints::{microphones, output_layout, speakers};
 pub use feed::{CameraFeed, Carrier, Fed, Feeding, Limits};
 pub use kept::Kept;
 pub use microphone::Microphone;
 pub use played::{PLAYED_RATE, Played};
 pub use screen::{Colours, ScreenStream, Shot, Standard, Wanted};
+pub use sink::put_back as put_sound_output_back;
 pub use sound::SoundDecoder;
 pub use speaker::Speaker;
+pub use surround::{SoundCoding, SoundEncoder};
 pub use video::{
     Pane, Picture, VideoDecoder, decodable, decodable_in_ten_bits, decodes_full_colour,
 };

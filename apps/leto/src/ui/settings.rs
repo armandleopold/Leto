@@ -6,7 +6,7 @@
 //! is kept at once.
 
 use egui::{Align, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2, vec2};
-use leto_core::engine::{BITRATES_KBPS, Codec, Decodable, ScreenMode};
+use leto_core::engine::{BITRATES_KBPS, Codec, Decodable, ScreenMode, SoundLayout};
 
 use super::{tunnel, widgets};
 use crate::{
@@ -494,6 +494,35 @@ pub fn picture(
 /// When the PC and Leto are quiet. Where the sound plays is chosen above
 /// these, on the card of `devices`.
 pub fn sound(ui: &mut Ui, settings: &mut Settings) {
+    // The page of a browser plays two channels.
+    if cfg!(not(target_arch = "wasm32")) {
+        card(ui, "Speakers", |ui| {
+            // Only there does Leto know how many speakers an output has.
+            let automatic = if cfg!(any(windows, target_os = "macos")) {
+                "Automatic asks the PC for as many speakers as the sound output here has."
+            } else {
+                "Automatic is stereo here."
+            };
+            let about = format!(
+                "{automatic} Surround sound is mixed down where there are fewer. Counts from the \
+                 next stream."
+            );
+            row(ui, "Surround sound", &about, LIST_WIDTH, |ui| {
+                let shown =
+                    |sound: Option<SoundLayout>| sound.map_or("Automatic", SoundLayout::name);
+                egui::ComboBox::from_id_salt("speakers of the stream")
+                    .width(LIST_WIDTH)
+                    .selected_text(shown(settings.sound))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut settings.sound, None, shown(None));
+                        for layout in SoundLayout::ALL {
+                            let layout = Some(layout);
+                            ui.selectable_value(&mut settings.sound, layout, shown(layout));
+                        }
+                    });
+            });
+        });
+    }
     card(ui, "Quiet", |ui| {
         let about = "The sound plays on this device only.";
         row(ui, "Mute the PC's speakers", about, SWITCH_WIDTH, |ui| {

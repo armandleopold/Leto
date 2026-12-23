@@ -226,6 +226,11 @@ if that is what came. Only Leto's own host and the stand-in host send it.
 With `--hdr`, on Windows, it asks for HDR if the graphics card decodes it, and
 says "in HDR" if that is what came.
 
+With `--sound 5.1` or `--sound 7.1` it asks for surround sound, and reports
+the loudest of each speaker. The melody of the stand-in host goes round the
+speakers, so all of them have to be heard; with `--bitrate` at 15 Mbit/s or
+more the sound comes in high quality, a stream for each speaker.
+
 It also says whether the PC takes a microphone and a camera, and with
 `--microphone` and `--camera` it sends this device's meanwhile.
 

@@ -401,8 +401,18 @@ What this first version does, and what it leaves for later:
   each `Session` asks for ticks a millisecond apart for as long as it lives
   (`leto_system::clock`), as Moonlight does through SDL. Other systems count
   finely by themselves.
-- Sound is stereo Opus, decoded in Rust and played on the system's default
-  output. Between the network and the speakers sits a queue of a few tens of
+- Sound is Opus in stereo, 5.1 or 7.1. "Surround sound", in the Sound
+  section of the settings, chooses; left on Automatic, a stream asks for what
+  the sound output of this device has, on Windows and macOS, and for stereo
+  elsewhere, where the system does not say it reliably. Surround travels as
+  several Opus streams in one packet, one for a pair of speakers or for a
+  single one (`leto_media::surround`), and a host says in its DESCRIBE which
+  speaker each is. From 15 Mbit/s up Leto asks for the high quality, a stream
+  for each speaker, as Moonlight does. A host without surround sends stereo,
+  and an output with fewer speakers than the stream gets them mixed into those
+  it has. The statistics say what arrives. A browser stays in stereo.
+- Sound is decoded in Rust, or by the system on Android, and played on the
+  output chosen in the settings, the system's own by default. Between the network and the speakers sits a queue of a few tens of
   milliseconds: it waits for a small cushion before playing, fills up again
   after running dry, and skips ahead when sound piles up, so that sound never
   drifts behind the picture. A stream whose first second of sound did not
@@ -1347,10 +1357,27 @@ pairs with as with a Sunshine. It is made of these parts.
   `LETO_HOST_NVENC=0` in the app's environment leaves it alone, which is
   the way to compare the two.
 - The sound is `leto_media::Played`: what the default sound output plays,
-  as Windows hands it over (WASAPI loopback, through cpal), mixed to two
-  channels, brought to 48 kHz and encoded with Opus in packets of five
+  as Windows hands it over (WASAPI loopback, through cpal), mixed to the
+  channels the device asked for (2, 6 or 8), brought to 48 kHz and encoded with Opus in packets of five
   milliseconds. An output that plays nothing hands nothing over, and
   silence is sent then.
+- A game plays surround only when the PC's output has the speakers, and
+  most have two. When a device asks for more than the output has, Leto looks
+  for "Steam Streaming Speakers", the output without loudspeakers that Steam
+  installs for Remote Play, gives it the speakers and makes it the PC's output
+  for the length of the stream, as Sunshine and Apollo do
+  (`leto_media`'s `sink.rs`). Windows has no documented call for that: Leto
+  uses the one they use, `IPolicyConfig`. The outputs the PC had come back
+  when the stream ends; what they were is also written to a file in `%TEMP%`,
+  so that a Leto that was cut short puts them back when it next shares the PC.
+- A PC whose default output is the virtual cable of the microphone would send
+  a device its own voice back. When a stream starts, Leto has such a PC play on
+  another output in the same way ("Steam Streaming Speakers" first, or else one
+  that carries no microphone), in stereo as well, and puts the default one back
+  when it ends. A PC that has no other output keeps it, and the log says so.
+  Without that output the stream still has the speakers asked for, filled
+  from the two channels the PC plays. Leto does not install it. None of this
+  ran on a real PC yet.
 
 - The keyboard and the mouse of a device become the PC's own
   (`leto_system::hands`, through `SendInput`). A key arrives as its place
@@ -1602,7 +1629,7 @@ What it does not do yet:
 - Capture the screens Windows keeps to itself, where it asks for a password
   or for an administrator, unless Leto's service streams the PC: the last
   picture stays, and the screen is asked for again every second.
-- Make a screen for a device, surround sound, or more than the main
+- Make a screen for a device, or more than the main
   screen.
 - Encode HDR on a card that is not NVIDIA's.
 - Let a device do less than everything. Apollo grants what a device may
@@ -1742,7 +1769,7 @@ operating system directly (capture, codecs, virtual devices) opts back in with
 `#![allow(unsafe_code)]` at its top, and keeps that code in as few modules as
 possible. `leto-system` is one: its `unsafe` is in the modules for Windows,
 and on Unix in the one that marks packets (`priority.rs`),
-each call with the reason it is sound. `leto-media` opts in for five modules
+each call with the reason it is sound. `leto-media` opts in for six modules
 only: its Windows video decoder (`video/windows.rs`), which calls Media
 Foundation and Direct3D 11, the drawing of pictures by the graphics card
 (`card.rs`), which calls OpenGL, the pictures that stay on the card
@@ -1750,4 +1777,6 @@ Foundation and Direct3D 11, the drawing of pictures by the graphics card
 the pictures the card shows itself (`straight.rs`), which calls
 Direct3D 11 and DXGI, and the screen of a shared PC (`screen/windows.rs` and
 the files under it), which calls DXGI's desktop duplication, Direct3D 11,
-Media Foundation's encoders and the encoder of NVIDIA's driver.
+Media Foundation's encoders and the encoder of NVIDIA's driver, and the
+output a shared PC plays on during a surround stream (`sink.rs`), which calls
+Windows' sound devices.

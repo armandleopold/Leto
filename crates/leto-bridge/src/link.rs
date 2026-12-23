@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use futures_util::{SinkExt as _, StreamExt as _};
 use leto_client::{
     Client, Service, Shell,
-    engine::{Choices, Codec, Codecs, Event, Request},
+    engine::{Choices, Codec, Codecs, Event, Request, SoundLayout},
 };
 use leto_core::{
     bridge::{Down, Frame, LONGEST_CAMERA_PICTURE, Up, VOICE_PACKET},
@@ -261,7 +261,8 @@ fn hear(
     }
 }
 
-/// `request`, with a stream in H.264 only: the bridge reads what a picture
+/// `request`, with a stream in H.264 and stereo only: the page plays two
+/// channels, and the bridge reads what a picture
 /// is made of to tell the browser, and knows how to only for H.264.
 fn in_h264(request: Request) -> Request {
     match request {
@@ -270,6 +271,7 @@ fn in_h264(request: Request) -> Request {
                 codecs: Codecs::of(Codec::H264),
                 full_colour: false,
                 hdr: Codecs::NONE,
+                sound: Some(SoundLayout::Stereo),
                 ..choices
             };
             Request::Play { host, app, attempt, screen, choices }

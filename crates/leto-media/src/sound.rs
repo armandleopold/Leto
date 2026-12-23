@@ -1,17 +1,15 @@
 //! Opus to samples.
 
-use opus_decoder::OpusMultistreamDecoder;
-
-use crate::Error;
+use crate::{Error, surround::StreamsDecoder};
 
 /// The longest an Opus packet can last, in seconds.
 const LONGEST_PACKET: f32 = 0.12;
 
 /// Decodes the sound of one stream, in order.
 pub struct SoundDecoder {
-    decoder: OpusMultistreamDecoder,
-    /// On Android, the system's decoder, for plain stereo or mono: about
-    /// ten times as fast, which a Fire TV's processor needs to keep up.
+    decoder: StreamsDecoder,
+    /// On Android, the system's decoder: about ten times as fast, which a
+    /// Fire TV's processor needs to keep up.
     #[cfg(target_os = "android")]
     system: Option<leto_system::opus::OpusDecoder>,
     channels: usize,
@@ -34,25 +32,24 @@ impl SoundDecoder {
         let mapping = mapping
             .get(..channels)
             .ok_or_else(|| Error::Sound(format!("{channels} channels need a mapping that long")))?;
-        let decoder =
-            OpusMultistreamDecoder::new(sample_rate, channels, streams, coupled_streams, mapping)
-                .map_err(|error| Error::Sound(error.to_string()))?;
+        let decoder = StreamsDecoder::new(sample_rate, streams, coupled_streams, mapping)?;
         let longest = (sample_rate as f32 * LONGEST_PACKET).ceil() as usize;
         #[cfg(target_os = "android")]
-        let system = (streams == 1
-            && coupled_streams + 1 == channels
-            && mapping.iter().copied().eq(0..channels as u8))
-        .then(|| match leto_system::opus::OpusDecoder::new(sample_rate, channels as u8) {
+        let system = match leto_system::opus::OpusDecoder::new(
+            sample_rate,
+            streams as u8,
+            coupled_streams as u8,
+            mapping,
+        ) {
             Ok(system) => {
-                log::info!("sound decodes on the system's Opus decoder");
+                log::info!("sound decodes on the system's Opus decoder, {channels} channels");
                 Some(system)
             }
             Err(error) => {
                 log::warn!("sound decodes in Leto, the system's decoder did not start: {error}");
                 None
             }
-        })
-        .flatten();
+        };
         Ok(Self {
             decoder,
             #[cfg(target_os = "android")]
@@ -74,12 +71,19 @@ impl SoundDecoder {
     pub fn decode(&mut self, packet: &[u8]) -> Result<&[f32], Error> {
         #[cfg(target_os = "android")]
         if let Some(system) = &mut self.system {
-            return system.decode(packet).map_err(Error::Sound);
+            let decoded = system.decode(packet).map(<[f32]>::len);
+            if system.channels() == self.channels {
+                decoded.map_err(Error::Sound)?;
+                return Ok(self.system.as_ref().map_or(&[], |system| system.decoded()));
+            }
+            log::warn!(
+                "sound decodes in Leto: the system's decoder gives {} channels of {}",
+                system.channels(),
+                self.channels
+            );
+            self.system = None;
         }
-        let per_channel = self
-            .decoder
-            .decode_float(packet, &mut self.samples, false)
-            .map_err(|error| Error::Sound(error.to_string()))?;
+        let per_channel = self.decoder.decode(packet, &mut self.samples)?;
         Ok(&self.samples[..per_channel * self.channels])
     }
 }
