@@ -16,12 +16,14 @@
 //! Only Windows captures its screen and its sound, lets its keyboard and
 //! mouse be moved and has gamepads plugged, for now. A PC with no screen
 //! gets one of the device's size (`leto_system::virtual_screen`); one that
-//! has a screen shows that one. Its apps are those of [`apps`].
+//! has a screen shows that one. Several devices watch the same screen at
+//! once, each in the size and the codec it asked for. Its apps are those of [`apps`].
 
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -213,40 +215,50 @@ impl Packets for Listened {
     }
 }
 
-/// The keyboard and the mouse of this PC, in the hands of the device that
-/// watches it, and the gamepads of that device, plugged into this PC.
+/// The keyboard and the mouse of this PC, in the hands of the devices that
+/// watch it, and the gamepads of those devices, plugged into this PC. Each
+/// has its own: one that leaves lets go of nothing another holds.
 #[derive(Debug, Default)]
 pub struct Controlled {
-    hands: Mutex<Hands>,
-    pads: Mutex<Pads>,
+    streams: Mutex<HashMap<u64, Held>>,
+}
+
+/// What the device of one stream holds. Dropped, it is all let go.
+#[derive(Debug, Default)]
+struct Held {
+    hands: Hands,
+    pads: Pads,
 }
 
 impl Controlled {
-    /// How many gamepads of the device are plugged into this PC.
+    /// How many gamepads of the devices are plugged into this PC.
     pub fn gamepads(&self) -> usize {
-        self.pads.lock().unwrap_or_else(PoisonError::into_inner).plugged()
+        self.held().values().map(|held| held.pads.plugged()).sum()
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<u64, Held>> {
+        self.streams.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Controls for Controlled {
-    fn take(&self, input: Input) {
+    fn take(&self, stream: u64, input: Input) {
+        let mut streams = self.held();
+        let held = streams.entry(stream).or_default();
         match input {
             Input::GamepadArrived { .. } | Input::Gamepad { .. } | Input::GamepadLeft { .. } => {
-                self.pads.lock().unwrap_or_else(PoisonError::into_inner).take(input);
+                held.pads.take(input);
             }
             Input::Key { .. }
             | Input::MouseMove { .. }
             | Input::MousePosition { .. }
             | Input::MouseButton { .. }
-            | Input::Scroll { .. } => {
-                self.hands.lock().unwrap_or_else(PoisonError::into_inner).take(input);
-            }
+            | Input::Scroll { .. } => held.hands.take(input),
         }
     }
 
-    fn let_go(&self) {
-        self.hands.lock().unwrap_or_else(PoisonError::into_inner).release();
-        self.pads.lock().unwrap_or_else(PoisonError::into_inner).release();
+    fn let_go(&self, stream: u64) {
+        self.held().remove(&stream);
     }
 }
 

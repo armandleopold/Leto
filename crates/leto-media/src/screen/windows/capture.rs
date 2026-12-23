@@ -141,6 +141,12 @@ pub fn screen(named: Option<&str>) -> windows::core::Result<(ID3D11Device, IDXGI
     }
 }
 
+/// What Windows calls the screen that `output` is.
+pub fn name_of(output: &IDXGIOutput1) -> windows::core::Result<String> {
+    // SAFETY: a plain question.
+    unsafe { output.GetDesc() }.map(|about| called(&about))
+}
+
 /// What Windows calls a screen.
 fn called(about: &DXGI_OUTPUT_DESC) -> String {
     let name = &about.DeviceName;
@@ -291,23 +297,69 @@ impl Capture {
         // Windows may show the desktop where it asks for a password, or
         // for an administrator: a host that runs as the system captures it.
         leto_system::input_desktop::follow();
-        // SAFETY: plain calls into the device and the screen.
-        unsafe {
-            let (duplication, hdr) = duplicated(device, output, takes_hdr)?;
-            Ok(Self {
-                device: device.clone(),
-                commands: device.GetImmediateContext()?,
-                output: output.clone(),
-                takes_hdr,
-                hdr,
-                duplication: Some(duplication),
-                kept_since: None,
-                holding: false,
-                own: None,
-                opened: Instant::now(),
-                seen_once: false,
-                nudged: false,
-            })
+        let handed = duplicated(device, output, takes_hdr)?;
+        Self::with(device, output, takes_hdr, Some(handed))
+    }
+
+    /// The same for a screen that was captured until this moment, which
+    /// Windows may not hand over again at once: it is then asked again.
+    pub fn patient(
+        device: &ID3D11Device,
+        output: &IDXGIOutput1,
+        takes_hdr: bool,
+    ) -> windows::core::Result<Self> {
+        leto_system::input_desktop::follow();
+        let handed = duplicated(device, output, takes_hdr)
+            .inspect_err(|error| log::debug!("the screen is asked for again: {}", error.message()));
+        Self::with(device, output, takes_hdr, handed.ok())
+    }
+
+    fn with(
+        device: &ID3D11Device,
+        output: &IDXGIOutput1,
+        takes_hdr: bool,
+        handed: Option<(IDXGIOutputDuplication, bool)>,
+    ) -> windows::core::Result<Self> {
+        let hdr = handed.as_ref().is_some_and(|&(_, hdr)| hdr);
+        let kept_since = handed.is_none().then(Instant::now);
+        Ok(Self {
+            device: device.clone(),
+            // SAFETY: a plain question to the device.
+            commands: unsafe { device.GetImmediateContext()? },
+            output: output.clone(),
+            takes_hdr,
+            hdr,
+            duplication: handed.map(|(duplication, _)| duplication),
+            kept_since,
+            holding: false,
+            own: None,
+            opened: Instant::now(),
+            seen_once: false,
+            nudged: false,
+        })
+    }
+
+    /// The device it captures with.
+    pub const fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// Takes HDR from now on, or no longer: those who watch changed.
+    pub fn take_hdr(&mut self, takes_hdr: bool) {
+        if takes_hdr == self.takes_hdr {
+            return;
+        }
+        self.takes_hdr = takes_hdr;
+        let differs = if takes_hdr {
+            name_of(&self.output).is_ok_and(|name| leto_system::hdr::of_screen(&name))
+        } else {
+            self.hdr
+        };
+        if differs {
+            self.release();
+            self.duplication = None;
+            self.kept_since = Some(Instant::now());
+            self.own = None;
         }
     }
 

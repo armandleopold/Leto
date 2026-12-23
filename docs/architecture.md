@@ -1296,6 +1296,20 @@ pairs with as with a Sunshine. It is made of these parts.
   PIN is waited for keeps its place. The host stops once every connection is
   over. The control port of a stream only listens to who opens the
   connection with the secret of that stream.
+- Several devices watch the PC at once, as with Apollo, each with its own
+  size, codec, bitrate and encryption. The streams share the ports of the
+  host (`server/ports.rs`): what comes in is dealt to the stream it is of,
+  by the key its handshake is sealed with, by what the device says first on
+  the ports of pictures and sound, and by the secret its control connection
+  opens with. A device that starts a stream while it has one replaces its
+  own and no other. A device that starts the app that runs joins it; one
+  that starts another app is told that one runs already. A device that
+  leaves leaves the others alone, and so does ending the stream of one on
+  "This PC". Quitting the app from a device closes it for everyone, as with
+  Apollo. The keyboard, the mouse and the gamepads of all of them act on the
+  one PC, within what each may do, and the keys a device holds are let go
+  when it leaves. The PC hears the microphone of the device that turned
+  its own on last.
 - A packet of the control connection is taken once, when it is encrypted. The
   numbers of those that came go with the key of the stream and not with the
   connection, and only a packet that opened counts. One may come up to 65,536
@@ -1341,6 +1355,14 @@ pairs with as with a Sunshine. It is made of these parts.
   right after that one. The card is asked to be able to do what Apollo
   asks of it (Direct3D 11.1 first). A PC that shows no screen when it is
   asked, or encodes nothing then, is asked again at the next try.
+- Windows hands a screen over to a program once, so the streams of several
+  devices share what captures it (`screen/windows/shared.rs`), and each has
+  its own converter and encoder. A stream that is alone draws straight from
+  what Windows hands over. When a second one joins, the screen is captured
+  on a device of its own from then on, and each picture is copied, on the
+  card, into a texture the streams open on theirs. Whichever stream waits
+  for a picture first captures it for all, so that a slow one holds nobody
+  up. HDR is captured while every device that watches takes it.
 - A PC with no screen (nothing plugged in, or a virtual machine with a card
   of its own) gets one for the stream (`leto_system::virtual_screen`), of
   the size and the pace the device asked for. Windows still tells programs
@@ -1355,7 +1377,11 @@ pairs with as with a Sunshine. It is made of these parts.
   more; an Apollo that runs does speak to it, so Leto's service and the next
   Leto take away what a Leto that was ended left behind. Without the driver
   the stream is black as before, and the log says why. A PC that has a
-  screen streams that one, whatever its size.
+  screen streams that one, whatever its size. Every device watches the same
+  screen: while one does, it keeps the size the first asked for, and a
+  device of another shape sees it fitted in the middle of its own. Made
+  again, it would take the windows of the first away, and its stream with
+  it. Once nobody watches, the next device has it in its own size.
 - The encoder of an NVIDIA card (`screen/windows/nvenc.rs`) is a program of
   its driver, `nvEncodeAPI64.dll`, loaded from Windows' own folder when the
   card that shows the screen is NVIDIA's. Leto sets it as Apollo and

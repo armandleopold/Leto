@@ -13,14 +13,15 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
     },
     thread,
     time::{Duration, Instant},
 };
 
 use leto_client::{
-    CameraRefusal, CameraSettings, Client, Counter, Ended, Error, HostSummary, Permission, Pin,
-    StreamSettings,
+    CameraRefusal, CameraSettings, Client, Counter, Ended, Error, HostId, HostSummary, Permission,
+    Pin, Session, StreamSettings,
     files::{self, FilesRefusal},
 };
 use leto_core::{
@@ -37,21 +38,23 @@ use leto_host::{
     },
 };
 
-/// What a device did, as the keyboard and the mouse of the PC would have
-/// been told, and how often it was all let go.
+/// What the devices did, as the keyboard and the mouse of the PC would have
+/// been told, by which stream, and the streams that let it all go.
 #[derive(Debug, Default)]
 struct Told {
     taken: Mutex<Vec<Input>>,
-    let_go: Mutex<u32>,
+    by: Mutex<Vec<u64>>,
+    let_go: Mutex<Vec<u64>>,
 }
 
 impl Controls for Told {
-    fn take(&self, input: Input) {
+    fn take(&self, stream: u64, input: Input) {
+        self.by.lock().unwrap().push(stream);
         self.taken.lock().unwrap().push(input);
     }
 
-    fn let_go(&self) {
-        *self.let_go.lock().unwrap() += 1;
+    fn let_go(&self, stream: u64) {
+        self.let_go.lock().unwrap().push(stream);
     }
 }
 
@@ -717,6 +720,138 @@ fn a_stream_the_owner_ends_is_over_for_the_device() {
     assert!(client.apps(&paired.id).is_ok());
 }
 
+/// A device that watches the PC, and why its stream ended once it has.
+struct Watcher {
+    session: Session,
+    counter: Counter,
+    ended: Receiver<Ended>,
+}
+
+impl Watcher {
+    fn new(client: &Client, id: &HostId, settings: StreamSettings) -> Self {
+        let counter = Counter::default();
+        let (tell, ended) = mpsc::channel();
+        let ending = move |why| {
+            let _ = tell.send(why);
+        };
+        let session = client
+            .play(id, DESKTOP, settings, counter.video(), counter.audio(), ending)
+            .expect("the PC streams");
+        Self { session, counter, ended }
+    }
+
+    /// Waits for `more` pictures and sound: the stream plays.
+    fn plays(&self, more: u64) {
+        let before = self.counter.tally();
+        until(
+            || {
+                let now = self.counter.tally();
+                now.frames >= before.frames + more && now.audio_packets > before.audio_packets
+            },
+            "the stream stopped",
+        );
+        assert_eq!(self.ended.try_recv().ok(), None, "the stream ended");
+    }
+}
+
+#[test]
+fn several_devices_watch_the_same_pc_at_once() {
+    let (kept, one, two) = (Folder::new("shared"), Folder::new("one"), Folder::new("two"));
+    let told = Arc::new(Told::default());
+    let shared = share_with(&kept, free_port(), &told);
+    let host = shared.host();
+    let laptop = Client::open(&one.0).unwrap();
+    let phone = Client::open(&two.0).unwrap();
+    let id = pair(&laptop, host).id;
+    assert_eq!(pair(&phone, host).id, id);
+    let streaming = || host.devices().iter().map(|device| device.streaming).collect::<Vec<_>>();
+
+    // Each in a size of its own.
+    let first = Watcher::new(&laptop, &id, small());
+    first.plays(5);
+    let other = StreamSettings { width: 480, height: 270, ..small() };
+    let second = Watcher::new(&phone, &id, other);
+    second.plays(5);
+    first.plays(5);
+    assert_eq!(streaming(), [true, true]);
+    let sizes = [&first, &second]
+        .map(|watcher| watcher.counter.tally().setup.expect("pictures came"))
+        .map(|setup| (setup.width, setup.height));
+    assert_eq!(sizes, [(320, 180), (480, 270)]);
+
+    // What one holds stays held when the other leaves.
+    for (watcher, letter) in [(&first, 'A'), (&second, 'B')] {
+        let key = Key::letter(letter).unwrap();
+        let held = Input::Key { key, down: true, modifiers: Modifiers::default() };
+        let before = told.taken.lock().unwrap().len();
+        watcher.session.send(held).unwrap();
+        until(|| told.taken.lock().unwrap().len() > before, "the PC was told nothing");
+        assert_eq!(told.taken.lock().unwrap().last(), Some(&held));
+    }
+    let by = told.by.lock().unwrap().clone();
+    assert_ne!(by[0], by[1]);
+    drop(first);
+    until(|| streaming() == [false, true], "the PC never saw the first device leave");
+    until(|| !told.let_go.lock().unwrap().is_empty(), "the key it held stayed down");
+    second.plays(5);
+    assert_eq!(*told.let_go.lock().unwrap(), by[..1]);
+
+    // It comes back, and the other sees nothing of it.
+    let first = Watcher::new(&laptop, &id, small());
+    first.plays(5);
+    second.plays(5);
+
+    // The same device asking again takes the place of its own stream only.
+    let again = Watcher::new(&laptop, &id, small());
+    again.plays(5);
+    second.plays(5);
+    assert_eq!(streaming(), [true, true]);
+    drop(first);
+    again.plays(5);
+
+    // One of them closes the app, for both.
+    phone.quit_app(&id).unwrap();
+    for watcher in [again, second] {
+        let why = watcher.ended.recv_timeout(Duration::from_secs(20)).expect("it went on");
+        assert_eq!(why, Ended::ByHost);
+    }
+    assert_eq!(host.running_app(), None);
+}
+
+#[test]
+fn the_owner_ends_the_stream_of_one_device_and_the_others_go_on() {
+    let (kept, one, two) = (Folder::new("away"), Folder::new("sent"), Folder::new("stays"));
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let sent = Client::open(&one.0).unwrap();
+    let stays = Client::open(&two.0).unwrap();
+    let id = pair(&sent, host).id;
+    pair(&stays, host);
+    let first = Watcher::new(&sent, &id, small());
+    let second = Watcher::new(&stays, &id, small());
+    first.plays(3);
+    second.plays(3);
+
+    // Over for the one, which would otherwise ask for it again by itself.
+    host.end_stream_of(&host.devices()[0].key);
+    let why = first.ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    assert_eq!(why, Ended::ByHost);
+    second.plays(5);
+    assert!(host.running_app().is_some());
+
+    // The person asks for it again: it joins what runs.
+    let first = Watcher::new(&sent, &id, small());
+    first.plays(3);
+    second.plays(3);
+    assert!(host.devices().iter().all(|device| device.streaming));
+
+    // What is taken from one is taken from that one alone.
+    let watching = permission::VIEW_STREAMS | permission::LAUNCH_APPS;
+    assert!(host.allow_device(&host.devices()[1].key, watching, false));
+    second.ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    first.plays(5);
+}
+
 #[test]
 fn two_pcs_shared_by_leto_are_told_apart() {
     let (first, second) = (Folder::new("first"), Folder::new("second"));
@@ -767,12 +902,12 @@ fn what_a_device_does_is_handed_to_the_pc_and_let_go_when_its_stream_ends() {
     assert_eq!(*told.taken.lock().unwrap(), done);
     // Handed over, and not kept in a list that grows with the stream.
     assert!(shared.host().inputs().is_empty());
-    assert_eq!(*told.let_go.lock().unwrap(), 0);
+    assert!(told.let_go.lock().unwrap().is_empty());
 
     // The device leaves with the key and the button still down.
     drop(session);
     let left = Instant::now();
-    while *told.let_go.lock().unwrap() == 0 {
+    while told.let_go.lock().unwrap().is_empty() {
         assert!(left.elapsed() < Duration::from_secs(20), "nothing was let go");
         thread::sleep(Duration::from_millis(20));
     }
@@ -1465,7 +1600,7 @@ fn what_is_taken_from_a_device_that_streams_stops_at_once() {
 
     // The device still believes it may type: it is the PC that refuses.
     host.allow_device(&key, permission::KEYBOARD, false);
-    until(|| *told.let_go.lock().unwrap() == 1, "the key it held stayed down");
+    until(|| told.let_go.lock().unwrap().len() == 1, "the key it held stayed down");
     session.send(press('E')).unwrap();
     session.send(click).unwrap();
     until(|| told.taken.lock().unwrap().contains(&click), "the mouse went with the keyboard");
