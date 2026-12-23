@@ -1167,11 +1167,26 @@ server must know. The peer's name is looked up again when it stops
 answering, since an address at home changes.
 
 The file holds a private key. It is kept as `wireguard.conf` beside
-`client.json`, which holds the pairing key, and as private: readable by its
-owner alone on systems with Unix permissions, in the person's profile on
-Windows. Its text never reaches a log, and a browser
+`client.json`, which holds the pairing key, and both as private: readable by
+their owner alone on systems with Unix permissions, and in the person's
+profile on Windows, where the pairing key and the whole WireGuard file are
+also locked for their account (`leto_system::secret`, Windows' Data
+Protection API). Its text never reaches a log, and a browser
 cannot give or remove one through the bridge: the tunnel belongs to the
 device the engine runs on.
+
+Files from before Leto locked them are read as they are and written again
+locked when Leto next opens them. The new file is opened once before it takes
+the place of the old one, in one step, so a stop midway leaves one that is
+whole. A key that does not open is an error, and the file stays: it comes from
+another account or another PC, or the password of the account was reset
+rather than changed. Leto never makes a new identity in its place, since every
+PC would then have to be paired again. An earlier version of Leto does not
+read a locked file, and says so. A program that runs as the same person can
+still open both: what the lock keeps out is whoever gets a copy of the files,
+or the disk. Not locked: the certificate of the bridge, and the key of Leto's own
+host, in a folder that only the system and administrators may open when its
+service runs it, and in the person's profile otherwise.
 
 What it does not do, and what was tried:
 

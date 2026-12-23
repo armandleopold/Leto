@@ -21,11 +21,19 @@ use std::{
 use leto_core::model::TunnelSummary;
 use leto_tunnel::{Config, Door, Tunnel};
 
-use crate::{Error, store};
+use crate::{
+    Error,
+    safe::{self, Safe},
+    store,
+};
 
 /// The file beside the settings. It holds a private key, as `client.json`
-/// does, and is kept as private.
+/// does, and is kept as private: locked whole where the system locks
+/// secrets for a person, after a first line that says so ([`LOCKED`]).
 pub const FILE_NAME: &str = "wireguard.conf";
+
+/// The first line of a file that is locked, see [`Safe::lock`].
+const LOCKED: &str = "# Locked by Leto for the Windows account that added it.";
 
 /// How long after a tunnel failed to open before trying again.
 const RETRY: Duration = Duration::from_secs(10);
@@ -38,8 +46,45 @@ const KNOCKS_AT_ONCE: usize = 64;
 
 /// The tunnel of this device, opened when first needed.
 pub(crate) struct Ways {
-    path: PathBuf,
+    kept: Kept,
     state: Mutex<State>,
+}
+
+/// The WireGuard file as it is on disk.
+struct Kept {
+    path: PathBuf,
+    safe: Option<Safe>,
+}
+
+impl Kept {
+    /// Its text. One in clear, where the system locks secrets, is written
+    /// again locked. The old one stays until the new one is whole, and is
+    /// still good when that fails.
+    fn read(&self) -> io::Result<String> {
+        let text = fs::read_to_string(&self.path)?;
+        if let Some(locked) = text.strip_prefix(LOCKED) {
+            return self
+                .safe
+                .and_then(|safe| safe.unlock(locked))
+                .ok_or_else(|| safe::closed(&self.path));
+        }
+        if self.safe.is_some() {
+            match self.write(&text) {
+                Ok(()) => log::info!("the WireGuard file {} is now locked", self.path.display()),
+                Err(error) => log::warn!(
+                    "the WireGuard file {} could not be locked: {error}",
+                    self.path.display()
+                ),
+            }
+        }
+        Ok(text)
+    }
+
+    fn write(&self, text: &str) -> io::Result<()> {
+        let locked = self.safe.map(|safe| safe.lock(text.as_bytes())).transpose()?;
+        let written = locked.map_or_else(|| text.to_owned(), |it| format!("{LOCKED}\n{it}\n"));
+        store::replace_private(&self.path, written.as_bytes())
+    }
 }
 
 #[derive(Default)]
@@ -57,20 +102,30 @@ impl Ways {
     /// that cannot be used is reported, not fatal: the PCs stay reachable
     /// directly.
     pub(crate) fn open(directory: &Path) -> Self {
-        let path = directory.join(FILE_NAME);
+        Self::kept_with(directory, Safe::of_this_system())
+    }
+
+    fn kept_with(directory: &Path, safe: Option<Safe>) -> Self {
+        let kept = Kept { path: directory.join(FILE_NAME), safe };
         let mut state = State::default();
-        match fs::read_to_string(&path) {
+        match kept.read() {
             Ok(text) => match Config::parse(&text) {
                 Ok(config) => state.config = Some(config),
                 Err(error) => {
-                    log::warn!("the WireGuard file {} cannot be used: {error}", path.display());
+                    log::warn!(
+                        "the WireGuard file {} cannot be used: {error}",
+                        kept.path.display()
+                    );
                     state.problem = Some(error.to_string());
                 }
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => log::warn!("could not read {}: {error}", path.display()),
+            Err(error) => {
+                log::warn!("could not read {}: {error}", kept.path.display());
+                state.problem = Some(error.to_string());
+            }
         }
-        Self { path, state: Mutex::new(state) }
+        Self { kept, state: Mutex::new(state) }
     }
 
     /// Whether the tunnel, if there is one, leads to `address`.
@@ -121,7 +176,7 @@ impl Ways {
     /// The file the tunnel comes from, as kept.
     pub(crate) fn file(&self) -> Option<String> {
         let _state = self.lock();
-        fs::read_to_string(&self.path).ok()
+        self.kept.read().ok()
     }
 
     /// Whether Leto has a tunnel to look through.
@@ -203,21 +258,21 @@ impl Ways {
     /// it can.
     pub(crate) fn set(&self, text: &str) -> Result<TunnelSummary, Error> {
         let config = Config::parse(text).map_err(|error| Error::Tunnel(error.to_string()))?;
-        store::write_private(&self.path, text.as_bytes())?;
+        self.kept.write(text)?;
         {
             let mut state = self.lock();
             // The doors and the tunnel of the old file close.
             *state = State { config: Some(config), ..State::default() };
             let _ = state.tunnel();
         }
-        log::info!("Leto now has a WireGuard tunnel, kept in {}", self.path.display());
+        log::info!("Leto now has a WireGuard tunnel, kept in {}", self.kept.path.display());
         self.summary().ok_or_else(|| Error::Tunnel("the tunnel was removed meanwhile".to_owned()))
     }
 
     /// Forgets the tunnel and its file.
     pub(crate) fn remove(&self) -> Result<(), Error> {
         *self.lock() = State::default();
-        match fs::remove_file(&self.path) {
+        match fs::remove_file(&self.kept.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => {
                 log::info!("Leto's WireGuard tunnel was removed");
@@ -372,6 +427,45 @@ mod tests {
         let summary = Ways::open(&directory).summary().expect("the problem is told");
         assert!(summary.problem.expect("a problem").contains("PrivateKey"));
         assert!(matches!(ways.set("not a file"), Err(Error::Tunnel(_))));
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    /// Keys that stand for nothing: 32 bytes each.
+    const FILE: &str = "[Interface]\nPrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n\
+        Address = 10.8.0.2\n[Peer]\nPublicKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\n\
+        AllowedIPs = 10.8.0.0/24\nEndpoint = 127.0.0.1:9\n";
+
+    #[test]
+    fn a_file_in_clear_is_locked_and_comes_back_as_it_was() {
+        let directory = std::env::temp_dir().join(format!("leto-ways-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("a folder");
+        let path = directory.join(FILE_NAME);
+        fs::write(&path, FILE).expect("a file from before");
+        let on_disk = || fs::read_to_string(&path).expect("the file is there");
+
+        // A system that does not lock it leaves it as it was, still good.
+        let ways = Ways::kept_with(&directory, Some(Safe::that_never_locks()));
+        assert!(ways.exists());
+        assert_eq!(on_disk(), FILE);
+
+        for _ in 0..2 {
+            let ways = Ways::kept_with(&directory, Some(Safe::for_tests()));
+            assert!(ways.exists());
+            assert_eq!(ways.file().as_deref(), Some(FILE));
+            assert!(on_disk().starts_with(LOCKED) && !on_disk().contains("PrivateKey"));
+        }
+
+        // One that does not open is told, and stays until it is replaced.
+        let locked = on_disk();
+        for safe in [None, Some(Safe::that_never_opens())] {
+            let ways = Ways::kept_with(&directory, safe);
+            assert!(!ways.exists());
+            assert_eq!(ways.file(), None);
+            let problem = ways.summary().and_then(|summary| summary.problem).expect("a problem");
+            assert!(problem.contains("does not open"), "{problem}");
+            assert_eq!(on_disk(), locked);
+        }
         let _ = fs::remove_dir_all(&directory);
     }
 }
