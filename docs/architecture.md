@@ -270,18 +270,20 @@ permissions in `serverinfo`, so the engine checks them before it asks, and
 says which one is missing (`Error::NotAllowed`) instead of passing on Apollo's
 bare "Permission denied".
 
-Leto's own host does the same with the same bits (`leto_host::rights`), and
-two of its own for the microphone and the camera, which it tells no device. A
-device may do everything once its owner accepted it, and the owner takes away
-what it should not do on the device's page, with no password since the page is
-on the PC itself. The host checks every request and every key, move and button
+Leto's own host does the same with the same bits (`leto_host::rights`), and two
+of its own for the microphone and the camera, which it tells no device. Every
+device newly paired, the first included, may only list the apps and watch what
+already runs (`rights::AT_FIRST`). The owner lets it do more on the device's
+page, with no password since the page is on the PC itself. A device paired
+before there were rights keeps doing everything, and one that pairs again keeps
+what it had. The host checks every request and every key, move and button
 against what is allowed at that moment, whatever the device was told: what is
 taken away during a stream stops at once, keys held included, and a device that
 may no longer watch has its stream ended. A client reads what it may do when a
 stream starts, so what is given meanwhile may wait for its next one. What each
-device may do is kept in `host.json` with the pairings. Nothing is written for a
-device that may do everything, which therefore gets the rights a later version
-adds; one that was limited does not.
+device may do is kept in `host.json` with the pairings. Nothing is written for
+a device that may do everything, which therefore gets the rights a later
+version adds; one that was limited does not.
 
 What this first version does, and what it leaves for later:
 

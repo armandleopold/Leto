@@ -195,8 +195,8 @@ pub enum Error {
 
 /// Something the owner of a PC allows or refuses device by device.
 ///
-/// Leto's own host does it, on the card of each device: one may do
-/// everything until the owner takes some of it away.
+/// Leto's own host does it, on the card of each device: one may only list
+/// the apps and watch until the owner lets it do more.
 ///
 /// Apollo does it: the first device paired with it may do everything, and
 /// every device paired after that may only list the apps and watch, until the

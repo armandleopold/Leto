@@ -331,8 +331,9 @@ Progress:
 - Done: what each device may do on Leto's own host, chosen on the device's
   page: list the apps, watch, start apps, write and read the clipboard, send
   files, share its microphone, share its camera, gamepad, mouse, keyboard.
-  Every device has all of it at first. What is taken away stops at once,
-  during a stream too. Checked in the container: never run on Windows yet.
+  A new device lists the apps and watches, nothing more, as with Apollo; those
+  paired before keep everything. What is taken away stops at once, during a
+  stream too. Checked in the container: never run on Windows yet.
 - Done: a PC with no screen gets one of the device's size for the stream,
   through the SudoVDA driver. Before, such a PC streamed
   black unless an Apollo had just made a screen there. Run with the real

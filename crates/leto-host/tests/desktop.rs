@@ -30,7 +30,7 @@ use leto_core::{
 };
 use leto_host::{
     desktop::{self, Controlled, DESKTOP, Shared, Sharing},
-    rights::EVERY_RIGHT,
+    rights::{AT_FIRST, EVERY_RIGHT},
     server::{
         Card, Controls, Host, Outcome, Screen, Tune, permission,
         source::{Asked, Picture, Pictures, Watching},
@@ -136,9 +136,22 @@ fn until(what: impl Fn() -> bool, or_else: &str) {
     }
 }
 
+/// Pairs with the PC, whose owner then lets every device do everything.
+fn pair(client: &Client, host: &Host) -> HostSummary {
+    let paired = only_pair(client, host);
+    allow_everything(host);
+    paired
+}
+
+fn allow_everything(host: &Host) {
+    for device in host.devices() {
+        assert!(host.allow_device(&device.key, EVERY_RIGHT, true));
+    }
+}
+
 /// Adds the PC and pairs with it, as a person does: the device asks, and
 /// its PIN is typed on the PC once the PC asks for it.
-fn pair(client: &Client, host: &Host) -> HostSummary {
+fn only_pair(client: &Client, host: &Host) -> HostSummary {
     let added = client.add(&host.address()).unwrap();
     let pin = client.new_pin().unwrap();
     thread::scope(|scope| {
@@ -1256,9 +1269,16 @@ fn what_a_device_may_do_is_its_own_and_is_kept() {
     let shared = share(&folder, port);
     let host = shared.host();
     let (first, second) = (Client::open(&one.0).unwrap(), Client::open(&other.0).unwrap());
-    let (pc, same_pc) = (pair(&first, host), pair(&second, host));
+    let (pc, same_pc) = (only_pair(&first, host), only_pair(&second, host));
     let rights = |host: &Host| host.devices().iter().map(|d| d.rights.unwrap()).collect::<Vec<_>>();
-    assert_eq!(rights(host), [EVERY_RIGHT; 2], "a device may do everything at first");
+    // A new device, the first one too, sees the apps and starts none.
+    assert_eq!(rights(host), [AT_FIRST; 2]);
+    assert!(first.apps(&pc.id).is_ok());
+    let counter = Counter::default();
+    let refused = first.play(&pc.id, DESKTOP, small(), counter.video(), counter.audio(), |_| {});
+    assert!(matches!(refused, Err(Error::NotAllowed(Permission::LaunchApps))));
+    allow_everything(host);
+    assert_eq!(rights(host), [EVERY_RIGHT; 2]);
 
     // Watching goes with starting apps: nothing is left of a stream.
     let key = host.devices()[0].key.clone();
@@ -1280,9 +1300,15 @@ fn what_a_device_may_do_is_its_own_and_is_kept() {
 
     let shared = share(&folder, port);
     assert_eq!(rights(shared.host()), [EVERY_RIGHT & !apps, EVERY_RIGHT], "kept");
-    // Pairing again gives nothing back.
-    pair(&first, shared.host());
+    // Pairing again gives nothing back, and takes nothing away.
+    only_pair(&first, shared.host());
+    only_pair(&second, shared.host());
     assert_eq!(rights(shared.host()), [EVERY_RIGHT & !apps, EVERY_RIGHT]);
+    // Unpaired and paired anew, it is a new device.
+    let key = shared.host().devices()[1].key.clone();
+    assert!(shared.host().forget_device(&key));
+    only_pair(&second, shared.host());
+    assert_eq!(rights(shared.host()), [EVERY_RIGHT & !apps, AT_FIRST]);
 }
 
 #[test]

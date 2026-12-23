@@ -1325,9 +1325,9 @@ fn accepting(ui: &mut Ui, request: &mut Request) -> Option<Pressed> {
     centred(
         ui,
         widgets::dim(
-            "Once accepted, it sees the screen of this PC, hears it, uses its keyboard, its \
-             mouse and its gamepads, shares its clipboard, and can send it files, its camera and \
-             its microphone. Its card then lets you choose what it may do.",
+            "A new device only sees the apps of this PC and watches what already runs. Its card \
+             then lets you allow more: start apps, use the keyboard and the mouse, share its \
+             camera...",
         )
         .size(theme::SMALL),
     );
@@ -1398,7 +1398,8 @@ fn over(ui: &mut Ui, end: End, request: &Request) -> Option<Pressed> {
                 (typed, _) => format!("\u{201c}{typed}\u{201d}"),
             };
             let said = format!(
-                "{name} is paired with this PC. Its card is on the first screen, under your PCs."
+                "{name} is paired with this PC. Its card, on the first screen under your PCs, \
+                 says what it may do, and lets you choose more."
             );
             ("Paired", said)
         }

@@ -50,8 +50,11 @@ pub const RIGHTS: [(&str, &[Right]); 4] = [
     ),
 ];
 
-/// All of [`RIGHTS`]: what a device has until the owner of the PC takes
-/// some of it away.
+/// What a device may do once it is paired, until the owner of the PC lets
+/// it do more: Apollo's rule.
+pub const AT_FIRST: u32 = LIST_APPS | VIEW_STREAMS;
+
+/// All of [`RIGHTS`].
 pub const EVERY_RIGHT: u32 = {
     let mut every = 0;
     let mut group = 0;

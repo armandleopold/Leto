@@ -154,8 +154,8 @@ pub struct Options {
     /// Sunshine, where a paired device may do everything.
     pub permissions: Option<u32>,
     /// Each device may do what the owner of the PC lets it do
-    /// ([`Host::allow_device`]), everything until then, as on Leto's own
-    /// host. Not with [`Options::permissions`], which are those of every
+    /// ([`Host::allow_device`]), [`rights::AT_FIRST`] until then, as on
+    /// Leto's own host. Not with [`Options::permissions`], which are those of every
     /// device.
     pub rights_by_device: bool,
     /// Take the microphone of a client that offers it, the way the Apollo
@@ -2231,7 +2231,12 @@ fn pair(
                         } else {
                             pairing.name.clone()
                         };
-                        paired.push(Paired { certificate, name, rights: rights::EVERY_RIGHT });
+                        let rights = if shared.options.rights_by_device {
+                            rights::AT_FIRST
+                        } else {
+                            rights::EVERY_RIGHT
+                        };
+                        paired.push(Paired { certificate, name, rights });
                     }
                 }
                 paired.len()
