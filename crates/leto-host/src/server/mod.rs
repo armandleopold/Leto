@@ -16,10 +16,15 @@
 //! It also does what no Sunshine or Apollo does: it takes the camera of a
 //! client. See [`crate::camera`].
 //!
+//! Several devices may watch at once, as on Sunshine and Apollo: the app
+//! that runs and the screen are the same for all, and each has a stream of
+//! its own ([`Playing`]).
+//!
 //! Apps are started on the PC by a [`Starter`], when it is given one. What
 //! it does not do yet: make a screen for a client. See `docs/roadmap.md`.
 
 mod media;
+mod ports;
 pub mod source;
 mod store;
 mod stream;
@@ -31,7 +36,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread,
@@ -646,16 +651,21 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The app the host is running, and the stream to the client watching it.
+/// The app the host is running, and the streams to the devices that watch.
 #[derive(Default)]
 struct Playing {
-    /// The running app. It keeps running when the client leaves.
+    /// The running app. It keeps running when the clients leave.
     app: Option<u32>,
-    session: Option<stream::Session>,
-    /// The certificate of the device that asked for that stream.
-    device: Option<Vec<u8>>,
-    /// What that device may do now, as the stream itself looks at it.
-    rights: Arc<AtomicU32>,
+    /// The streams, one for each device, the last that began last.
+    viewers: Vec<Viewer>,
+    /// The ports they share, at each address of this computer a device
+    /// asked at.
+    ports: Vec<Weak<ports::Open>>,
+    /// The devices whose stream the owner ended while others went on
+    /// watching, by their certificates. They are told that no app runs
+    /// until they start one again: a device whose stream ends while its app
+    /// runs takes it for lost, and a Leto would ask for it again by itself.
+    sent_away: Vec<Vec<u8>>,
     /// What the last stream that ended had done.
     last: Option<StreamReport>,
     /// What the client of that stream had done with its keyboard, mouse and
@@ -665,6 +675,21 @@ struct Playing {
     last_heard: Vec<f32>,
     /// What the client asked of its screen when it last launched or resumed.
     screen_asked: Option<ScreenAsked>,
+}
+
+/// One device that watches.
+struct Viewer {
+    session: stream::Session,
+    /// Its certificate.
+    device: Option<Vec<u8>>,
+    /// What it may do now, as the stream itself looks at it.
+    rights: Arc<AtomicU32>,
+}
+
+impl Viewer {
+    fn is(&self, certificate: &[u8]) -> bool {
+        self.device.as_deref() == Some(certificate)
+    }
 }
 
 /// What a client asked of the screen of its stream when it launched an app
@@ -680,14 +705,51 @@ pub struct ScreenAsked {
 }
 
 impl Playing {
-    /// Ends the stream, if there is one, and keeps its report.
-    fn end_stream(&mut self, tell_client: bool) {
-        if let Some(mut session) = self.session.take() {
+    /// Ends the streams that are `over`, and keeps the report of the last.
+    fn end(&mut self, tell_client: bool, over: impl Fn(&Viewer) -> bool) {
+        for mut viewer in self.viewers.extract_if(.., |viewer| over(viewer)) {
+            let session = &mut viewer.session;
             session.stop(tell_client);
             self.last = Some(session.report());
             self.last_inputs = session.inputs();
             self.last_heard = session.heard();
         }
+    }
+
+    /// Ends every stream.
+    fn end_all(&mut self, tell_client: bool) {
+        self.end(tell_client, |_| true);
+    }
+
+    /// The app closes, and every stream of it ends. Returns the one that
+    /// ran.
+    fn close(&mut self) -> Option<u32> {
+        self.end_all(true);
+        self.sent_away.clear();
+        self.app.take()
+    }
+
+    /// The stream that began last, of those that play.
+    fn latest(&self) -> Option<&stream::Session> {
+        self.viewers.last().map(|viewer| &viewer.session)
+    }
+
+    /// Whether the device that shows `certificate` is watching.
+    fn watches(&self, certificate: &[u8]) -> bool {
+        self.viewers.iter().any(|viewer| viewer.is(certificate) && viewer.session.alive())
+    }
+
+    /// The ports of the streams at `address`: those the others there use,
+    /// or new ones.
+    fn ports_at(&mut self, address: IpAddr, numbers: ports::Ports) -> io::Result<Arc<ports::Open>> {
+        self.ports.retain(|open| open.strong_count() > 0);
+        let open = self.ports.iter().filter_map(Weak::upgrade);
+        if let Some(open) = open.into_iter().find(|open| open.address() == address) {
+            return Ok(open);
+        }
+        let open = Arc::new(ports::Open::at(address, numbers)?);
+        self.ports.push(Arc::downgrade(&open));
+        Ok(open)
     }
 }
 
@@ -875,15 +937,11 @@ impl Host {
 
     /// The devices the host is paired with, in the order they paired.
     pub fn devices(&self) -> Vec<PairedDevice> {
-        // The stream first, as everywhere: never both locks the other way.
+        // The streams first, as everywhere: never both locks the other way.
         let streaming = {
             let playing = lock(&self.shared.playing);
-            playing
-                .session
-                .as_ref()
-                .is_some_and(stream::Session::alive)
-                .then(|| playing.device.clone())
-                .flatten()
+            let alive = playing.viewers.iter().filter(|viewer| viewer.session.alive());
+            alive.filter_map(|viewer| viewer.device.clone()).collect::<Vec<_>>()
         };
         let cameras = self.shared.cameras.as_ref();
         let sender = cameras.and_then(|cameras| cameras.sender());
@@ -893,7 +951,7 @@ impl Host {
             .map(|device| PairedDevice {
                 key: key_of(&device.certificate),
                 name: device.name.clone(),
-                streaming: streaming.as_deref() == Some(device.certificate.as_slice()),
+                streaming: streaming.contains(&device.certificate),
                 rights: self.shared.options.rights_by_device.then_some(device.rights),
                 sends_camera: sender.as_deref() == Some(device.certificate.as_slice()),
                 sends_microphone: speaker.as_deref() == Some(device.certificate.as_slice()),
@@ -936,14 +994,14 @@ impl Host {
 
         {
             let mut playing = lock(&self.shared.playing);
-            if playing.device.as_deref() == Some(certificate.as_slice()) {
-                // Read again: the owner may have changed it once more since.
-                let rights = self.shared.may(&certificate).unwrap_or(u32::MAX);
-                playing.rights.store(rights, Ordering::SeqCst);
-                if rights & VIEW_OR_LAUNCH == 0 {
-                    // The app keeps running, as on Apollo.
-                    playing.end_stream(true);
-                }
+            // Read again: the owner may have changed it once more since.
+            let rights = self.shared.may(&certificate).unwrap_or(u32::MAX);
+            for viewer in playing.viewers.iter().filter(|viewer| viewer.is(&certificate)) {
+                viewer.rights.store(rights, Ordering::SeqCst);
+            }
+            if rights & VIEW_OR_LAUNCH == 0 {
+                // The app keeps running, as on Apollo.
+                playing.end(true, |viewer| viewer.is(&certificate));
             }
         }
         if let Some(cameras) = &self.shared.cameras
@@ -965,7 +1023,7 @@ impl Host {
     /// connection, pictures and sound are all encrypted, or no longer. A
     /// device that can is asked to encrypt all of it, and one that does not
     /// is refused, as Sunshine and Apollo do when encryption is mandatory.
-    /// A stream that plays and is not encrypted whole ends.
+    /// The streams that play and are not encrypted whole end.
     pub fn require_encryption(&self, required: bool) {
         // Before the look at the stream: one being settled looks after.
         if self.shared.requires_encryption.swap(required, Ordering::SeqCst) == required {
@@ -977,10 +1035,7 @@ impl Host {
         );
         self.shared.keep_devices();
         if required {
-            let mut playing = lock(&self.shared.playing);
-            if playing.session.as_ref().is_some_and(stream::Session::in_clear) {
-                playing.end_stream(true);
-            }
+            lock(&self.shared.playing).end(true, |viewer| viewer.session.in_clear());
         }
     }
 
@@ -999,27 +1054,34 @@ impl Host {
         if let Some(cameras) = &self.shared.cameras {
             cameras.close(&forgotten.certificate, None);
         }
-        let mut playing = lock(&self.shared.playing);
-        if playing.device.as_deref() == Some(forgotten.certificate.as_slice()) {
-            playing.end_stream(true);
-            playing.device = None;
-        }
+        lock(&self.shared.playing).end(true, |viewer| viewer.is(&forgotten.certificate));
         log::info!("a device was unpaired on this PC");
         true
     }
 
     /// The owner ends the stream of the device known as `key`, if it has
-    /// one. The app closes with it: a device takes a stream that ends while
-    /// its app runs for a lost one, and a Leto would take it up again by
-    /// itself a moment later.
+    /// one. The app closes with it, unless others watch it: a device takes a
+    /// stream that ends while its app runs for a lost one, and a Leto would
+    /// take it up again by itself a moment later. With others there, this
+    /// device alone is told that the app closed.
     pub fn end_stream_of(&self, key: &str) {
         let mut playing = lock(&self.shared.playing);
-        if let Some(device) = playing.device.clone().filter(|device| key_of(device) == key) {
-            if let Some(cameras) = &self.shared.cameras {
-                cameras.close(&device, None);
-            }
-            playing.end_stream(true);
-            self.shared.closed(playing.app.take());
+        let watching = |viewer: &&Viewer| {
+            viewer.session.alive() && viewer.device.as_deref().is_some_and(|it| key_of(it) == key)
+        };
+        let Some(device) = playing.viewers.iter().find(watching).and_then(|it| it.device.clone())
+        else {
+            return;
+        };
+        if let Some(cameras) = &self.shared.cameras {
+            cameras.close(&device, None);
+        }
+        if playing.viewers.iter().any(|viewer| viewer.session.alive() && !viewer.is(&device)) {
+            // Before its stream ends: it asks at once whether the app runs.
+            playing.sent_away.push(device.clone());
+            playing.end(true, |viewer| viewer.is(&device));
+        } else {
+            self.shared.closed(playing.close());
         }
     }
 
@@ -1029,7 +1091,9 @@ impl Host {
         *lock(&self.shared.permissions) = permissions;
         if !self.shared.options.rights_by_device {
             let rights = permissions.unwrap_or(u32::MAX);
-            lock(&self.shared.playing).rights.store(rights, Ordering::SeqCst);
+            for viewer in &lock(&self.shared.playing).viewers {
+                viewer.rights.store(rights, Ordering::SeqCst);
+            }
         }
     }
 
@@ -1054,17 +1118,18 @@ impl Host {
         lock(&self.shared.playing).screen_asked.clone()
     }
 
-    /// What the current stream has done so far, or the last one if it ended.
+    /// What the stream that began last has done so far, or the last one that
+    /// ended when none plays.
     pub fn stream_report(&self) -> Option<StreamReport> {
         let playing = lock(&self.shared.playing);
-        playing.session.as_ref().map(stream::Session::report).or(playing.last)
+        playing.latest().map(stream::Session::report).or(playing.last)
     }
 
     /// What the client did with its keyboard, mouse and gamepads during the
     /// current stream, in order, or during the last one if it ended.
     pub fn inputs(&self) -> Vec<Input> {
         let playing = lock(&self.shared.playing);
-        match &playing.session {
+        match playing.latest() {
             Some(session) => session.inputs(),
             None => playing.last_inputs.clone(),
         }
@@ -1075,7 +1140,7 @@ impl Host {
     /// seconds at most.
     pub fn heard(&self) -> Vec<f32> {
         let playing = lock(&self.shared.playing);
-        match &playing.session {
+        match playing.latest() {
             Some(session) => session.heard(),
             None => playing.last_heard.clone(),
         }
@@ -1084,15 +1149,14 @@ impl Host {
     /// The app closes on the host: the host tells the client and the stream
     /// ends.
     pub fn close_app(&self) {
-        let mut playing = lock(&self.shared.playing);
-        playing.end_stream(true);
-        self.shared.closed(playing.app.take());
+        let closed = lock(&self.shared.playing).close();
+        self.shared.closed(closed);
     }
 
     /// The host ends the stream but the app keeps running, as when the
     /// host's owner stops the session from the host's own interface.
     pub fn drop_stream(&self) {
-        lock(&self.shared.playing).end_stream(true);
+        lock(&self.shared.playing).end_all(true);
     }
 
     /// Writes into `folder` what an Apollo keeps in its settings folder, as
@@ -1164,7 +1228,7 @@ impl Host {
     /// was busy with something else for a moment: made at its time, and
     /// sent that much after it. For what a client makes of a late picture.
     pub fn hold_a_picture(&self, late: Duration) {
-        if let Some(session) = &lock(&self.shared.playing).session {
+        if let Some(session) = lock(&self.shared.playing).latest() {
             session.hold_a_picture(late);
         }
     }
@@ -1222,7 +1286,7 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        lock(&self.shared.playing).end_stream(false);
+        lock(&self.shared.playing).end_all(false);
         // A device that is kept without an answer is let go.
         if let Some(cameras) = &self.shared.cameras {
             cameras.hold(false);
@@ -1239,7 +1303,7 @@ impl Drop for Host {
             let _ = thread.join();
         }
         // One that a last request started meanwhile.
-        lock(&self.shared.playing).end_stream(false);
+        lock(&self.shared.playing).end_all(false);
     }
 }
 
@@ -1502,12 +1566,7 @@ fn clipboard(shared: &Shared, asked: &Asked, client: Option<&[u8]>) -> (&'static
     if !query.split('&').any(|pair| pair == "type=text") {
         return ("400 Bad Request", Vec::new());
     }
-    let streams = {
-        let playing = lock(&shared.playing);
-        playing.session.as_ref().is_some_and(stream::Session::alive)
-            && playing.device.as_deref() == Some(certificate)
-    };
-    if !streams {
+    if !lock(&shared.playing).watches(certificate) {
         return ("403 Forbidden", Vec::new());
     }
     if reads {
@@ -1722,10 +1781,10 @@ fn respond(
             let running = {
                 let mut playing = lock(&shared.playing);
                 // A client that left without a word: the app keeps running.
-                if playing.session.as_ref().is_some_and(|session| !session.alive()) {
-                    playing.end_stream(false);
-                }
-                playing.app
+                playing.end(false, |viewer| !viewer.session.alive());
+                let sent_away =
+                    client.as_ref().is_some_and(|device| playing.sent_away.contains(device));
+                playing.app.filter(|_| !sent_away)
             };
             // Apollo tells a paired device what it may do, and a device it
             // does not know that it may do nothing.
@@ -1849,9 +1908,9 @@ fn respond(
             failure(403, "Permission denied")
         }
         "/cancel" if secure => {
-            let mut playing = lock(&shared.playing);
-            playing.end_stream(true);
-            shared.closed(playing.app.take());
+            // For everyone who watches it, as on Sunshine and Apollo.
+            let closed = lock(&shared.playing).close();
+            shared.closed(closed);
             xml("<cancel>1</cancel>")
         }
         "/appasset" if secure && !allowed(permission::LIST_APPS | VIEW_OR_LAUNCH) => {
@@ -1876,12 +1935,15 @@ fn launch(
     device: Option<Vec<u8>>,
 ) -> (&'static str, Vec<u8>) {
     let mut playing = lock(&shared.playing);
-    let app = match (resume, playing.app) {
+    let wanted = query.get("appid").and_then(|id| id.parse::<u32>().ok());
+    // Another device may have started the same app since this one looked, or
+    // it was told that none ran: it joins.
+    let joins = resume || (playing.app.is_some() && playing.app == wanted);
+    let app = match (joins, playing.app) {
         (true, Some(app)) => app,
         (true, None) => return failure(503, "No running app to resume"),
         (false, Some(_)) => return failure(400, "An app is already running on this host"),
         (false, None) => {
-            let wanted = query.get("appid").and_then(|id| id.parse::<u32>().ok());
             // A device that launches without listing first gets what is
             // set up now too.
             let known = |apps: &[App]| apps.iter().any(|app| Some(app.id) == wanted);
@@ -1893,12 +1955,12 @@ fn launch(
             }
         }
     };
-    let starts = !resume;
+    let starts = !joins;
     // Looked at again now that the stream is this request's to start: the
     // owner of the PC may have taken it away, or unpaired the device, since
     // it asked.
     let rights = shared.may(device.as_deref().unwrap_or_default()).unwrap_or(u32::MAX);
-    if rights & if resume { VIEW_OR_LAUNCH } else { permission::LAUNCH_APPS } == 0 {
+    if rights & if joins { VIEW_OR_LAUNCH } else { permission::LAUNCH_APPS } == 0 {
         return failure(403, "Permission denied");
     }
     let rights = Arc::new(AtomicU32::new(rights));
@@ -1917,6 +1979,7 @@ fn launch(
         return failure(403, "Encryption is mandatory for this host but unsupported by the client");
     }
     let launch = stream::Launch {
+        number: shared.streams.fetch_add(1, Ordering::SeqCst),
         key: AesKey(key),
         key_id: AesIv(key_id as u32),
         encrypt_rtsp,
@@ -1940,16 +2003,19 @@ fn launch(
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
             .is_ok(),
     };
-    shared.streams.fetch_add(1, Ordering::SeqCst);
 
     playing.screen_asked = Some(ScreenAsked {
         mode: query.get("mode").map(|mode| (*mode).to_owned()),
         virtual_display: query.get("virtualDisplay") == Some(&"1"),
         scale_percent: query.get("scaleFactor").and_then(|scale| scale.parse().ok()),
     });
-    playing.end_stream(false);
+    // The same device asks again: its stream was lost, or it wants another.
+    // Those of the others go on.
+    let again = device.as_deref().unwrap_or_default();
+    playing.end(false, |viewer| viewer.is(again) || !viewer.session.alive());
+    playing.sent_away.retain(|away| away != again);
     let options = &shared.options;
-    let ports = stream::Ports {
+    let ports = ports::Ports {
         rtsp: options.port_at(21),
         video: options.port_at(9),
         control: options.port_at(10),
@@ -1966,7 +2032,9 @@ fn launch(
         log::warn!("app {app} could not be started: {error}");
         return failure(503, "Failed to start the specified application");
     }
-    let session = match stream::Session::start(local, launch, ports) {
+    let session =
+        playing.ports_at(local, ports).and_then(|ports| stream::Session::start(launch, ports));
+    let session = match session {
         Ok(session) => session,
         Err(error) => {
             if starts {
@@ -1977,9 +2045,8 @@ fn launch(
     };
     let url = session.url(local);
     playing.app = Some(app);
-    playing.session = Some(session);
-    playing.device = device;
-    playing.rights = rights;
+    playing.viewers.push(Viewer { session, device, rights });
+    log::info!("{} devices watch this PC", playing.viewers.len());
     if resume {
         xml(&format!("<sessionUrl0>{url}</sessionUrl0><resume>1</resume>"))
     } else {

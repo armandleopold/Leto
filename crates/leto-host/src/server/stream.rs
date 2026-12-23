@@ -2,7 +2,7 @@
 //!
 //! What a Sunshine or Apollo host does once an app is launched: the RTSP
 //! handshake on a TCP port, then three UDP services for control, video and
-//! audio. The picture is a test card and the sound a short melody, both
+//! audio, on ports that all the streams share ([`ports`](super::ports)). The picture is a test card and the sound a short melody, both
 //! encoded for real (H.264 and Opus), so a client decodes them exactly as it
 //! would decode a game.
 //!
@@ -12,11 +12,12 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket},
+    io::{self, Read},
+    net::{IpAddr, SocketAddr, UdpSocket},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -54,18 +55,16 @@ use moonlight_common::{
 };
 
 use leto_media::SoundCoding;
-use leto_system::{
-    datagram,
-    priority::{self, Class},
-};
+use leto_system::priority::{self, Class};
 use opus_decoder::OpusDecoder;
 
 use super::{
     media::Hands,
     permission,
+    ports::{Open, Sockets},
     source::{Asked, Controls, SOUND_PACKET, Screen, Sound, SoundAsked, Watching},
 };
-use crate::{camera::Cameras, guests::Guests, rights::needed_for};
+use crate::{camera::Cameras, rights::needed_for};
 
 /// The version the stand-in host reports, the one of a current Sunshine.
 pub(crate) const APP_VERSION: &str = "7.1.431.-1";
@@ -98,6 +97,8 @@ const RTSP_LIMIT: usize = 64 * 1024;
 
 /// What `/launch` or `/resume` asked for.
 pub(crate) struct Launch {
+    /// Which stream of the host it is, counted from its start.
+    pub number: u64,
     pub key: AesKey,
     pub key_id: AesIv,
     /// Answer RTSP encrypted, as a host does for a client that sent `corever=1`.
@@ -243,17 +244,27 @@ struct Negotiated {
     sound: SoundCoding,
 }
 
-struct Inner {
+/// A packet, and where it came from.
+type Came = (SocketAddr, Vec<u8>);
+
+pub(crate) struct Inner {
     launch: Launch,
     version: ServerVersion,
-    video: UdpSocket,
-    audio: UdpSocket,
-    control: UdpSocket,
-    microphone: UdpSocket,
+    sockets: Arc<Sockets>,
     /// What the client must send on the video and audio ports to be found.
-    ping: [u8; 16],
+    pub(super) ping: [u8; 16],
+    /// Where the client was found, for its pictures and for its sound.
+    pub(super) pictures_to: OnceLock<SocketAddr>,
+    pub(super) sound_to: OnceLock<SocketAddr>,
     /// What the client must present when it opens the control connection.
-    connect_data: u32,
+    /// It tells its packets from those of the other streams.
+    pub(super) connect_data: u32,
+    /// What arrived for this stream on the control port, and from where.
+    pub(super) control_arrives: SyncSender<Came>,
+    control: Mutex<Option<Receiver<Came>>>,
+    /// What arrived on the microphone's port.
+    pub(super) microphone_arrives: SyncSender<Vec<u8>>,
+    microphone: Mutex<Option<Receiver<Vec<u8>>>>,
     rtsp_sequence: AtomicU32,
     stop: AtomicBool,
     /// The host itself ends the stream: tell the client before leaving.
@@ -291,30 +302,19 @@ struct Inner {
     hands: Mutex<Hands>,
 }
 
-/// The ports of a stream, each any free one when 0.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Ports {
-    pub rtsp: u16,
-    pub video: u16,
-    pub control: u16,
-    pub audio: u16,
-    pub microphone: u16,
-}
+/// Packets that wait for a stream to take them, at most.
+const WAITING: usize = 1024;
 
 /// One stream to one client, from `/launch` until either side leaves.
 pub(crate) struct Session {
     inner: Arc<Inner>,
-    rtsp_port: u16,
-    rtsp: Option<thread::JoinHandle<()>>,
+    /// The ports it shares with the others, which close after the last.
+    ports: Arc<Open>,
 }
 
 impl Session {
-    /// Opens the ports of a new stream on `interface`.
-    pub fn start(interface: IpAddr, launch: Launch, ports: Ports) -> io::Result<Self> {
-        let listener = TcpListener::bind((interface, ports.rtsp))?;
-        listener.set_nonblocking(true)?;
-        let rtsp_port = listener.local_addr()?.port();
-
+    /// A new stream on `ports`, which others may be using.
+    pub fn start(launch: Launch, ports: Arc<Open>) -> io::Result<Self> {
         let mut random = [0u8; 12];
         fill_random(&mut random)?;
         // Sixteen printable characters, as Sunshine sends them in a header.
@@ -322,16 +322,21 @@ impl Session {
         let mut ping_bytes = [0u8; 16];
         ping_bytes.copy_from_slice(ping.as_bytes());
 
+        let (control_arrives, control) = mpsc::sync_channel(WAITING);
+        let (microphone_arrives, microphone) = mpsc::sync_channel(WAITING);
         let inner = Arc::new(Inner {
             launch,
             version: APP_VERSION
                 .parse()
                 .map_err(|_| io::Error::other("the version the host reports is not one"))?,
-            video: UdpSocket::bind((interface, ports.video))?,
-            audio: UdpSocket::bind((interface, ports.audio))?,
-            control: UdpSocket::bind((interface, ports.control))?,
-            microphone: UdpSocket::bind((interface, ports.microphone))?,
+            sockets: Arc::clone(&ports.sockets),
             ping: ping_bytes,
+            pictures_to: OnceLock::new(),
+            sound_to: OnceLock::new(),
+            control_arrives,
+            control: Mutex::new(Some(control)),
+            microphone_arrives,
+            microphone: Mutex::new(Some(microphone)),
             connect_data: u32::from_le_bytes([random[8], random[9], random[10], random[11]]) | 1,
             rtsp_sequence: AtomicU32::new(0),
             stop: AtomicBool::new(false),
@@ -358,17 +363,14 @@ impl Session {
             hands: Mutex::new(Hands::default()),
         });
 
-        let rtsp = thread::spawn({
-            let inner = Arc::clone(&inner);
-            move || serve_rtsp(&inner, &listener)
-        });
-        Ok(Self { inner, rtsp_port, rtsp: Some(rtsp) })
+        ports.add(&inner);
+        Ok(Self { inner, ports })
     }
 
     /// The address a client finishes the handshake on, as `/launch` reports it.
     pub fn url(&self, address: IpAddr) -> String {
         let scheme = if self.inner.launch.encrypt_rtsp { "rtspenc" } else { "rtsp" };
-        format!("{scheme}://{}", SocketAddr::new(address, self.rtsp_port))
+        format!("{scheme}://{}", SocketAddr::new(address, self.ports.rtsp()))
     }
 
     /// Whether a client is, or may still become, connected.
@@ -436,14 +438,12 @@ impl Session {
     pub fn stop(&mut self, tell_client: bool) {
         self.inner.terminate.store(tell_client, Ordering::SeqCst);
         self.inner.stop.store(true, Ordering::SeqCst);
-        self.inner.wake_microphone();
-        if let Some(rtsp) = self.rtsp.take() {
-            let _ = rtsp.join();
-        }
+        // None is started after this: see `start_media`.
         let media: Vec<_> = lock(&self.inner.media).drain(..).collect();
         for thread in media {
             let _ = thread.join();
         }
+        self.ports.remove(&self.inner);
     }
 }
 
@@ -488,23 +488,6 @@ impl Inner {
         }
         self.starts_over.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
-        self.wake_microphone();
-    }
-
-    /// Lets the thread that waits for the microphone see that `stop` was
-    /// set, by sending its socket a packet of the host's own: for whoever
-    /// set `stop`, after setting it.
-    fn wake_microphone(&self) {
-        let Ok(mut here) = self.microphone.local_addr() else { return };
-        if here.ip().is_unspecified() {
-            // The port is open on every address of this computer, and this
-            // is the one that always exists.
-            here.set_ip(match here {
-                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
-                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
-            });
-        }
-        let _ = self.microphone.send_to(&[0], here);
     }
 
     /// Keeps the stream to `kbps` from now on, for all of it, and spreads
@@ -530,105 +513,96 @@ impl Inner {
             && self.microphone_asked.load(Ordering::SeqCst)
             && encryption & ENCRYPT_MICROPHONE != 0
     }
+
+    /// Whether the microphone of this client is listened to now.
+    pub(super) fn is_listening(&self) -> bool {
+        let negotiated = *lock(&self.negotiated);
+        negotiated.is_some_and(|negotiated| self.listens(negotiated.encryption))
+    }
+}
+
+/// One RTSP message as it arrived.
+pub(super) enum RtspMessage {
+    Plain(String),
+    /// Its header, and what the key of its stream opens.
+    Sealed([u8; RTSP_HEADER], Vec<u8>),
 }
 
 /// One RTSP request, decrypted and split.
-struct RtspRequest {
+pub(super) struct RtspRequest {
     method: String,
     target: String,
     sequence: String,
     payload: String,
 }
 
-/// How many RTSP connections are open at once. The client has one at a time.
-const RTSP_AT_ONCE: usize = 32;
-/// How long one may take to send its request, in all.
-const RTSP_WITHIN: Duration = Duration::from_secs(5);
-
-/// Answers RTSP requests until the session stops. Like Sunshine, one request
-/// per connection: the client reads the answer until the connection closes.
-/// Each connection has a thread of its own, so that one that says nothing
-/// holds nobody up.
-fn serve_rtsp(inner: &Arc<Inner>, listener: &TcpListener) {
-    let guests = Guests::new(RTSP_AT_ONCE, RTSP_WITHIN);
-    let guests = &guests;
-    // Every connection is over before this thread is: none starts the media
-    // of a stream that ended.
-    thread::scope(|scope| {
-        while !inner.stop.load(Ordering::SeqCst) {
-            if guests.crowded() {
-                thread::sleep(Duration::from_millis(2));
-                continue;
-            }
-            let Ok((stream, _)) = listener.accept() else {
-                thread::sleep(Duration::from_millis(2));
-                continue;
-            };
-            let _ = stream.set_nodelay(true);
-            let Some(mut guest) = guests.admit(stream) else { continue };
-            // A connection no thread can be made for is closed.
-            let _ = thread::Builder::new().spawn_scoped(scope, move || {
-                if let Some(request) = read_rtsp(inner, &mut guest) {
-                    guest.welcome();
-                    let response = answer_rtsp(inner, &request);
-                    write_rtsp(inner, &mut guest, &response);
-                }
-                let _ = guest.stream().shutdown(std::net::Shutdown::Both);
-            });
-        }
-        guests.end_all();
-    });
-}
-
-fn read_rtsp(inner: &Inner, stream: &mut impl Read) -> Option<RtspRequest> {
-    let text = if inner.launch.encrypt_rtsp {
+pub(super) fn read_rtsp(stream: &mut impl Read) -> Option<RtspMessage> {
+    // An encrypted message starts with a bit no letter has.
+    let mut start = [0u8; 4];
+    stream.read_exact(&mut start).ok()?;
+    let type_and_length = u32::from_be_bytes(start);
+    if type_and_length & RTSP_ENCRYPTED != 0 {
         let mut header = [0u8; RTSP_HEADER];
-        stream.read_exact(&mut header).ok()?;
-        let type_and_length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
-        let sequence = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+        header[..4].copy_from_slice(&start);
+        stream.read_exact(&mut header[4..]).ok()?;
         let length = (type_and_length & !RTSP_ENCRYPTED) as usize;
-        if type_and_length & RTSP_ENCRYPTED == 0 || length > RTSP_LIMIT {
+        if length > RTSP_LIMIT {
             return None;
         }
         let mut encrypted = vec![0u8; length];
         stream.read_exact(&mut encrypted).ok()?;
-        let mut plain = vec![0u8; length];
-        RustCryptoBackend
-            .decrypt_aes_gcm(
-                &inner.launch.key,
-                &rtsp_iv(sequence, b'C'),
-                &encrypted,
-                &header[8..24],
-                &mut plain,
-            )
-            .ok()?;
-        String::from_utf8(plain).ok()?
-    } else {
-        let mut buffer = Vec::new();
-        let mut chunk = [0u8; 4096];
-        let head_end = loop {
-            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-                break position + 4;
-            }
-            let read = stream.read(&mut chunk).ok()?;
-            if read == 0 || buffer.len() > RTSP_LIMIT {
-                return None;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-        };
-        let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
-        let length = header_of(&head, "Content-length")
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(0)
-            .min(RTSP_LIMIT);
-        while buffer.len() < head_end + length {
-            let read = stream.read(&mut chunk).ok()?;
-            if read == 0 {
-                return None;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
+        return Some(RtspMessage::Sealed(header, encrypted));
+    }
+
+    let mut buffer = start.to_vec();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
         }
-        String::from_utf8(buffer).ok()?
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 || buffer.len() > RTSP_LIMIT {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let length = header_of(&head, "Content-length")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(RTSP_LIMIT);
+    while buffer.len() < head_end + length {
+        let read = stream.read(&mut chunk).ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    String::from_utf8(buffer).ok().map(RtspMessage::Plain)
+}
+
+/// The request in `message` when it is for this stream: its key opens it,
+/// or neither is encrypted.
+pub(super) fn open_rtsp(inner: &Inner, message: &RtspMessage) -> Option<RtspRequest> {
+    let opened;
+    let text = match message {
+        RtspMessage::Plain(text) if !inner.launch.encrypt_rtsp => text,
+        RtspMessage::Sealed(header, encrypted) if inner.launch.encrypt_rtsp => {
+            let sequence = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+            let mut plain = vec![0u8; encrypted.len()];
+            RustCryptoBackend
+                .decrypt_aes_gcm(
+                    &inner.launch.key,
+                    &rtsp_iv(sequence, b'C'),
+                    encrypted,
+                    &header[8..24],
+                    &mut plain,
+                )
+                .ok()?;
+            opened = String::from_utf8(plain).ok()?;
+            &opened
+        }
+        _ => return None,
     };
 
     let (head, payload) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
@@ -650,7 +624,7 @@ fn header_of<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The answer to one request: status line, extra headers, payload.
-struct RtspResponse {
+pub(super) struct RtspResponse {
     status: &'static str,
     sequence: String,
     headers: Vec<(&'static str, String)>,
@@ -663,7 +637,7 @@ fn encrypted_whole(inner: &Inner, encryption: u32) -> bool {
     inner.launch.encrypt_rtsp && encryption & ALL == ALL
 }
 
-fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
+pub(super) fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
     let mut response = RtspResponse {
         status: "200 OK",
         sequence: request.sequence.clone(),
@@ -690,7 +664,8 @@ fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
                 // The way the Apollo microphone fork says it takes one.
                 supported |= ENCRYPT_MICROPHONE;
                 requested |= ENCRYPT_MICROPHONE;
-                let port = inner.microphone.local_addr().map_or(0, |address| address.port());
+                let port =
+                    inner.sockets.microphone.local_addr().map_or(0, |address| address.port());
                 microphone = format!(
                     "m=audio {port} RTP/AVP 96\n\
                      a=rtpmap:96 opus/48000/1\n\
@@ -728,14 +703,14 @@ fn answer_rtsp(inner: &Arc<Inner>, request: &RtspRequest) -> RtspResponse {
                 .split_once('=')
                 .map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
             let (socket, extra) = match kind {
-                "audio" => (&inner.audio, ("X-SS-Ping-Payload", ascii(&inner.ping))),
-                "video" => (&inner.video, ("X-SS-Ping-Payload", ascii(&inner.ping))),
+                "audio" => (&inner.sockets.audio, ("X-SS-Ping-Payload", ascii(&inner.ping))),
+                "video" => (&inner.sockets.video, ("X-SS-Ping-Payload", ascii(&inner.ping))),
                 "control" => {
-                    (&inner.control, ("X-SS-Connect-Data", inner.connect_data.to_string()))
+                    (&inner.sockets.control, ("X-SS-Connect-Data", inner.connect_data.to_string()))
                 }
                 "mic" if inner.launch.microphone => {
                     inner.microphone_asked.store(true, Ordering::SeqCst);
-                    (&inner.microphone, ("X-SS-Ping-Payload", ascii(&inner.ping)))
+                    (&inner.sockets.microphone, ("X-SS-Ping-Payload", ascii(&inner.ping)))
                 }
                 _ => {
                     response.status = "404 NOT FOUND";
@@ -833,7 +808,8 @@ fn parse_announce(payload: &str) -> Option<Negotiated> {
     })
 }
 
-fn write_rtsp(inner: &Inner, stream: &mut impl Write, response: &RtspResponse) {
+/// `response` as it goes back to the client of this stream.
+pub(super) fn sealed_rtsp(inner: &Inner, response: &RtspResponse) -> Option<Vec<u8>> {
     let mut message = format!("RTSP/1.0 {}\r\nCSeq: {}\r\n", response.status, response.sequence);
     for (name, value) in &response.headers {
         message.push_str(&format!("{name}: {value}\r\n"));
@@ -841,7 +817,7 @@ fn write_rtsp(inner: &Inner, stream: &mut impl Write, response: &RtspResponse) {
     message.push_str("\r\n");
     message.push_str(&response.payload);
 
-    let bytes = if inner.launch.encrypt_rtsp {
+    if inner.launch.encrypt_rtsp {
         let sequence = inner.rtsp_sequence.fetch_add(1, Ordering::SeqCst);
         let mut encrypted = vec![0u8; message.len()];
         let mut tag = [0u8; 16];
@@ -855,19 +831,17 @@ fn write_rtsp(inner: &Inner, stream: &mut impl Write, response: &RtspResponse) {
             )
             .is_err()
         {
-            return;
+            return None;
         }
         let mut framed = Vec::with_capacity(RTSP_HEADER + encrypted.len());
         framed.extend_from_slice(&(message.len() as u32 | RTSP_ENCRYPTED).to_be_bytes());
         framed.extend_from_slice(&sequence.to_be_bytes());
         framed.extend_from_slice(&tag);
         framed.extend_from_slice(&encrypted);
-        framed
+        Some(framed)
     } else {
-        message.into_bytes()
-    };
-    let _ = stream.write_all(&bytes);
-    let _ = stream.flush();
+        Some(message.into_bytes())
+    }
 }
 
 /// The nonce of an RTSP message: its sequence number, and who wrote it
@@ -886,6 +860,11 @@ fn rtsp_iv(sequence: u32, origin: u8) -> [u8; 12] {
 
 /// Starts the services once the client has announced its settings.
 fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
+    // A stream that ends takes this after it set `stop`.
+    let mut media = lock(&inner.media);
+    if inner.stop.load(Ordering::SeqCst) {
+        return;
+    }
     {
         let mut slot = lock(&inner.negotiated);
         if slot.is_some() {
@@ -893,7 +872,6 @@ fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
         }
         *slot = Some(negotiated);
     }
-    let mut media = lock(&inner.media);
     for service in [serve_control, serve_video, serve_audio, serve_microphone] {
         let inner = Arc::clone(inner);
         media.push(thread::spawn(move || service(&inner, negotiated)));
@@ -903,47 +881,12 @@ fn start_media(inner: &Arc<Inner>, negotiated: Negotiated) {
 /// The rights that are about what a client does by hand.
 const INPUTS: u32 = permission::KEYBOARD | permission::MOUSE | permission::GAMEPAD;
 
-/// Whether a packet of the control port comes from the client of the stream:
-/// from where it spoke before, one of `known`, or with the secret of this
-/// session, `connect_data`, as it opens the connection. ENet has one place
-/// for a peer, and gives it to whoever asks first until it gives up on them:
-/// nobody else gets to ask.
-fn speaks_for(
-    known: &mut Vec<SocketAddr>,
-    source: SocketAddr,
-    packet: &[u8],
-    connect_data: u32,
-) -> bool {
-    if known.contains(&source) {
-        return true;
-    }
-    let knows = asked_to_connect(packet) == Some(connect_data);
-    if knows {
-        known.push(source);
-    }
-    knows
-}
-
-/// What a packet that opens an ENet connection says beside it. From
-/// `protocol.h` of ENet: the number of the peer, with a bit that says
-/// whether the time follows, then the command that connects, 48 bytes with
-/// that at their end.
-fn asked_to_connect(packet: &[u8]) -> Option<u32> {
-    const SENT_TIME: u8 = 0x80;
-    const COMMAND: u8 = 0x0f;
-    const CONNECT: u8 = 2;
-    let command = packet.get(if packet.first()? & SENT_TIME != 0 { 4 } else { 2 }..)?;
-    if command.first()? & COMMAND != CONNECT {
-        return None;
-    }
-    Some(u32::from_be_bytes(command.get(44..48)?.try_into().ok()?))
-}
-
 /// The control connection: where the client asks for keyframes and sends
 /// input, and where the host says the stream is over.
 fn serve_control(inner: &Inner, negotiated: Negotiated) {
     // However this ends, a key the client held does not stay down.
-    let _let_go = LetGo(inner.launch.controls.as_deref());
+    let _let_go = LetGo(&inner.launch);
+    let Some(arrives) = lock(&inner.control).take() else { return };
     let clock = Instant::now();
     let now = || ProtocolInstant::from_std(clock);
     let encrypted = negotiated.encryption & ENCRYPT_CONTROL != 0;
@@ -957,11 +900,8 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
     ) else {
         return;
     };
-    let socket = &inner.control;
-    let mut buffer = vec![0u8; 4096];
+    let socket = &inner.sockets.control;
     let mut peer: Option<ControlPeerId> = None;
-    // Where the client speaks from, once it showed that it is the one.
-    let mut known: Vec<SocketAddr> = Vec::new();
     let mut marked = None;
     // Once the host has said goodbye, how long it still waits for the
     // goodbye to arrive.
@@ -977,13 +917,10 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
         {
             // A key it held does not stay down once it may not use it. A
             // gamepad it may still use is plugged again as it moves.
-            controls.let_go();
+            controls.let_go(inner.launch.number);
         }
-        if let Ok((length, source)) =
-            datagram::receive(socket, &mut buffer, Duration::from_millis(5))
-            && speaks_for(&mut known, source, &buffer[..length], inner.connect_data)
-        {
-            let _ = host.handle_receive(now(), Receive { source, data: &buffer[..length] });
+        if let Ok((source, packet)) = arrives.recv_timeout(Duration::from_millis(5)) {
+            let _ = host.handle_receive(now(), Receive { source, data: &packet });
             if marked.is_none() {
                 marked = Some(priority::mark(socket, source.ip(), Class::Input));
             }
@@ -1027,7 +964,7 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                     {
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
                         match &inner.launch.controls {
-                            Some(controls) => controls.take(input),
+                            Some(controls) => controls.take(inner.launch.number, input),
                             // A list that grows for as long as the stream
                             // lasts: for the streams of a test only.
                             None => lock(&inner.inputs).push(input),
@@ -1038,7 +975,6 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                     if peer == Some(id) {
                         inner.client_left.store(true, Ordering::SeqCst);
                         inner.stop.store(true, Ordering::SeqCst);
-                        inner.wake_microphone();
                     }
                 }
             }
@@ -1085,12 +1021,12 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
 }
 
 /// Lets go of what a client held, when its stream ends.
-struct LetGo<'a>(Option<&'a dyn Controls>);
+struct LetGo<'a>(&'a Launch);
 
 impl Drop for LetGo<'_> {
     fn drop(&mut self) {
-        if let Some(controls) = self.0 {
-            controls.let_go();
+        if let Some(controls) = &self.0.controls {
+            controls.let_go(self.0.number);
         }
     }
 }
@@ -1196,34 +1132,20 @@ fn understood(packet: &ControlPacket) -> Option<Input> {
     })
 }
 
-/// Waits for the client to show itself on `socket` and returns its address.
-///
-/// A client cannot be sent anything until it has sent a ping: the ping opens
-/// the way back through routers and firewalls, and tells the host the port.
-fn wait_for_client(inner: &Inner, socket: &UdpSocket) -> Option<SocketAddr> {
-    let mut buffer = [0u8; 64];
+/// Waits until the client was `found`, and returns its address.
+fn wait_for_client(inner: &Inner, found: &OnceLock<SocketAddr>) -> Option<SocketAddr> {
     while !inner.stop.load(Ordering::SeqCst) {
-        if let Ok((length, source)) =
-            datagram::receive(socket, &mut buffer, Duration::from_millis(20))
-            && length >= inner.ping.len()
-            && buffer[..inner.ping.len()] == inner.ping
-        {
-            return Some(source);
+        if let Some(client) = found.get() {
+            return Some(*client);
         }
+        thread::sleep(Duration::from_millis(2));
     }
     None
 }
 
-/// Empties the socket of the pings the client keeps sending.
-fn drain(socket: &UdpSocket) {
-    let mut buffer = [0u8; 64];
-    while socket.recv_from(&mut buffer).is_ok() {}
-}
-
 fn serve_video(inner: &Inner, negotiated: Negotiated) {
-    let socket = &inner.video;
-    let Some(client) = wait_for_client(inner, socket) else { return };
-    let _ = socket.set_nonblocking(true);
+    let socket = &inner.sockets.video;
+    let Some(client) = wait_for_client(inner, &inner.pictures_to) else { return };
     let _marked = priority::mark(socket, client.ip(), Class::Picture);
 
     let encrypted = negotiated.encryption & ENCRYPT_VIDEO != 0;
@@ -1265,7 +1187,6 @@ fn serve_video(inner: &Inner, negotiated: Negotiated) {
     let mut packets = Vec::new();
     let mut thinner = Thinner::default();
     while !inner.stop.load(Ordering::SeqCst) {
-        drain(socket);
         let steered = inner.steered_kbps.load(Ordering::SeqCst);
         if steered > 0 && encoded_kbps(steered, negotiated.sound) != kbps {
             kbps = encoded_kbps(steered, negotiated.sound);
@@ -1386,9 +1307,8 @@ fn send_spread(
 }
 
 fn serve_audio(inner: &Inner, negotiated: Negotiated) {
-    let socket = &inner.audio;
-    let Some(client) = wait_for_client(inner, socket) else { return };
-    let _ = socket.set_nonblocking(true);
+    let socket = &inner.sockets.audio;
+    let Some(client) = wait_for_client(inner, &inner.sound_to) else { return };
     let _marked = priority::mark(socket, client.ip(), Class::Sound);
 
     let Some(mut sound) = inner
@@ -1413,7 +1333,6 @@ fn serve_audio(inner: &Inner, negotiated: Negotiated) {
 
     let mut number: u32 = 0;
     while !inner.stop.load(Ordering::SeqCst) {
-        drain(socket);
         if let Some(packet) = sound.next()
             && packet.len() == packet_bytes
             && payloader.push_frame(SOUND_PACKET * number, packet).is_ok()
@@ -1434,19 +1353,14 @@ fn serve_microphone(inner: &Inner, negotiated: Negotiated) {
     if !inner.listens(negotiated.encryption) {
         return;
     }
-    let socket = &inner.microphone;
-    // Waited for without a limit: on Windows a socket that is read with one
-    // loses packets now and then while the computer is busy. Whoever sets
-    // `stop` wakes this socket afterwards.
-    let _ = socket.set_read_timeout(None);
+    let Some(arrives) = lock(&inner.microphone).take() else { return };
     let Ok(mut decoder) = OpusDecoder::new(MICROPHONE_RATE, 1) else { return };
-    let mut packet = [0u8; 2048];
     let mut samples = vec![0f32; MICROPHONE_FRAME];
     lock(&inner.hands).voice = Some(0.0);
 
     while !inner.stop.load(Ordering::SeqCst) {
-        let Ok((length, _)) = socket.recv_from(&mut packet) else { continue };
-        let Some(frame) = open_microphone_packet(&inner.launch, &packet[..length]) else {
+        let Ok(packet) = arrives.recv_timeout(Duration::from_millis(20)) else { continue };
+        let Some(frame) = open_microphone_packet(&inner.launch, &packet) else {
             continue;
         };
         let Ok(decoded) = decoder.decode_float(&frame, &mut samples, false) else { continue };
@@ -1510,7 +1424,7 @@ fn send(socket: &UdpSocket, packet: &[u8], client: SocketAddr) {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -1537,7 +1451,7 @@ mod tests {
         video::{FrameIndex, VideoFormat},
     };
 
-    use super::*;
+    use super::{super::ports::Ports, *};
 
     /// What a device announces, with `rates` among it.
     fn announced(rates: &str) -> String {
@@ -1548,36 +1462,10 @@ mod tests {
         )
     }
 
-    /// A packet that opens an ENet connection and says `data`, with the
-    /// time it was sent or without.
-    fn opens(data: u32, timed: bool) -> Vec<u8> {
-        let mut packet = if timed { vec![0x8f, 0xff, 0, 7] } else { vec![0x0f, 0xff] };
-        packet.extend([0x82, 0xff, 0, 1]);
-        packet.extend([0; 40]);
-        packet.extend(data.to_be_bytes());
-        packet
-    }
-
-    #[test]
-    fn only_who_knows_the_secret_of_the_session_is_heard_on_the_control_port() {
-        let [device, stranger] = [1, 2].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
-        let mut known = Vec::new();
-        assert!(!speaks_for(&mut known, stranger, &opens(8, true), 7));
-        assert!(!speaks_for(&mut known, stranger, &[], 7));
-        assert!(!speaks_for(&mut known, stranger, &[0x80], 7));
-        assert!(!speaks_for(&mut known, stranger, &opens(7, true)[..51], 7));
-        assert!(!speaks_for(&mut known, stranger, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
-        assert!(known.is_empty());
-
-        assert!(speaks_for(&mut known, device, &opens(7, true), 7));
-        assert!(speaks_for(&mut known, device, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
-        assert!(!speaks_for(&mut known, stranger, &[0x80, 0, 0, 7, 0x86, 0, 0, 1], 7));
-        assert!(speaks_for(&mut Vec::new(), device, &opens(7, false), 7));
-    }
-
     /// A stream as a device launches one, by default as one that encrypts.
     fn launched(encrypt_rtsp: bool, required: bool) -> Session {
         let launch = Launch {
+            number: 1,
             key: AesKey([7; 16]),
             key_id: AesIv(1),
             encrypt_rtsp,
@@ -1598,7 +1486,8 @@ mod tests {
             waits_for_goodbye: false,
             blank: false,
         };
-        Session::start(IpAddr::from([127, 0, 0, 1]), launch, Ports::default()).expect("it starts")
+        let ports = Open::at(IpAddr::from([127, 0, 0, 1]), Ports::default()).expect("they open");
+        Session::start(launch, Arc::new(ports)).expect("it starts")
     }
 
     fn asked(session: &Session, method: &str, payload: String) -> RtspResponse {

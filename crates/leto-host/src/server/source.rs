@@ -138,13 +138,15 @@ pub trait Sound: fmt::Debug + Send + Sync {
     fn open(&self, asked: SoundAsked) -> Option<Box<dyn Packets>>;
 }
 
-/// What the keyboard, the mouse and the gamepads of a device are handed
-/// to: on a PC that is shared, its own keyboard and mouse.
+/// What the keyboard, the mouse and the gamepads of the devices are handed
+/// to: on a PC that is shared, its own keyboard and mouse. Several devices
+/// may watch at once: each stream has a number no other has.
 pub trait Controls: fmt::Debug + Send + Sync {
-    /// The device that watches did this.
-    fn take(&self, input: Input);
-    /// Its stream ended: nothing it pressed may stay held.
-    fn let_go(&self);
+    /// The device that watches this stream did this.
+    fn take(&self, stream: u64, input: Input);
+    /// That stream ended: nothing its device pressed may stay held, and what
+    /// the others hold stays.
+    fn let_go(&self, stream: u64);
 }
 
 /// What starts the apps of a host on the PC, and closes them. Without it

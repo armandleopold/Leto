@@ -156,14 +156,14 @@ Windows sets the real service up and takes it away, only where
 its runner is an administrator and gone after. Never set it on a PC that is
 used. The same goes for `installer/try.ps1`, which installs Leto with its
 drivers on the PC that runs it, updates it and takes it away: the installer
-job of the pipeline runs it. `LETO_HOST_VIRTUAL_SCREEN=1` has every stream
-make a screen of its own through SudoVDA, on a PC that has one too. The
+job of the pipeline runs it. `LETO_HOST_VIRTUAL_SCREEN=1` has streams
+show a screen Leto makes through SudoVDA, on a PC that has one too. The
 tests of capturing and
 encoding (`crates/leto-media/src/screen/windows.rs`) run on Windows only:
 on its card made of software, and on the screen of the PC that runs them,
 which the runners of the pipeline hand over. Windows hands a screen over
 to a program once at a time, so a test that captures it takes its turn
-(`captured`).
+(`captured`). The streams of one test share it (`windows/shared.rs`).
 
 On a card of NVIDIA the screen is encoded by the card's own encoder, spoken
 to itself (`crates/leto-media/src/screen/windows/nvenc.rs`, set as Apollo's

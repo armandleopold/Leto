@@ -14,6 +14,9 @@
 //! A device that takes HDR is sent it while the screen shows it, by the
 //! encoder of NVIDIA alone. The screen may start or stop showing HDR on
 //! the way: the pictures follow, in ten bits all along.
+//!
+//! Several devices may watch the screen at once: they share what captures
+//! it (`shared.rs`), and each stream has its own converter and encoder.
 
 use std::{
     collections::VecDeque,
@@ -31,9 +34,9 @@ use leto_system::{
 use windows::Win32::Graphics::{Direct3D11::ID3D11Device, Dxgi::IDXGIOutput1};
 
 use self::{
-    capture::Capture,
     convert::{Converter, Target},
     encode::Input,
+    shared::Viewer,
 };
 use crate::{
     Error,
@@ -45,6 +48,7 @@ mod convert;
 mod encode;
 mod nvenc;
 mod priority;
+mod shared;
 
 /// What encodes the pictures of one stream: the card of NVIDIA spoken to
 /// itself where there is one, as Apollo does, and otherwise what Windows
@@ -380,7 +384,7 @@ pub struct Shown {
     wanted: Wanted,
     /// What the pictures are made in now.
     depth: Depth,
-    capture: Capture,
+    viewer: Viewer,
     converter: Converter,
     encoder: Encoder,
     /// Pictures of brightness and colours, drawn into in turn.
@@ -430,7 +434,7 @@ impl Shown {
         let (device, output) =
             found.map_err(|error| failed("this PC has no screen to share", &error))?;
         let captured = |hdr| {
-            Capture::new(&device, &output, hdr)
+            Viewer::new(&device, &output, hdr)
                 .map_err(|error| failed("Windows does not hand over the screen", &error))
         };
         // A card that does not make pictures of ten bits after all, at this
@@ -452,7 +456,7 @@ impl Shown {
         Ok(shown)
     }
 
-    fn with(device: &ID3D11Device, capture: Capture, wanted: Wanted) -> Result<Self, Error> {
+    fn with(device: &ID3D11Device, viewer: Viewer, wanted: Wanted) -> Result<Self, Error> {
         // Colours are kept for squares of four pixels: even sizes only.
         let wanted = Wanted {
             width: (wanted.width & !1).max(2),
@@ -460,13 +464,13 @@ impl Shown {
             fps: wanted.fps.clamp(1, 240),
             ..wanted
         };
-        let depth = made_in(wanted.hdr, capture.hdr());
+        let depth = made_in(wanted.hdr, viewer.hdr());
         let Works { converter, encoder, targets } = Works::new(device, &wanted, depth)?;
         Ok(Self {
             device: device.clone(),
             wanted,
             depth,
-            capture,
+            viewer,
             converter,
             encoder,
             targets,
@@ -530,12 +534,12 @@ impl Shown {
             STILL.saturating_sub(self.given.elapsed())
         };
         let seen = self
-            .capture
-            .next(patience)
+            .viewer
+            .wait(patience)
             .map_err(|error| failed("the screen is no longer handed over", &error))?;
         let captured = Instant::now();
-        let again = seen.is_none();
-        let depth = made_in(self.wanted.hdr, self.capture.hdr());
+        let again = !seen;
+        let depth = made_in(self.wanted.hdr, self.viewer.hdr());
         if depth != self.depth {
             self.change_to(depth)?;
         }
@@ -547,22 +551,18 @@ impl Shown {
             }
             self.looked = Some(Instant::now());
         }
-        let turn = match seen {
-            Some(seen) => {
-                let turn = self.turn;
-                let drawn = {
-                    let target = &self.targets[turn];
-                    self.converter.draw(&seen.read, seen.size, seen.light, target)
-                };
-                drop(seen);
-                // Windows has its picture back before the encoder starts.
-                self.capture.release();
-                drawn.map_err(|error| failed("the card did not prepare a picture", &error))?;
-                self.turn = (turn + 1) % self.targets.len();
-                self.last = Some(turn);
-                turn
-            }
-            None => match self.last {
+        let turn = if seen {
+            let turn = self.turn;
+            let (converter, target) = (&mut self.converter, &self.targets[turn]);
+            // Windows has its picture back before the encoder starts.
+            self.viewer
+                .draw(|seen| converter.draw(&seen.read, seen.size, seen.light, target))
+                .map_err(|error| failed("the card did not prepare a picture", &error))?;
+            self.turn = (turn + 1) % self.targets.len();
+            self.last = Some(turn);
+            turn
+        } else {
+            match self.last {
                 Some(last) if keyframe || self.given.elapsed() >= STILL => last,
                 // The screen stays still and Windows hands nothing over: a
                 // black picture starts the stream, which would otherwise
@@ -580,7 +580,7 @@ impl Shown {
                     turn
                 }
                 _ => return Ok(None),
-            },
+            }
         };
 
         let input = if self.encoder.on_card() {
@@ -1181,6 +1181,59 @@ mod tests {
         }
         assert_eq!(pictures, 5, "a still screen is sent again ten times a second");
         assert_eq!((picture.width, picture.height), (640, 360));
+    }
+
+    /// The next pictures of `shown` on its device, `count` of them.
+    fn goes_on(shown: &mut Shown, count: usize, size: (usize, usize)) {
+        let mut decoder = VideoDecoder::new().expect("a decoder");
+        let mut picture = Picture::default();
+        let started = Instant::now();
+        let (mut pictures, mut first) = (0, true);
+        while pictures < count {
+            assert!(started.elapsed() < Duration::from_secs(10), "{pictures} in ten seconds");
+            let Some(shot) = shown.next(first).expect("the screen is captured") else { continue };
+            // One that was held back may go before the whole one.
+            if first && !shot.keyframe {
+                continue;
+            }
+            first = false;
+            decoder.decode(shot.data, &mut picture).expect("the picture is decoded");
+            pictures += 1;
+        }
+        assert_eq!((picture.width, picture.height), size);
+    }
+
+    #[test]
+    fn several_streams_watch_the_screen_at_once_each_in_its_own_size() {
+        let Some((_turn, mut one)) = captured(wanted(640, 360)) else { return };
+        goes_on(&mut one, 2, (640, 360));
+        let screen =
+            |shown: &Shown| shown.own.as_ref().map(virtual_screen::Shown::name).map(str::to_owned);
+        // Another joins while the first goes on, which its thread does.
+        let mut two = thread::scope(|scope| {
+            let first = scope.spawn(|| goes_on(&mut one, 8, (640, 360)));
+            let mut two = Shown::open(wanted(480, 320)).expect("a second stream");
+            goes_on(&mut two, 8, (480, 320));
+            first.join().expect("the first goes on");
+            two
+        });
+        assert_eq!(screen(&one), screen(&two), "both watch one screen");
+        // Side by side, with nobody new, and with a third.
+        let mut three = Shown::open(wanted(320, 240)).expect("a third stream");
+        thread::scope(|scope| {
+            scope.spawn(|| goes_on(&mut one, 5, (640, 360)));
+            scope.spawn(|| goes_on(&mut two, 5, (480, 320)));
+            scope.spawn(|| goes_on(&mut three, 5, (320, 240)));
+        });
+        // The one that came first leaves, and the others go on.
+        drop(one);
+        goes_on(&mut two, 5, (480, 320));
+        drop(two);
+        goes_on(&mut three, 5, (320, 240));
+        // All gone: the screen is there for the next.
+        drop(three);
+        let mut next = Shown::open(wanted(640, 360)).expect("a stream after them");
+        goes_on(&mut next, 2, (640, 360));
     }
 
     /// The black screen of a PC that has none: a screen Leto made has to

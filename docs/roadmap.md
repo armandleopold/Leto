@@ -345,8 +345,12 @@ Progress:
 - Done: a PC with no screen gets one of the device's size for the stream,
   through the SudoVDA driver. Before, such a PC streamed
   black unless an Apollo had just made a screen there. Run with the real
-  driver in the pipeline, on a Windows that has a screen too; never yet on a
-  PC with none.
+  driver in the pipeline, and on a virtual machine with no screen.
+- Done: several devices watch a PC shared by Leto itself at once, as with
+  Apollo. Before, each one ended the stream of the one before, which came
+  back by itself and ended that one in turn. They watch one screen, in the
+  size of the first; each has its own codec and bitrate. Never yet run on a
+  real PC, nor with two streams on the encoder of an NVIDIA card.
 - Done: an installer for Windows with the service and the drivers of
   virtual screens and gamepads, so that a PC is streamed without Apollo ever
   installed. Intel and AMD PCs only.

@@ -8,6 +8,10 @@
 //! Leto asks it for one of the size and the pace
 //! of the stream.
 //!
+//! Every stream shows the same screen. While one shows it, it stays as it is
+//! whatever size another device asks for: made again, it would take the
+//! windows of the first away, and their stream with it.
+//!
 //! The screen stays for a moment after its last stream, so that a stream
 //! that comes back finds it, and the windows on it, as they were. It is
 //! then taken away: an Apollo on the same PC would otherwise put its own
@@ -56,22 +60,27 @@ impl<S> Kept<S> {
         Self { screen: None, shown_by: 0, left: None }
     }
 
-    /// One more shows the screen, which is made again when it has another
-    /// size or is no longer `there`, and made at first only when it is
-    /// `needed`. `None` when it is not.
+    /// One more shows the screen. It is made when the PC has no `other`
+    /// screen, and made again when it is no longer `there`, or has another
+    /// size and nobody shows it. `None` when the PC has another.
     fn show(
         &mut self,
         size: Size,
         there: impl Fn(&S) -> bool,
-        needed: impl Fn() -> bool,
+        other: impl Fn(Option<&S>) -> bool,
         make: impl FnOnce(Size) -> Result<S, String>,
     ) -> Result<Option<&S>, String> {
-        if self.screen.as_ref().is_some_and(|(had, screen)| *had != size || !there(screen)) {
+        let stays = self
+            .screen
+            .as_ref()
+            .is_some_and(|(had, screen)| there(screen) && (*had == size || self.shown_by > 0));
+        if !stays {
+            // Asked while the one before is known: Windows goes on telling
+            // of it for a moment once it is taken away.
+            let other = other(self.screen.as_ref().map(|(_, screen)| screen));
             // First: both would go by one name.
             self.screen = None;
-        }
-        if self.screen.is_none() {
-            if !needed() {
+            if other {
                 return Ok(None);
             }
             self.screen = Some((size, make(size)?));
@@ -133,7 +142,9 @@ impl Drop for Shown {
 }
 
 /// Makes a screen of this `size` when this PC has none, or shows the one
-/// that was made before. `None` when the PC has a screen of its own.
+/// that was made before: in the size it has, and with or without HDR as it
+/// is, while another stream shows it. `None` when the PC has a screen of its
+/// own.
 ///
 /// The screen that was made shows HDR when `hdr` asks for it and Windows
 /// can: the driver has it on Windows 11 24H2 and later, and may on the
@@ -148,21 +159,27 @@ pub fn show(size: Size, hdr: bool) -> Result<Option<Shown>, String> {
     // input only.
     crate::input_desktop::follow();
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
-    let made = kept.show(size, system::Made::there, || always() || !any(), system::Made::new)?;
-    Ok(made.map(|made| {
-        let name = made.name().to_owned();
-        match crate::hdr::switch(&name, hdr) {
-            Ok(()) if hdr => log::info!("the screen Leto made shows HDR"),
-            Ok(()) => {}
-            // One that shows no HDR has none to switch off either.
-            Err(why) if hdr => log::warn!("the screen Leto made shows no HDR: {why}"),
-            Err(why) => log::debug!("{why}"),
+    let other =
+        |ours: Option<&system::Made>| !always() && system::any_but(ours.map(system::Made::name));
+    let made = kept.show(size, system::Made::there, other, system::Made::new)?;
+    let Some(name) = made.map(|made| made.name().to_owned()) else { return Ok(None) };
+    if kept.shown_by > 1 {
+        if let Some((had, _)) = &kept.screen {
+            log::info!("another device watches the screen Leto made, which stays {had}");
         }
-        Shown { name }
-    }))
+        return Ok(Some(Shown { name }));
+    }
+    match crate::hdr::switch(&name, hdr) {
+        Ok(()) if hdr => log::info!("the screen Leto made shows HDR"),
+        Ok(()) => {}
+        // One that shows no HDR has none to switch off either.
+        Err(why) if hdr => log::warn!("the screen Leto made shows no HDR: {why}"),
+        Err(why) => log::debug!("{why}"),
+    }
+    Ok(Some(Shown { name }))
 }
 
-/// Whether a stream gets a screen of its own on any PC: with
+/// Whether streams get a screen Leto makes on any PC: with
 /// `LETO_HOST_VIRTUAL_SCREEN=1` in the environment, to try it on a PC that
 /// has a screen, as the pipeline does.
 fn always() -> bool {
@@ -172,7 +189,7 @@ fn always() -> bool {
 /// Whether this PC has a screen something is drawn on, plugged in or made
 /// by a driver. Yes when the system does not say.
 pub fn any() -> bool {
-    system::any()
+    system::any_but(None)
 }
 
 /// Whether the driver that makes screens answers on this PC, whoever
@@ -505,8 +522,12 @@ pub(crate) mod system {
         path.targetInfo.targetAvailable != 0 && answered && screen.monitorDevicePath[0] != 0
     }
 
-    pub fn any() -> bool {
-        paths().is_none_or(|paths| paths.iter().any(real))
+    /// Whether there is a screen beside the one Windows calls `ours`.
+    pub fn any_but(ours: Option<&str>) -> bool {
+        let is_ours = |path: &DISPLAYCONFIG_PATH_INFO| {
+            ours.is_some_and(|ours| source_of(path).as_deref() == Some(ours))
+        };
+        paths().is_none_or(|paths| paths.iter().any(|path| real(path) && !is_ours(path)))
     }
 
     /// What Windows calls the screen that was `added`, once it shows it.
@@ -561,7 +582,7 @@ pub(crate) mod system {
             for path in &paths {
                 println!("{:?}, plugged in: {}", source_of(path), real(path));
             }
-            assert_eq!(any(), paths.iter().any(real));
+            assert_eq!(any_but(None), paths.iter().any(real));
         }
 
         /// A runner has the driver only once Leto's installer was tried on
@@ -599,7 +620,7 @@ mod system {
         }
     }
 
-    pub fn any() -> bool {
+    pub fn any_but(_: Option<&str>) -> bool {
         true
     }
 
@@ -639,7 +660,7 @@ mod tests {
     #[test]
     fn a_pc_with_a_screen_is_given_none() {
         let mut kept = Kept::<()>::new();
-        let shown = kept.show(LAPTOP, |()| true, || false, |_| panic!("none is needed"));
+        let shown = kept.show(LAPTOP, |()| true, |_| true, |_| panic!("none is needed"));
         assert_eq!(shown, Ok(None));
         assert_eq!(kept.shown_by, 0);
     }
@@ -647,9 +668,9 @@ mod tests {
     #[test]
     fn a_screen_that_cannot_be_made_is_asked_for_again() {
         let mut kept = Kept::<()>::new();
-        let shown = kept.show(LAPTOP, |()| true, || true, |_| Err("no driver".to_owned()));
+        let shown = kept.show(LAPTOP, |()| true, |_| false, |_| Err("no driver".to_owned()));
         assert_eq!(shown, Err("no driver".to_owned()));
-        assert_eq!(kept.show(LAPTOP, |()| true, || true, |_| Ok(())), Ok(Some(&())));
+        assert_eq!(kept.show(LAPTOP, |()| true, |_| false, |_| Ok(())), Ok(Some(&())));
     }
 
     #[test]
@@ -657,13 +678,13 @@ mod tests {
         let count = Rc::new(Cell::new(0));
         let mut kept = Kept::new();
         let start = Instant::now();
-        let first = kept.show(LAPTOP, |_| true, || true, |_| Ok(Made::new(&count)));
+        let first = kept.show(LAPTOP, |_| true, |_| false, |_| Ok(Made::new(&count)));
         assert!(matches!(first, Ok(Some(_))));
         kept.leave(start);
         assert!(!kept.tidy(start + STAYS / 2));
 
-        // The PC has a screen now, which is that one: it is shown again.
-        let again = kept.show(LAPTOP, |_| true, || false, |_| Err("made twice".to_owned()));
+        // It is shown again, and nothing else is looked for.
+        let again = kept.show(LAPTOP, |_| true, |_| true, |_| Err("made twice".to_owned()));
         assert!(matches!(again, Ok(Some(_))));
         assert!(!kept.tidy(start + STAYS * 2), "a stream shows it");
         assert_eq!(count.get(), 1);
@@ -687,8 +708,44 @@ mod tests {
         for (size, there, so_far) in
             [(LAPTOP, true, 1), (LAPTOP, true, 1), (PHONE, true, 2), (PHONE, false, 3)]
         {
-            assert!(matches!(kept.show(size, |_| there, || true, make), Ok(Some(_))));
+            assert!(matches!(kept.show(size, |_| there, |_| false, make), Ok(Some(_))));
             assert_eq!((made.get(), count.get()), (so_far, 1));
+            kept.leave(Instant::now());
         }
+    }
+
+    #[test]
+    fn a_screen_someone_watches_stays_as_it_is_for_a_device_of_another_size() {
+        let count = Rc::new(Cell::new(0));
+        let mut kept = Kept::new();
+        let make = |_| Ok(Made::new(&count));
+        assert!(matches!(kept.show(LAPTOP, |_| true, |_| false, make), Ok(Some(_))));
+        let joined = kept.show(PHONE, |_| true, |_| false, |_| Err("made again".to_owned()));
+        assert!(matches!(joined, Ok(Some(_))));
+        assert_eq!(kept.screen.as_ref().map(|(size, _)| *size), Some(LAPTOP));
+
+        // The first leaves, and the other goes on with it as it is.
+        kept.leave(Instant::now());
+        assert_eq!((kept.shown_by, kept.left), (1, None));
+        kept.leave(Instant::now());
+        // Nobody watches: the next has it in its own size.
+        assert!(matches!(kept.show(PHONE, |_| true, |_| false, make), Ok(Some(_))));
+        assert_eq!(kept.screen.as_ref().map(|(size, _)| *size), Some(PHONE));
+    }
+
+    #[test]
+    fn the_screen_that_goes_is_not_taken_for_one_the_pc_has() {
+        let count = Rc::new(Cell::new(0));
+        let mut kept = Kept::new();
+        let make = |_| Ok(Made::new(&count));
+        assert!(matches!(kept.show(LAPTOP, |_| true, |_| false, make), Ok(Some(_))));
+        kept.leave(Instant::now());
+        // Windows tells of the one Leto made, and of no other.
+        let other = |ours: Option<&Made>| ours.is_none();
+        assert!(matches!(kept.show(PHONE, |_| true, other, make), Ok(Some(_))));
+        // Someone plugged a screen in: that one is streamed.
+        kept.leave(Instant::now());
+        assert!(matches!(kept.show(LAPTOP, |_| true, |_| true, make), Ok(None)));
+        assert_eq!((count.get(), kept.shown_by), (0, 0));
     }
 }
