@@ -144,10 +144,15 @@ pub fn show(
             if quit {
                 state.quit_app();
             } else if let Some(app) = chosen {
-                // The stream is made for the screen the window is on, and
-                // in a codec this device decodes, as the person chose.
-                let (screen, choices) =
-                    settings.stream(window::screen(ui.ctx()), decodable(), window::shows_hdr());
+                // The stream is made for the screen the window is on, or
+                // the external ones together, and in a codec this device
+                // decodes, as the person chose.
+                let across = settings.across();
+                let (screen, choices) = settings.stream(
+                    window::screen(ui.ctx(), across),
+                    decodable(),
+                    window::shows_hdr(across),
+                );
                 state.play(app, screen, choices);
             }
         }
