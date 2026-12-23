@@ -30,7 +30,7 @@ fn names(devices: Option<impl Iterator<Item = cpal::Device>>) -> Vec<String> {
     names
 }
 
-fn name(device: &cpal::Device) -> Option<String> {
+pub(crate) fn name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|description| description.name().to_owned())
 }
 

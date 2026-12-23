@@ -13,6 +13,10 @@
 //! packet to the next, and a packet from another encoder is heard as a
 //! click wherever the two meet.
 //!
+//! A PC that plays on the virtual cable of a device's microphone would send
+//! the device its own voice back: it plays elsewhere for as long as the
+//! stream lasts (`sink`).
+//!
 //! Only Windows hands over what it plays for now.
 
 use std::{
@@ -31,7 +35,7 @@ use cpal::{
 };
 use opus_rs::{Application, OpusEncoder};
 
-use crate::{Error, endpoints};
+use crate::{Error, cable, endpoints, sink};
 
 /// The rate a device takes the sound of a PC at, in samples a second.
 pub const PLAYED_RATE: u32 = 48_000;
@@ -189,6 +193,9 @@ pub struct Played {
     /// The last packet given was silence.
     was_quiet: bool,
     lasts: Duration,
+    /// Keeps the PC off the cable of the microphone, and puts its output
+    /// back once the capture has ended.
+    _sink: Option<sink::Sink>,
 }
 
 impl Played {
@@ -203,6 +210,10 @@ impl Played {
         if piece == 0 {
             return Err(Error::Speaker("a packet of sound lasts no time at all".to_owned()));
         }
+        let sink = match name {
+            None => cable::in_use().and_then(|cable| sink::away_from(&cable)),
+            Some(_) => None,
+        };
         let (send, pieces) = mpsc::sync_channel(WAITING);
         let (tell, told) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -243,6 +254,7 @@ impl Played {
             silence: vec![0.0; piece * 2],
             was_quiet: false,
             lasts,
+            _sink: sink,
         })
     }
 
@@ -307,7 +319,8 @@ fn capture(
     .map_err(played_error)?;
     stream.play().map_err(played_error)?;
     log::info!(
-        "what this PC plays is captured: {channels} channels as {} at {rate} Hz",
+        "what this PC plays on \"{}\" is captured: {channels} channels as {} at {rate} Hz",
+        endpoints::name(&device).unwrap_or_default(),
         mixed.sample_format()
     );
     Ok(stream)

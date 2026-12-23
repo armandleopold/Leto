@@ -424,6 +424,8 @@ impl Shared {
     pub fn start(folder: &Path, sharing: &Sharing) -> io::Result<Self> {
         // One left behind would pass for a screen of the PC's own.
         virtual_screen::clear();
+        // And the PC would stay on the sound output of a stream that broke.
+        leto_media::put_sound_output_back();
         let encodes = encodes();
         if encodes == Codecs::NONE {
             return Err(io::Error::new(

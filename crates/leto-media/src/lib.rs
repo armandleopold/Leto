@@ -40,6 +40,9 @@ mod microphone;
 mod played;
 mod queue;
 mod screen;
+// The sound outputs of Windows are a C interface.
+#[allow(unsafe_code)]
+mod sink;
 mod sound;
 mod speaker;
 #[cfg(windows)]
@@ -58,6 +61,7 @@ pub use kept::Kept;
 pub use microphone::Microphone;
 pub use played::{PLAYED_RATE, Played};
 pub use screen::{Colours, ScreenStream, Shot, Standard, Wanted};
+pub use sink::put_back as put_sound_output_back;
 pub use sound::SoundDecoder;
 pub use speaker::Speaker;
 pub use video::{

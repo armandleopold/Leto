@@ -1282,7 +1282,12 @@ pairs with as with a Sunshine. It is made of four parts.
   as Windows hands it over (WASAPI loopback, through cpal), mixed to two
   channels, brought to 48 kHz and encoded with Opus in packets of five
   milliseconds. An output that plays nothing hands nothing over, and
-  silence is sent then.
+  silence is sent then. A PC whose default output is the virtual cable of
+  the microphone would send a device its own voice back: when a stream
+  starts, Leto has such a PC play on another output (Steam's "Streaming
+  Speakers" first, which are heard nowhere), and puts the default one back
+  when it ends (`leto_media::sink`). A PC that has no other output keeps it,
+  and the log says so.
 
 - The keyboard and the mouse of a device become the PC's own
   (`leto_system::hands`, through `SendInput`). A key arrives as its place

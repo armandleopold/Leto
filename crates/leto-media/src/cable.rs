@@ -7,6 +7,8 @@
 //! on that output. Leto plays the voice of a device on the output, and the
 //! apps of the PC pick the microphone.
 
+use std::sync::{Mutex, PoisonError};
+
 use crate::{
     Error, endpoints,
     sound::SoundDecoder,
@@ -22,6 +24,20 @@ const KNOWN: [(&str, &str); 2] = [
     // Comes with Steam's Remote Play.
     ("Steam Streaming Microphone", "Microphone (Steam Streaming Microphone)"),
 ];
+
+/// The sound output a [`Cable`] is open on, by its name.
+static IN_USE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The sound output that carries a device's microphone at this moment.
+pub(crate) fn in_use() -> Option<String> {
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Whether this sound output is one of a cable Leto knows.
+#[cfg(any(windows, test))]
+pub(crate) fn is_known(output: &str) -> bool {
+    KNOWN.iter().any(|(part, _)| holds(output, part))
+}
 
 /// A cable of this PC: the name of its sound output, and the name of the
 /// microphone the apps of the PC hear it by.
@@ -80,11 +96,13 @@ impl Cable {
         if !endpoints::speakers().iter().any(|name| name == output) {
             return Err(Error::Speaker(format!("the sound output \"{output}\" is not there")));
         }
-        Ok(Self {
+        let cable = Self {
             decoder: SoundDecoder::new(VOICE_RATE, 1, 1, 0, &[0])?,
             speaker: Speaker::open(VOICE_RATE, Some(output))?,
             stereo: Vec::new(),
-        })
+        };
+        *IN_USE.lock().unwrap_or_else(PoisonError::into_inner) = Some(output.to_owned());
+        Ok(cable)
     }
 
     /// Plays one frame of a voice, one channel at 48 kHz, in `coding`.
@@ -112,6 +130,12 @@ impl Cable {
         self.stereo.extend(samples.iter().flat_map(|sample| [*sample, *sample]));
         self.speaker.play(&self.stereo);
         Some(loudest.min(1.0))
+    }
+}
+
+impl Drop for Cable {
+    fn drop(&mut self) {
+        *IN_USE.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
