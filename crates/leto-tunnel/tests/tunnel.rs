@@ -60,9 +60,15 @@ fn ends() -> (Arc<Tunnel>, Arc<Tunnel>) {
     ends_with(laptop_key, public(laptop_key))
 }
 
-/// A port nothing on this machine listens on now.
+/// A port nothing on this machine listens on now, for TCP.
 fn free_port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// The same for UDP. One that is free for TCP may be taken, or kept by
+/// Windows, for UDP: a door then leaves it closed and lets nothing through.
+fn free_udp_port() -> u16 {
+    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap().local_addr().unwrap().port()
 }
 
 #[test]
@@ -117,7 +123,7 @@ fn a_connection_carries_much_more_than_a_packet_both_ways() {
 #[test]
 fn a_door_leads_ordinary_sockets_through_the_tunnel() {
     let (home, laptop) = ends();
-    let (tcp, udp) = (free_port(), free_port());
+    let (tcp, udp) = (free_port(), free_udp_port());
     let listener = home.listen(tcp).unwrap();
     let datagrams = home.bind(Some(udp)).unwrap();
     thread::spawn(move || {
@@ -189,7 +195,7 @@ fn a_relay_leads_from_the_tunnel_to_this_machine() {
 #[test]
 fn the_pictures_of_a_camera_go_through_a_door() {
     let (home, laptop) = ends();
-    let port = free_port();
+    let port = free_udp_port();
     let at_home = home.bind(Some(port)).unwrap();
     let door = Door::open(Arc::clone(&laptop), HOME, &[free_port()], &[port]).unwrap();
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
