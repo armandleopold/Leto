@@ -66,8 +66,8 @@ network does (`lose 0` stops), and `rate` to see the bit rate the stream is
 at: with "Adaptive bitrate" on, the client brings it down.
 
 With `--clear-pictures` it does not offer to encrypt its pictures, like a
-Sunshine or an Apollo on a local network as they are installed: the padlock
-of the stream's bar is open, and the log says so.
+Sunshine or an Apollo on a local network as they are installed: the statistics
+of the stream and the log say so.
 
 Leto is one program, host and client: the app shares the PC it runs on
 from the Sharing section of its settings, and shows how that goes on its

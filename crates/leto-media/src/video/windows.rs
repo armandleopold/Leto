@@ -12,7 +12,7 @@
 use std::{
     cell::Cell,
     ptr,
-    sync::OnceLock,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -158,7 +158,7 @@ pub struct Decoder {
     /// itself, straight on the screen.
     pane: Option<Pane>,
     /// What shows them there, once the first was.
-    straight: Option<Straight>,
+    straight: Option<Arc<Mutex<Straight>>>,
     /// The card did not show a picture there: none is asked of it again.
     shows_none: bool,
     /// The size of the pictures, when those that are twice as high hold a
@@ -485,19 +485,27 @@ impl Decoder {
         if !self.shows() {
             return false;
         }
-        let (Some((device, _)), Some(pane)) = (&self.card, self.pane) else { return false };
+        let (Some((device, _)), Some(pane)) = (&self.card, &self.pane) else { return false };
         let (size, full) = match self.unfolded() {
             Some(size) => (size, true),
             None => (self.shown, false),
         };
-        let shown = match &mut self.straight {
-            Some(straight) => straight.show(device, sample, size, full, self.hdr),
-            None => Straight::new(device, pane.window, pane.torn).and_then(|mut straight| {
+        let (hdr, front) = (self.hdr, &pane.front);
+        let show = |straight: &Mutex<Straight>| {
+            // The window's thread takes it only to draw over a picture.
+            let mut straight = straight.lock().unwrap_or_else(PoisonError::into_inner);
+            straight.show(device, sample, size, full, hdr, front.over().as_ref())
+        };
+        let shown = match &self.straight {
+            Some(straight) => show(straight),
+            None => Straight::new(device, pane.window, pane.torn).and_then(|straight| {
                 log::info!(
                     "the graphics card shows the pictures it decodes itself, with Direct3D 11{}",
                     if straight.tears() { ", without waiting for the screen" } else { "" }
                 );
-                let shown = straight.show(device, sample, size, full, self.hdr);
+                let straight = Arc::new(Mutex::new(straight));
+                let shown = show(&straight);
+                front.shown_by(&straight);
                 self.straight = Some(straight);
                 shown
             }),

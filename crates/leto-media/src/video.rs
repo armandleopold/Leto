@@ -6,7 +6,10 @@
 //! as the processor alone is too slow for them at the sizes of a stream.
 //! On Android, the phone's own decoders do the same on its video hardware.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use leto_core::engine::{Codec, Codecs, Decodable, full_colour_fits};
 use openh264::{
@@ -15,7 +18,7 @@ use openh264::{
     formats::YUVSource,
 };
 
-use crate::{Error, Planes};
+use crate::{Error, Front, Planes};
 
 // Media Foundation and Direct3D are reached through their C interfaces.
 #[cfg(windows)]
@@ -87,11 +90,22 @@ const FAILURES_BEFORE_SOFTWARE: u32 = 3;
 /// A pane to show pictures on: a window of the system's inside the app's,
 /// by the handle the system gave it. With `torn`, a picture may be shown in
 /// the middle of a refresh of the screen, where the system lets it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Pane {
     pub window: isize,
     pub torn: bool,
+    /// What goes over the pictures there.
+    pub front: Arc<Front>,
 }
+
+impl PartialEq for Pane {
+    fn eq(&self, other: &Self) -> bool {
+        (self.window, self.torn) == (other.window, other.torn)
+            && Arc::ptr_eq(&self.front, &other.front)
+    }
+}
+
+impl Eq for Pane {}
 
 /// Decodes the pictures of one stream, in order.
 pub struct VideoDecoder {

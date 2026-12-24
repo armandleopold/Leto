@@ -141,9 +141,8 @@ crates that know nothing of each other:
    that stream, as far as the PC offers: Leto asks for all three, and a
    Sunshine or an Apollo on a local network keeps its pictures in clear
    unless its LAN encryption mode says otherwise. `Session::encrypted`
-   says what was agreed on, the log notes it at every connection, the bar
-   over the picture shows a padlock, closed or open, and the statistics
-   and `leto-cli play` say the same. What arrives is handed over still encoded, to a `VideoSink`
+   says what was agreed on, the log notes it at every connection, and the
+   statistics and `leto-cli play` say the same. What arrives is handed over still encoded, to a `VideoSink`
    and an `AudioSink`, on threads that belong to the stream.
 2. The app's backend gives it two sinks built on `leto-media`. The video sink
    decodes each picture and keeps only the latest one for the window. A
@@ -381,8 +380,13 @@ What this first version does, and what it leaves for later:
   (`Planes::shown`): the interface hears only how large the pictures are,
   leaves them their place as it does in a browser (`Picture::Behind`), and
   draws only when it has something of its own to show. What it shows over
-  the pictures (the bar, its grip, the statistics, the signs) shows through
-  holes cut in the pane, on black (`Player::over`, `LetoApp::place_pane`).
+  the pictures (the bar, its grip, the statistics, the signs) is under the
+  pane, so the card draws it too, over each picture, and what is see-through
+  lets the picture through: the app hands it over as the triangles egui makes
+  of it (`ui/over.rs`, `leto_media::Overlay`), and has the last picture drawn
+  again when they change while no other arrives (`leto_media::Front`). While
+  the card draws none, as when a decoder is gone, it shows through holes cut
+  in the pane, on black (`Player::over`, `LetoApp::place_pane`).
   The app asks for it each frame of a stream (`Outlet::set_pane`, `VideoDecoder::show_on`), and it falls back by
   itself with one line in the log: a card that makes no such program or
   shows no picture there leaves the pictures to the paths above. Only

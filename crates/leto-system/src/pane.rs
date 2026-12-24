@@ -66,6 +66,21 @@ impl Pane {
             match self.never {}
         }
     }
+
+    /// Shows the pane at `place` with the holes it has, or hides it for
+    /// `None`.
+    pub fn move_to(&mut self, place: Option<Place>) {
+        #[cfg(windows)]
+        {
+            let holes = self.inner.holes();
+            self.inner.place(place, &holes);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = place;
+            match self.never {}
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -170,6 +185,11 @@ mod windows {
 
         pub fn handle(&self) -> isize {
             self.window as isize
+        }
+
+        /// What is cut out of it now.
+        pub fn holes(&self) -> Vec<Hole> {
+            self.placed.as_ref().map(|(_, holes)| holes.clone()).unwrap_or_default()
         }
 
         pub fn place(&mut self, place: Option<Place>, holes: &[Hole]) {
