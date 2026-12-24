@@ -254,10 +254,9 @@ Done on Windows, and what is left is listed below.
 Progress:
 
 - Leto stays one program: the app that reaches a PC also shares the one it
-  runs on, from its "This PC" screen. On Windows it goes on beside the
+  runs on, from its settings. On Windows it goes on beside the
   clock, behind an icon, once its window is closed.
-- Done: the companion takes a camera. "Share this PC" in the app, or
-  `leto-cli companion`, on the PC beside Apollo or Sunshine, reads their
+- Done: the companion takes a camera. `leto-cli companion`, on the PC beside Apollo or Sunshine, reads their
   certificate, key and paired devices from their settings folder, without writing there, and answers
   Leto's API thirteen ports above theirs. A paired device that Apollo lets
   use the keyboard and the mouse may send its camera; every paired device of
@@ -290,8 +289,13 @@ Progress:
   against stand-in pages written from Apollo's source. Never run against a
   real Apollo. A Sunshine keeps no rights for each device, and its pages
   are not spoken to.
-- Done: Leto's own host, in place of Apollo. "Stream this PC with Leto
-  itself" on "This PC" makes this PC a host of its own on port 48089: a
+- Changed since: with Leto's own host in daily use, the app no longer works
+  beside an Apollo. It neither lists Apollo's devices nor takes their camera
+  and microphone there; `leto-cli companion` still takes the camera. All that
+  is set and shown about this PC is in the settings: Sharing, Apps, and Camera
+  & mic received.
+- Done: Leto's own host, in place of Apollo. "Share this PC", in the
+  settings, makes this PC a host of its own on port 48089: a
   device pairs with a PIN typed there, or by scanning a QR code this PC
   shows (never tried with a real camera, nor with a real Apollo, whose
   devices can pair the same way), sees the main screen and hears what
@@ -324,9 +328,8 @@ Progress:
   `apps.json` and one picture for each cover. The first start on a PC with
   an Apollo or a Sunshine takes over what its owner set up there, covers
   included; without one, Leto offers the desktop and Steam in Big Picture.
-  From then on nothing of Apollo is read, so it can be uninstalled. "This
-  PC" lists the apps, and adds, changes and removes them; as long as an
-  Apollo is there, it can also take the apps set up there since. Starting
+  From then on nothing of Apollo is read, so it can be uninstalled. The
+  settings list the apps, and add, change and remove them. Starting
   one runs what it says as the person signed in to the PC, and closing it
   puts back what it changed. A change shows on the devices without starting
   Leto again. Checked in the container with a made-up Apollo folder, then

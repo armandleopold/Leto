@@ -62,7 +62,6 @@ enum Order {
     Withdraw,
     PutApp { edit: Edit, told: Sender<Result<u32, String>> },
     RemoveApp { id: u32, told: Sender<Result<(), String>> },
-    TakeApps { told: Sender<Result<usize, String>> },
     AppCover { id: u32, told: Sender<Option<Vec<u8>>> },
     MakePrivate { id: String },
     RequireEncryption { required: bool },
@@ -191,10 +190,6 @@ impl Apart {
         self.order(Order::RemoveApp { id, told });
     }
 
-    pub fn take_apps(&self, told: Sender<Result<usize, String>>) {
-        self.order(Order::TakeApps { told });
-    }
-
     pub fn app_cover(&self, id: u32, told: Sender<Option<Vec<u8>>>) {
         self.order(Order::AppCover { id, told });
     }
@@ -284,7 +279,6 @@ fn hand(link: &Link, order: Order) {
         // Whoever waits is told by its silence when the host did not answer.
         Order::PutApp { edit, told } => link.put_app(edit).map(|put| drop(told.send(put))),
         Order::RemoveApp { id, told } => link.remove_app(id).map(|gone| drop(told.send(gone))),
-        Order::TakeApps { told } => link.take_apps().map(|took| drop(told.send(took))),
         Order::AppCover { id, told } => link.app_cover(id).map(|cover| drop(told.send(cover))),
     };
     if let Err(error) = done {

@@ -109,7 +109,7 @@ fn the_app_pairs_renames_and_forgets_a_device_of_a_host_apart_from_it() {
 
     let port = free_port();
     let sharing = Sharing {
-        name: "Bureau (Leto)".to_owned(),
+        name: "Bureau".to_owned(),
         port,
         interface: "127.0.0.1".to_owned(),
         announce: false,
@@ -128,7 +128,7 @@ fn the_app_pairs_renames_and_forgets_a_device_of_a_host_apart_from_it() {
     let address = shared.host().address();
     served.running(shared);
     let now = running(&link);
-    assert_eq!((now.name.as_str(), now.port), ("Bureau (Leto)", port));
+    assert_eq!((now.name.as_str(), now.port), ("Bureau", port));
     assert_eq!(now.encodes, ["H.264"]);
     assert!(now.asking.is_none() && now.devices.is_empty());
 

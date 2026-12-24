@@ -230,8 +230,8 @@ Those are the defaults, and the settings change them, after Moonlight's
 (`settings.rs`, drawn by `ui/settings.rs` behind the cog on the list of PCs).
 Every setting of the app is there, in sections: Picture, Sound, Camera &
 microphone, Keyboard & mouse, Gamepads and Remote PC for a stream, the
-WireGuard tunnel, Sharing and Camera & mic received for this PC on a
-desktop, Appearance (light, dark or the system's) and Advanced. A wide
+WireGuard tunnel, Sharing, Apps and Camera & mic received for
+this PC on a desktop, Appearance (light, dark or the system's) and Advanced. A wide
 window lists the sections on the left of the one open; a phone, a
 television or a narrow window shows their list first, and back goes from a
 section to it.
@@ -857,8 +857,7 @@ samples as `opus-decoder`.
 The camera of the device that watches is meant to appear on the PC as a
 webcam: see [return-channel.md](return-channel.md). What exists is the side
 of the device: capturing it, showing it to the person, and sending it to a PC
-that takes one. No Sunshine or Apollo does. Leto on the PC does, beside an
-Apollo and when it streams the PC itself, and hands it to the apps there
+that takes one. No Sunshine or Apollo does. Leto on the PC does, when it shares the PC, and hands it to the apps there
 (`leto_host::received`).
 
 - **A section of its own.** "Camera & microphone", in the settings, which
@@ -1288,8 +1287,12 @@ the sleeping PC itself is asleep with it.
 
 ## A PC shared by Leto itself
 
-Being tried, beside Apollo: "Stream this PC with Leto itself" on the "This
-PC" screen, off by default. Leto is then a host of its own
+"Share this PC", in the settings under Sharing, off by default. All that is
+set and shown about it is in the settings, in the sections of "This PC":
+Sharing (the switch, how it goes, the rules of its streams), Apps, and Camera
+& mic received. The card of this PC on the first screen opens Sharing. The app
+no longer works beside an Apollo: only `leto-cli companion` does. Leto is then
+a host of its own
 (`leto_host::desktop::Shared`), which a Leto, a Moonlight or an Artemis
 pairs with as with a Sunshine. It is made of these parts.
 
@@ -1320,8 +1323,8 @@ pairs with as with a Sunshine. It is made of these parts.
   opens with. A device that starts a stream while it has one replaces its
   own and no other. A device that starts the app that runs joins it; one
   that starts another app is told that one runs already. A device that
-  leaves leaves the others alone, and so does ending the stream of one on
-  "This PC". Quitting the app from a device closes it for everyone, as with
+  leaves leaves the others alone, and so does ending the stream of one on its
+  page. Quitting the app from a device closes it for everyone, as with
   Apollo. The keyboard, the mouse and the gamepads of all of them act on the
   one PC, within what each may do, and the keys a device holds are let go
   when it leaves. The PC hears the microphone of the device that turned
@@ -1330,7 +1333,7 @@ pairs with as with a Sunshine. It is made of these parts.
   numbers of those that came go with the key of the stream and not with the
   connection, and only a packet that opened counts. One may come up to 65,536
   numbers late, as the channels of ENet overtake each other.
-- Its owner can require encryption, under Advanced in the settings, off by
+- Its owner can require encryption, under Sharing in the settings, off by
   default (`Host::require_encryption`, kept in `host.json`). A stream then has
   its RTSP handshake, control connection, pictures and sound all encrypted, or
   is refused: at `/launch` when the device does not encrypt the handshake, and
@@ -1338,7 +1341,7 @@ pairs with as with a Sunshine. It is made of these parts.
   whose encryption is mandatory. The device is asked for all of it first, so a
   Moonlight that can encrypt its pictures does. A stream that is in clear when
   the owner turns it on ends. A Leto always encrypts all four.
-- Its owner can have the stream of an idle device end, under Advanced in the
+- Its owner can have the stream of an idle device end, under Sharing in the
   settings, never by default (`Host::end_idle_after`, kept in `host.json`).
   Idle means that no key, mouse or gamepad of that device was touched and
   that the PC played nothing: a gamepad at rest that trembles does not count,
@@ -1506,7 +1509,7 @@ pairs with as with a Sunshine. It is made of these parts.
   in as theirs do, and which Leto talks to itself. Each gamepad of the device becomes an Xbox 360 gamepad, which
   every game understands, when it arrives or at the first thing it does,
   and is unplugged when it leaves and when the stream ends. Without the
-  driver nothing is plugged, and the card of "This PC" says so. A
+  driver nothing is plugged, and Sharing says so. A
   PlayStation gamepad is an Xbox one on the PC, and what a game makes a
   gamepad feel is not sent back to the device.
 - A gamepad leads Leto's own screens only while its window is the one in
@@ -1516,7 +1519,7 @@ pairs with as with a Sunshine. It is made of these parts.
 
 It answers on port 48089, a hundred above the port of Apollo and Sunshine,
 with its other ports counted from it as theirs are, so both run on one PC.
-It calls itself by the computer's name followed by "(Leto)", announces
+It calls itself by the computer's name, announces
 itself on the network as they do, and keeps its certificate, its key and
 the devices paired with it, each with its name, in a `host` folder next to
 the settings: it is the same PC after a restart. No administrator rights
@@ -1550,7 +1553,7 @@ for the last, said for eight seconds since nobody may be there: a window
 that went by itself as the person reached for it would hand their Enter or
 their click to the screen under it. "Not now" puts the window away for that
 request, and for ten seconds for any other, so that a device that asks over
-and over does not keep it open. The card of "This PC" offers the window
+and over does not keep it open. Sharing offers the window
 again for as long as the device waits. While the window shows, what the
 keyboard, a gamepad or a remote presses goes to it: Enter closes it once the
 pairing ended, and opens nothing under it.
@@ -1586,9 +1589,9 @@ who hosts the PC:
   (`leto_proof` in moonlight-common), so that nobody between the two can
   put a certificate of their own in its place. The host asks nobody
   (`Host::invite`). The secret works once, for five minutes.
-- Apollo takes it as `otpauth`: its own one-time PIN, which Leto asks for
-  on Apollo's pages (`/api/otp`) once the owner signed in, with the secret
-  as its passphrase. It works once, for three minutes. The proof does not
+- Apollo takes it as `otpauth`: its own one-time PIN (`/api/otp` on its
+  pages), with the secret as its passphrase. The app no longer makes such a
+  code, and a device still reads one. It works once, for three minutes. The proof does not
   cover the certificate of the device: that is Apollo's protocol.
 
 Either way the device stops at the first answer when the certificate is
@@ -1601,9 +1604,8 @@ Whoever photographs the code while it is on screen can pair in the place
 of the device it was meant for, and is then in the list of devices. A
 browser scans nothing: the paired device would be its bridge.
 
-A paired device has a card on the first screen, under the PCs, with those
-of the devices Apollo is paired with: its name, an icon, and whether it
-streams. Its page renames it, ends its stream, and unpairs it, which ends
+A paired device has a card on the first screen, under the PCs: its name, an
+icon, and whether it streams. Its page renames it, ends its stream, and unpairs it, which ends
 its stream as well. The desktop closes with a stream ended there: a device
 takes a stream that ends while its app runs for a lost one, and a Leto
 would take it up again by itself a moment later. A device paired before
@@ -1626,8 +1628,7 @@ does with them, is in `return-channel.md`, under "Files".
 
 ### Started with Windows
 
-On Windows, turning on "Stream this PC with Leto itself", on the card of
-"This PC", sets Leto's service up, as Apollo and Sunshine have theirs, once Windows asked for an
+On Windows, turning on "Share this PC" sets Leto's service up, as Apollo and Sunshine have theirs, once Windows asked for an
 administrator (`apps/leto/src/host/own/apart.rs`). The app has this same
 program do it as one (`leto_system::elevate::run_as_administrator`), with
 `--install-service` and who the person is. That copy of Leto:
@@ -1665,7 +1666,7 @@ The host looks at the networks of the PC every three seconds
 public, so a rule apart, "Leto (WireGuard)", is for the cards of WireGuard's
 driver alone and follows them as tunnels open, close or change. It also
 replaces the rule an earlier version made, which was for every network. On a
-public network that leads somewhere, "This PC" says that devices cannot reach
+public network that leads somewhere, Sharing says that devices cannot reach
 the PC, and offers to make that network private, which the service does. The
 tunnels of other programs only pass where their network is private.
 
@@ -1684,7 +1685,7 @@ button brings it to the app's copy. A PC streamed by the app alone, as
 before the service, gets a button "Start with Windows" that sets it up; when
 Windows is not allowed to, the switch goes back off.
 
-Turning off "Stream this PC with Leto itself" takes the service away once Windows asked again. The host goes back to the
+Turning off "Share this PC" takes the service away once Windows asked again. The host goes back to the
 app, written in the person's settings only when no link or junction leads
 elsewhere from there, and the app streams the PC itself again, or not at
 all. The service, its host and the copy of Leto that sets it up log in

@@ -157,11 +157,8 @@ pub struct Settings {
     /// chosen on their own page.
     pub devices: DeviceChoices,
 
-    /// This PC is shared: Leto is its host too, from the moment it starts.
-    /// Only a desktop has the screen that turns it on.
-    pub share_this_pc: bool,
-    /// Leto streams the screen and the sound of this PC itself, with no
-    /// Apollo and no Sunshine. A trial, off until its owner turns it on.
+    /// This PC is shared: Leto streams its screen and its sound, from the
+    /// moment it starts. Only a desktop has the section that turns it on.
     pub stream_this_pc: bool,
     /// The sound output of this PC that a device's microphone plays on,
     /// for the apps of this PC to hear it: one side of a virtual cable.
@@ -345,7 +342,6 @@ impl Default for Settings {
             look: Look::System,
             auto_update: true,
             devices: DeviceChoices::default(),
-            share_this_pc: false,
             stream_this_pc: false,
             cable: None,
             client_icons: BTreeMap::new(),
@@ -382,7 +378,6 @@ impl Settings {
     pub fn defaults(&self) -> Self {
         Self {
             devices: self.devices.clone(),
-            share_this_pc: self.share_this_pc,
             stream_this_pc: self.stream_this_pc,
             cable: self.cable.clone(),
             client_icons: self.client_icons.clone(),
@@ -792,14 +787,13 @@ mod tests {
         // Nor does it stop sharing this PC, or forget what it shares with.
         let shared = Settings {
             look: Look::Light,
-            share_this_pc: true,
             stream_this_pc: true,
             cable: Some("CABLE Input".to_owned()),
             ..Settings::default()
         };
         let kept = shared.defaults();
         assert_eq!(kept.look, Look::System);
-        assert!(kept.share_this_pc && kept.stream_this_pc);
+        assert!(kept.stream_this_pc);
         assert_eq!(kept.cable.as_deref(), Some("CABLE Input"));
     }
 
@@ -842,7 +836,8 @@ mod tests {
             Settings { frame_rate: Some(60), statistics: true, ..Settings::default() }
         );
         // Choices an older Leto offered and this one no longer does.
-        let gone = r#"{"statistics":true,"keep_on_card":false,"straight_to_screen":false}"#;
+        let gone = r#"{"statistics":true,"keep_on_card":false,"straight_to_screen":false,
+            "share_this_pc":true}"#;
         assert_eq!(
             Settings::from_saved(gone),
             Settings { statistics: true, ..Settings::default() }

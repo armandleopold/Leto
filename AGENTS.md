@@ -70,48 +70,43 @@ Sunshine or an Apollo on a local network as they are installed: the statistics
 of the stream and the log say so.
 
 Leto is one program, host and client: the app shares the PC it runs on
-from the Sharing section of its settings, and shows how that goes on its
-"This PC" screen (`apps/leto/src/host.rs`); there is no
+from its settings (`apps/leto/src/host.rs`): the sections Sharing, Apps, and
+Camera & mic received hold all that is set and shown about it. There is no
 separate host program. Only one app runs at a time for one settings
 folder (`leto_system::instance`): started again, it asks the one that runs
 to show its window, even put away beside the clock, and ends. On Linux,
-give a second one its own `XDG_CONFIG_HOME` to run two. The first piece of
-the host is the companion: beside
-an Apollo or a Sunshine, it takes the camera of the devices they are paired
-with (`crates/leto-host`). It reads their settings folder and never writes
-there. `leto-cli companion` runs it without a window. No Apollo at hand?
-`FakeHost::write_apollo_folder` writes the folder of one, as
-`crates/leto-host/tests/companion.rs` does, and so does `folder <path>`
-typed into the stand-in host; `--apollo` names it for `leto-cli`, and the
-app finds one at `$XDG_CONFIG_HOME/apollo`. The app shows a PC at an
-address of the computer it runs on as "This PC", which is shared and not
-streamed: reach a stand-in host on the same computer at `127.0.0.1`. Never log what `apollo.rs` reads from `credentials`.
+give a second one its own `XDG_CONFIG_HOME` to run two. The app shows a PC at an address of the computer
+it runs on as "This PC", which is shared and not streamed: reach a stand-in
+host on the same computer at `127.0.0.1`.
 
-While this PC is shared, the first screen shows a card for each device
-Apollo is paired with, under the PCs, with an icon its owner picks (kept in
-the settings by what Apollo knows the device by, guessed from its name until
-then). A card opens the device's page: its icon, its name, what it may do,
-its stream and unpairing; a last card pairs one more by its PIN
-(`apps/leto/src/host/registered.rs`). What the owner changes there, Apollo
-changes itself: Leto asks Apollo's own pages (`leto_host::pages`), on the
-port after Apollo's, once the owner signed in with the name and the password
-of those pages. Leto still never writes in Apollo's folder. The password is
-given to Apollo and kept nowhere, and what Apollo gives back to stay signed
-in is kept in memory only: never log either. `folder <path>` typed into the
-stand-in host also starts stand-in pages (`leto_testhost::ApolloPages`,
-name `leto`, password `leto`); `streaming <uuid>`, `await <pin>` and
-`sign out` typed there make them say a device streams, wait for a PIN, and
-forget who signed in. `crates/leto-host/tests/pages.rs` tries all of it.
+The app works beside no Apollo any more. `leto-cli companion` still does: it
+takes the camera of the devices an Apollo or a Sunshine is paired with
+(`crates/leto-host`), and reads their settings folder without ever writing
+there. No Apollo at hand? `FakeHost::write_apollo_folder` writes the folder of
+one, as `crates/leto-host/tests/companion.rs` does, and so does `folder <path>`
+typed into the stand-in host; `--apollo` names it for `leto-cli`. Never log
+what `apollo.rs` reads from `credentials`. `leto_host::pages` asks Apollo's own
+pages for what its owner changes about a device; only its tests use it now
+(`crates/leto-host/tests/pages.rs`), with stand-in pages
+(`leto_testhost::ApolloPages`), which `folder <path>` starts too (name `leto`,
+password `leto`; `streaming <uuid>`, `await <pin>` and `sign out` typed there
+drive them). Never log that password, nor what Apollo gives back for it.
+
+While this PC is shared, the first screen shows a card for each device paired
+with it, under the PCs, with an icon its owner picks (kept in the settings,
+guessed from its name until then). A card opens the device's page: its icon,
+its name, what it may do, its stream and unpairing; a last card pairs one more
+(`apps/leto/src/host/own.rs`, `registered.rs`).
 
 The page "Pair a device" also shows a QR code that pairs a device with a
-camera, made by Leto's own host or by Apollo's one-time PIN
-(`apps/leto/src/host/invite.rs`, `leto_core::invite`; the stand-in pages
-make one too). To try the scan without a camera, take a picture of the
+camera, made by Leto's own host (`apps/leto/src/host/invite.rs`,
+`leto_core::invite`; the stand-in pages of Apollo make one of Apollo's too).
+To try the scan without a camera, take a picture of the
 window that shows the code, start a second app with its own
 `XDG_CONFIG_HOME` and `LETO_CAMERA=<that picture>`, and choose "Add a PC",
 then "Scan a QR code". What the code holds is a secret: never log it.
 
-"Stream this PC with Leto itself", on the same screen, makes the app a host
+"Share this PC", in the settings under Sharing, makes the app a host
 of its own on port 48089 (`leto_host::desktop`): the screen and the sound of
 a Windows PC, its keyboard and mouse, and the gamepads of a device plugged
 into it through the ViGEmBus driver (`leto_system::pads`; the
@@ -119,8 +114,7 @@ pipeline has that driver only in its installer job), with no Apollo. When a
 device asks to pair, a window comes over whatever the app shows, except a
 stream, and asks for the code the device shows and for a name
 (`apps/leto/src/host/own.rs`); a Leto put away beside the clock comes back
-in front for it. Once paired, the device has its card under the PCs, with
-those of Apollo, and a page that renames it, ends its stream and unpairs
+in front for it. Once paired, the device has its card under the PCs, and a page that renames it, ends its stream and unpairs
 it. Anywhere else than on Windows, `LETO_HOST_SCREEN=card` in the app's
 environment has it stream the test card and its melody, which is enough to
 try all of that: `leto-cli add 127.0.0.1:48089`, `leto-cli pair
@@ -129,7 +123,7 @@ try all of that: `leto-cli add 127.0.0.1:48089`, `leto-cli pair
 app holds the usual one. What the host keeps is in the `host` folder next
 to the settings, its list of apps with it (`apps.json`,
 `leto_host::apps`): the first start takes over the list of the Apollo or
-Sunshine it finds, and never reads it again unless asked to on "This PC".
+Sunshine it finds, and never reads it again.
 Remove `apps.json` there to try that first start again. That host takes the files a device drops on its
 stream (`leto_host::files`) and puts them on the desktop of the person
 signed in, or in the folder `LETO_HOST_FILES` names in the app's
@@ -203,7 +197,7 @@ its top, with the version of the header. A new header must keep
 green, and the versions of the structures in `nvenc.rs` are then read
 again from it.
 
-The app that shares a PC, beside an Apollo or by itself, takes a microphone
+The app that shares a PC takes a microphone
 when the PC has a virtual cable to play it on, which only Windows has
 (`leto_host::received`; `leto --host` does the same). Anywhere else, `LETO_CABLE=<name of
 a sound output>` in the app's environment names one: with PulseAudio, a

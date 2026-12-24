@@ -200,7 +200,7 @@ mod tests {
     fn invitation() -> Invitation {
         Invitation {
             id: "0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b".to_owned(),
-            name: "PC d'été & co (Leto)".to_owned(),
+            name: "PC d'été & co (salon)".to_owned(),
             addresses: vec![
                 "192.168.2.230".parse().expect("an address"),
                 "10.8.0.3".parse().expect("an address"),

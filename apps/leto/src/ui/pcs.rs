@@ -25,8 +25,8 @@ enum Chosen {
     Client(Opened),
 }
 
-/// The name of the screen where this PC is shared, and of its button.
-pub const THIS_PC: &str = "This PC";
+/// What the card of the PC Leto runs on says it is.
+const THIS_PC: &str = "This PC";
 
 /// Another screen the person asked for, from the header or from a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +34,7 @@ pub enum Asked {
     Settings,
     /// The settings, at the section that tries the camera and microphone.
     Devices,
-    /// The screen where this PC is shared.
+    /// The settings, at the section that shares this PC.
     ThisPc,
     /// A page about the devices that reach this PC.
     Client(Opened),
@@ -45,13 +45,9 @@ pub enum Asked {
 #[cfg_attr(any(target_arch = "wasm32", target_os = "android"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opened {
-    /// The page of one device Apollo is paired with, by what Apollo knows
-    /// it by.
+    /// The page of one device, by what Leto knows it by.
     Client(String),
-    /// The page of one device paired with Leto itself, where Leto streams
-    /// this PC with no Apollo, by what Leto knows it by.
-    Own(String),
-    /// The page that pairs one more, with Leto itself or with Apollo.
+    /// The page that pairs one more.
     Pairing,
 }
 
@@ -74,14 +70,10 @@ pub struct ThisPc<'a> {
     /// The PCs of the list that are this very one: nobody streams a PC to
     /// itself, so their card leads to sharing and not to pairing.
     pub own: &'a [HostId],
-    /// It is shared at this moment.
-    pub shared: bool,
-    /// The PC of the list that is this one as Leto streams it itself,
-    /// while it does: its card says so.
-    pub streamed: Option<&'a HostId>,
+    /// The one of them that Leto shares at this moment.
+    pub shared: Option<&'a HostId>,
     /// The devices that reach it, each with a card under the PCs. `None`
-    /// while it is neither shared nor streamed by Leto itself: nothing is
-    /// known of them then.
+    /// while it is not shared: nothing is known of them then.
     pub clients: Option<&'a [Client]>,
 }
 
@@ -157,7 +149,7 @@ fn titles(ui: &mut Ui, state: &State) {
             widgets::waiting(ui, "Looking on your network…");
         } else {
             let line = match state.hosts.len() {
-                0 => "PCs shared by Leto, Apollo or Sunshine show up here.".to_owned(),
+                0 => "PCs shared by Leto show up here.".to_owned(),
                 1 => "1 PC".to_owned(),
                 count => format!("{count} PCs"),
             };
@@ -212,14 +204,8 @@ fn cards(
                 let first = index == 0 && column == 0;
                 let clicked = match slot {
                     Some(host) if this_pc.own.contains(&host.id) => {
-                        let how = if this_pc.streamed == Some(&host.id) {
-                            Own::Streamed
-                        } else if this_pc.shared {
-                            Own::Shared
-                        } else {
-                            Own::NotShared
-                        };
-                        own_card(ui, host, how, size, first).then_some(Chosen::ThisPc)
+                        let shared = this_pc.shared == Some(&host.id);
+                        own_card(ui, host, shared, size, first).then_some(Chosen::ThisPc)
                     }
                     Some(host) => host_card(ui, host, waking.contains(&host.id), size, first),
                     None => add_card(ui, size, first, "Add a PC", "by its address")
@@ -326,28 +312,12 @@ fn host_card(
     }
 }
 
-/// What the card of the PC Leto runs on says of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Own {
-    /// The Apollo or the Sunshine of this PC, with Leto beside it.
-    Shared,
-    /// The same, with no Leto beside it.
-    NotShared,
-    /// This PC as Leto streams it itself.
-    Streamed,
-}
-
 /// The card of the PC Leto runs on: it is not streamed to itself, it is
 /// shared. Returns whether it was clicked.
-fn own_card(ui: &mut Ui, host: &HostSummary, how: Own, size: Vec2, first: bool) -> bool {
+fn own_card(ui: &mut Ui, host: &HostSummary, shared: bool, size: Vec2, first: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let started = first && widgets::first_choice(ui, &response);
-    let shared = how != Own::NotShared;
-    let state_text = match how {
-        Own::Shared => "Shared with your devices",
-        Own::NotShared => "Not shared",
-        Own::Streamed => "Streamed by Leto itself",
-    };
+    let state_text = if shared { "Shared with your devices" } else { "Not shared" };
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, format!("{}, {THIS_PC}, {state_text}", host.name))
     });
@@ -382,9 +352,7 @@ fn own_card(ui: &mut Ui, host: &HostSummary, how: Own, size: Vec2, first: bool) 
     let size = theme::SMALL + 0.5;
     widgets::line(painter, state_pos, state_text, size, theme::text(), text_width - 17.0);
 
-    // A device takes Leto's own host for a Sunshine, which it speaks as.
-    let kind = if how == Own::Streamed { "Leto" } else { host.kind.name() };
-    let detail = format!("{THIS_PC} · {kind}");
+    let detail = format!("{THIS_PC} · {}", host.kind.name());
     let detail_pos = rect.min + vec2(16.0, 122.0);
     widgets::line(painter, detail_pos, &detail, theme::SMALL - 0.5, theme::dim(), text_width);
 
@@ -513,8 +481,8 @@ fn nothing_found(ui: &mut Ui, state: &mut State, now: f64) {
         ui.scope(|ui| {
             ui.set_max_width(ui.available_width().min(440.0));
             let advice = if state.network_searched {
-                "Leto finds PCs that run Leto, Apollo or Sunshine on the same network as this device. \
-                 Check that yours is on, or add it by its address."
+                "Leto finds the PCs that are shared on the same network as this device. Check that \
+                 yours is on, or add it by its address."
             } else {
                 "Leto could not search the network from this device. You can still add your PC \
                  by its address."

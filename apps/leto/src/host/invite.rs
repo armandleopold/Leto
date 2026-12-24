@@ -1,6 +1,5 @@
 //! The QR code a device pairs by, on the page that pairs one: what it
-//! holds is in `leto_core::invite`, and whoever hosts this PC, Leto itself
-//! or Apollo, makes it.
+//! holds is in `leto_core::invite`, and the host of this PC makes it.
 //!
 //! The code works once and for a few minutes, so the page makes another by
 //! itself for as long as it is on screen, and none once it is not.
@@ -42,7 +41,7 @@ const QUIET: usize = 4;
 /// Widest the code gets, in points.
 const SIDE: f32 = 320.0;
 
-/// Whoever hosts this PC, as the code needs to know it.
+/// The host of this PC, as the code needs to know it.
 pub struct Host<'a> {
     /// What each pairing that worked leaves behind: a new one says that a
     /// device was paired.
@@ -294,7 +293,7 @@ mod tests {
     fn invitation() -> Invitation {
         Invitation {
             id: "0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b".to_owned(),
-            name: "armand-desktop (Leto)".to_owned(),
+            name: "armand-desktop".to_owned(),
             addresses: vec![
                 "192.168.2.230".parse().expect("an address"),
                 "10.8.0.3".parse().expect("an address"),

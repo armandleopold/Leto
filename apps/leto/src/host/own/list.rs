@@ -1,5 +1,5 @@
-//! The apps devices start on this PC, when Leto streams it itself: their
-//! card on the screen "This PC", and the page that adds or changes one.
+//! The apps devices start on this PC: their list, in a section of the
+//! settings, and the page that adds or changes one.
 //! The list is the host's (`leto_host::apps`), in the app or apart from it.
 
 use std::{
@@ -56,10 +56,6 @@ pub struct List {
     /// The covers, by the id of their app, with what tells each apart.
     pictures: HashMap<u32, (u32, Picture)>,
     editor: Option<Editor>,
-    /// The apps of Apollo are being taken.
-    taking: Option<Awaited<Result<usize, String>>>,
-    /// How that went: whether it did, and in what words.
-    took: Option<(bool, String)>,
 }
 
 /// What a file is chosen for.
@@ -292,28 +288,13 @@ impl List {
         }
     }
 
-    /// The card of the apps, on the screen of this PC.
+    /// The card with the list of the apps.
     pub fn show(&mut self, ui: &mut Ui, hosting: &Hosting<'_>, now: &Running) {
         // A host of an earlier version has no list to change.
         let Some(apps) = &now.apps else { return };
         let sheets = &apps.list;
         self.pictures.retain(|id, _| sheets.iter().any(|sheet| sheet.id == *id));
-        if let Some(took) = answer(&mut self.taking, || Err(silent())) {
-            self.took = Some(match took {
-                Ok(0) => (true, "Every app of Apollo is in the list already.".to_owned()),
-                Ok(1) => (true, "1 app joined the list.".to_owned()),
-                Ok(count) => (true, format!("{count} apps joined the list.")),
-                Err(why) => (false, why),
-            });
-        }
-        card(ui, "Apps", |ui| {
-            ui.add(
-                egui::Label::new(widgets::dim(
-                    "What your devices can start on this PC. The list is Leto's own.",
-                ))
-                .wrap(),
-            );
-            ui.add_space(6.0);
+        card(ui, "List of apps", |ui| {
             for sheet in sheets {
                 let picture = self.picture(ui.ctx(), hosting, sheet).cloned();
                 if row(ui, sheet, picture.as_ref()) {
@@ -321,29 +302,8 @@ impl List {
                 }
             }
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if widgets::quiet_button(ui, "Add an app").clicked() {
-                    self.editor = Some(Editor::default());
-                }
-                if apps.beside_apollo {
-                    let free = self.taking.is_none();
-                    let take = ui.add_enabled_ui(free, |ui| {
-                        widgets::quiet_button(ui, "Take the apps of Apollo")
-                    });
-                    if take.inner.clicked() {
-                        let (tell, told) = mpsc::channel();
-                        hosting.take_apps(tell);
-                        self.taking = Some(told);
-                        self.took = None;
-                    }
-                }
-            });
-            match &self.took {
-                Some((true, said)) => {
-                    ui.label(widgets::dim(said).size(theme::SMALL));
-                }
-                Some((false, why)) => problem(ui, why),
-                None => {}
+            if widgets::quiet_button(ui, "Add an app").clicked() {
+                self.editor = Some(Editor::default());
             }
         });
     }
@@ -358,6 +318,9 @@ impl List {
         window: Option<isize>,
     ) {
         let Some(mut editor) = self.editor.take() else { return };
+        if widgets::back_button(ui, "Apps").clicked() {
+            return;
+        }
         if let Some(saved) = answer(&mut editor.saving, || Err(silent())) {
             match saved {
                 Ok(_) => return,
@@ -395,7 +358,8 @@ impl List {
         let sheet = editor.id.and_then(|id| sheets.iter().find(|sheet| sheet.id == id));
         let current = sheet.and_then(|sheet| self.picture(ui.ctx(), hosting, sheet).cloned());
 
-        widgets::title(ui, if editor.id.is_some() { "Change an app" } else { "Add an app" });
+        let doing = if editor.id.is_some() { "Change an app" } else { "Add an app" };
+        ui.label(RichText::new(doing).size(20.0));
         ui.add_space(8.0);
         what_it_is(ui, &mut editor, current.as_ref(), window);
         more(ui, &mut editor);

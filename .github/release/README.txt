@@ -1,15 +1,15 @@
 Leto
 ====
 
-Remote desktop and game streaming, unified: one app to reach a PC that runs
-Apollo or Sunshine.
+Remote desktop and game streaming, unified: one app to share a PC and
+to reach it.
 https://leto.re
 
 What is in this folder
 ----------------------
 
 - leto (leto.exe on Windows): the app, to reach a PC and to share this
-  one. See "Your camera on the PC" below.
+  one. See "Sharing a PC" below.
 - leto-cli (leto-cli.exe on Windows): the command line, and the bridge that
   serves the web client to browsers.
 - dist/web: the web client, which the bridge sends to browsers.
@@ -20,8 +20,8 @@ Getting started
 ---------------
 
 1. Start leto. It looks for your PCs on the network.
-2. Choose your PC, then type the PIN that Leto shows into Apollo or
-   Sunshine on the PC.
+2. Choose your PC, then type the PIN that Leto shows on the PC, in the window
+   of Leto that asks for it. PCs that run Apollo or Sunshine work too.
 3. Choose an app to stream.
 
 Ctrl+Alt+Shift+Q gives the keyboard and mouse back during a stream.
@@ -30,21 +30,15 @@ From a browser: open a terminal in this folder and run "leto-cli bridge".
 It prints the address to open and the code the browser has to be given. The
 browser warns once that the certificate is the bridge's own: go on.
 
-Your camera on the PC
----------------------
+Sharing a PC
+------------
 
-Apollo and Sunshine take no camera. On the PC they run on, start leto,
-open "This PC" (the screen button at the top of the list of PCs) and turn
-"Share this PC" on. Leto reads their settings without changing them, and
-takes the camera of the devices they are paired with: on Apollo, the ones
-allowed to use the keyboard and the mouse. In Leto on the device, the
-camera switch over a stream then works, and "This PC" shows what the camera
-sees. On Windows, closing the window keeps Leto running while the PC is
-shared: its icon beside the clock brings the window back, or quits. The
-pictures are not a camera for the PC's apps yet. Never tried beside a real
-Apollo so far: if Windows refuses to let the settings be read, start leto
-as administrator, and allow it through the firewall when Windows asks.
-Without a window, "leto-cli companion" does the same.
+On a Windows PC, open the settings of Leto, go to "Sharing" and turn "Share
+this PC" on. Your devices then see its screen, hear it, and use its keyboard,
+mouse and gamepads, each as far as you allow it. "Apps" lists what they can
+start, and "Camera & mic received" says how the apps of the PC find the camera
+and the microphone a device sends. Closing the window keeps Leto running while
+the PC is shared: its icon beside the clock brings the window back, or quits.
 
 Good to know
 ------------

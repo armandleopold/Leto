@@ -752,7 +752,7 @@ mod tests {
         }
         let running = Status::Running(Box::new(Running {
             id: "id".to_owned(),
-            name: "Bureau (Leto)".to_owned(),
+            name: "Bureau".to_owned(),
             port: 48_089,
             encodes: vec!["H.264".to_owned()],
             asking: Some(Asking {

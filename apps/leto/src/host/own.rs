@@ -1,19 +1,17 @@
-//! This PC streamed by Leto itself, with no Apollo and no Sunshine: the
-//! card of "This PC" that turns it on and says how it goes, the window
-//! that asks for the code of a device that wants to pair, the devices
-//! paired with it, for their cards on the first screen and their pages, and
-//! the apps they start: see `list`.
+//! This PC streamed by Leto: what turns it on and says how it goes, in the
+//! settings, the window that asks for the code of a device that wants to
+//! pair, the devices paired with it, for their cards on the first screen and
+//! their pages, and the apps they start: see `list`.
 //! See `leto_host::desktop`.
 //!
 //! The host runs in the app, or apart from it in Leto's service, which
 //! Windows starts with the PC before anyone signs in: see `apart`. The app
-//! then shows the same card, window and devices, through the link to that
+//! then shows the same cards, window and devices, through the link to that
 //! host.
 //!
-//! It is a trial beside Apollo, on ports of its own. A device watches,
-//! listens, uses the keyboard and the mouse, plays with its gamepads where
-//! the PC has the driver that plugs them, and sends its camera and its
-//! microphone to the apps of the PC.
+//! A device watches, listens, uses the keyboard and the mouse, plays with
+//! its gamepads where the PC has the driver that plugs them, and sends its
+//! camera and its microphone to the apps of the PC.
 
 mod apart;
 mod list;
@@ -40,7 +38,6 @@ use leto_host::{
     desktop::{self, Shared, Sharing},
     invite::{LASTS, main_address},
     link::{PublicNetwork, Running, Status},
-    received::Report,
     rights::{EVERY_RIGHT, RIGHTS},
     server::{Asking, Outcome, PairedDevice},
 };
@@ -91,6 +88,9 @@ fn lock_kept() {
 const NO_GAMEPADS: &str = "Gamepads are not passed on: this PC lacks the ViGEmBus driver that \
                            plugs them. Leto's installer for Windows adds it, from leto.re. Stream again once it is there.";
 
+/// The switch that has Leto stream this PC, and its card.
+const SHARE: &str = "Share this PC";
+
 /// How often the card looks at what changed while nobody touches it.
 const GLANCE: Duration = Duration::from_millis(250);
 
@@ -110,9 +110,6 @@ const RAISED_EVERY: Duration = Duration::from_secs(10);
 /// The longest name a device is given here, in letters: what a device says
 /// of itself is cut to as many.
 const NAME_LENGTH: usize = 40;
-
-/// What a device paired with Leto itself is said to be, under its name.
-const PAIRED_WITH_LETO: &str = "Paired with Leto itself";
 
 enum State {
     Off,
@@ -140,7 +137,7 @@ enum Place {
 }
 
 /// After how long the stream of a device that does nothing ends, as the
-/// advanced settings offer it: in seconds, 0 for never.
+/// settings offer it: in seconds, 0 for never.
 const IDLE_CHOICES: [u32; 10] =
     [0, 60, 5 * 60, 10 * 60, 30 * 60, 2 * 3600, 4 * 3600, 8 * 3600, 12 * 3600, 24 * 3600];
 
@@ -284,13 +281,6 @@ impl Hosting<'_> {
         match self {
             Self::Here(shared) => drop(told.send(shared.apps().remove(id))),
             Self::Apart(apart) => apart.remove_app(id, told),
-        }
-    }
-
-    fn take_apps(&self, told: Sender<Result<usize, String>>) {
-        match self {
-            Self::Here(shared) => drop(told.send(shared.apps().take_from_apollo())),
-            Self::Apart(apart) => apart.take_apps(told),
         }
     }
 
@@ -604,21 +594,23 @@ impl Own {
         self.apps.forget();
     }
 
-    /// Whether the page of an app is open, over the screen of this PC.
-    pub fn edits_app(&self) -> bool {
-        self.apps.editing() && hosting(&self.state).is_some_and(|hosting| hosting.now().is_some())
-    }
-
     /// Closes the page of an app. Returns whether one was open.
     pub fn leave_app(&mut self) -> bool {
         self.apps.close()
     }
 
-    /// The page of an app, while it is open.
-    pub fn show_app(&mut self, ui: &mut Ui) {
-        let Some(hosting) = hosting(&self.state) else { return };
-        let Some(now) = hosting.now() else { return };
-        self.apps.page(ui, &hosting, &now, self.handle);
+    /// The apps devices start, or the page of the one that is open. Returns
+    /// whether there is a list to show: Leto streams this PC.
+    pub fn show_apps(&mut self, ui: &mut Ui) -> bool {
+        let Some(hosting) = hosting(&self.state) else { return false };
+        let Some(now) = hosting.now() else { return false };
+        if self.apps.editing() {
+            self.apps.page(ui, &hosting, &now, self.handle);
+        } else {
+            self.apps.show(ui, &hosting, &now);
+        }
+        ui.ctx().request_repaint_after(GLANCE);
+        true
     }
 
     fn start(&mut self) {
@@ -678,7 +670,7 @@ impl Own {
                 format!("{why}.")
             }
         };
-        log::warn!("this PC is not streamed by Leto itself: {why}");
+        log::warn!("this PC is not shared: {why}");
         self.state = State::Stopped(why);
     }
 
@@ -697,25 +689,23 @@ impl Own {
     /// The card of the settings that turns it on. `wanted` is the setting.
     pub fn show_switch(&mut self, ui: &mut Ui, wanted: &mut bool) {
         let mut change = None;
-        card(ui, "Stream this PC with Leto itself", |ui| {
+        card(ui, SHARE, |ui| {
             let was = *wanted;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 64.0).max(120.0));
                     ui.add(
                         egui::Label::new(widgets::dim(
-                            "A trial: Leto streams the screen and the sound of this PC \
-                             itself, with no Apollo and no Sunshine. It uses ports of its \
-                             own, so both run side by side. A device sees the screen, hears \
-                             the PC, uses its keyboard and mouse, plays with its gamepads, and \
-                             sends its camera and its microphone.",
+                            "Your devices see the screen of this PC and hear it, use its \
+                             keyboard and mouse, play on it with their gamepads, and send it \
+                             their camera and their microphone.",
                         ))
                         .wrap(),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(self.changing.is_none(), |ui| {
-                        widgets::switch(ui, wanted, "Stream this PC with Leto itself");
+                        widgets::switch(ui, wanted, SHARE);
                     });
                 });
             });
@@ -726,16 +716,12 @@ impl Own {
                 change = Some(Change::TakeAway { then_off: true });
             }
             // On Windows, the switch sets Leto's service up, which streams
-            // this PC from the moment Windows starts, as Apollo's does.
+            // this PC from the moment Windows starts.
             if !was && *wanted && cfg!(windows) && !self.service.hosts() {
                 change = Some(Change::SetUp);
             }
             if cfg!(windows) {
                 change = change.or(self.with_windows(ui));
-            }
-            if let Some(said) = self.said() {
-                ui.add_space(4.0);
-                ui.label(widgets::dim(said).size(theme::SMALL));
             }
         });
         if let Some(change) = change {
@@ -743,11 +729,11 @@ impl Own {
         }
     }
 
-    /// The card of the advanced settings about its streams, while it runs.
-    pub fn show_advanced(&self, ui: &mut Ui) {
+    /// The card with the rules its streams follow, while it runs.
+    pub fn show_rules(&self, ui: &mut Ui) {
         let Some(hosting) = hosting(&self.state) else { return };
         let Some(now) = hosting.now() else { return };
-        card(ui, "This PC, streamed by Leto itself", |ui| {
+        card(ui, "Streams", |ui| {
             if let Some(before) = now.ends_idle_after {
                 let mut after = before;
                 let about = "Ends the stream of a device whose keyboard, mouse and gamepads are \
@@ -773,7 +759,7 @@ impl Own {
                 ui.add(
                     egui::Label::new(widgets::dim(
                         "To require encryption, bring Leto's service to this version of Leto, \
-                         on \"This PC\".",
+                         above.",
                     ))
                     .wrap(),
                 );
@@ -792,26 +778,13 @@ impl Own {
         });
     }
 
-    /// How it goes, in a few words, for the settings, while it is on.
-    fn said(&self) -> Option<&'static str> {
-        match &self.state {
-            State::Off => None,
-            State::Starting(_) => Some("Starting…"),
-            State::Stopped(_) => Some("Stopped: see the This PC screen."),
-            State::Running(_) | State::Apart(_) => Some("Streaming this PC."),
-        }
-    }
-
-    /// The card of the screen of this PC that shows how it goes, while it
-    /// is on, and those of the camera and the microphone a device sends.
-    /// Returns whether the person asked to choose where the microphone
-    /// plays, in the settings.
-    pub fn show_state(&mut self, ui: &mut Ui) -> bool {
+    /// The card that shows how it goes, while it is on.
+    pub fn show_state(&mut self, ui: &mut Ui) {
         if matches!(self.state, State::Off) {
-            return false;
+            return;
         }
         let mut again = false;
-        card(ui, "Streamed by Leto itself", |ui| match &self.state {
+        card(ui, "Status", |ui| match &self.state {
             State::Off => {}
             State::Starting(_) => waiting(ui, "Looking for what encodes the screen of this PC…"),
             State::Stopped(why) => {
@@ -839,33 +812,39 @@ impl Own {
         if again {
             self.start();
         }
-        self.show_sent(ui)
+        if cfg!(windows) {
+            ui.add(
+                egui::Label::new(
+                    widgets::dim(
+                        "Closing the window keeps Leto running while this PC is shared. Its icon \
+                         beside the clock brings the window back, and quits Leto.",
+                    )
+                    .size(theme::SMALL),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+        }
     }
 
-    /// The cards of the apps a device starts, and of the camera and the
-    /// microphone it sends. Returns
-    /// whether the person asked to choose where the microphone plays.
-    fn show_sent(&mut self, ui: &mut Ui) -> bool {
+    /// What arrives of the camera and the microphone of a device, where the
+    /// apps of this PC find them, and the sound output a microphone plays
+    /// on, `cable`, which is the setting. Returns whether there is anything
+    /// to show: Leto streams this PC and takes them.
+    pub fn show_received(&mut self, ui: &mut Ui, cable: &mut Option<String>) -> bool {
         let Some(hosting) = hosting(&self.state) else { return false };
         let Some(now) = hosting.now() else { return false };
-        self.apps.show(ui, &hosting, &now);
         let Some(report) = &now.received else { return false };
         let named = |sends: fn(&PairedDevice) -> bool| {
             now.devices.iter().find(|device| sends(device)).map(|device| device.name.as_str())
         };
         let sender = named(|device| device.sends_camera);
         camera(ui, report, sender, || hosting.seen(), &mut self.camera);
-        let choose = microphone(ui, report, named(|device| device.sends_microphone));
-        if matches!(hosting, Hosting::Here(_)) {
-            ui.ctx().request_repaint_after(pace(report));
-        }
-        choose
-    }
-
-    /// What arrives of the camera and the microphone of a device, while
-    /// Leto streams this PC itself and takes them.
-    pub fn received(&self) -> Option<Report> {
-        hosting(&self.state)?.now()?.received.map(|report| *report)
+        microphone(ui, report, named(|device| device.sends_microphone), cable);
+        // Through the link, what arrives is told a few times a second.
+        let soon = if matches!(hosting, Hosting::Here(_)) { pace(report) } else { GLANCE };
+        ui.ctx().request_repaint_after(soon);
+        true
     }
 
     /// The switch that has Leto's service stream this PC from the moment
@@ -882,8 +861,7 @@ impl Own {
             ui.add(
                 egui::Label::new(widgets::dim(
                     "Only while Leto is open. Have Leto stream this PC from the moment Windows \
-                     starts, before anyone signs in, as Apollo does: Windows asks for an \
-                     administrator once.",
+                     starts, before anyone signs in: Windows asks for an administrator once.",
                 ))
                 .wrap(),
             );
@@ -972,7 +950,7 @@ impl Own {
         }
     }
 
-    /// What devices know this PC by while Leto streams it itself: the PC of
+    /// What devices know this PC by while Leto streams it: the PC of
     /// that id, in the list of PCs, is this one.
     pub fn id(&self) -> Option<String> {
         match &self.state {
@@ -982,8 +960,8 @@ impl Own {
         }
     }
 
-    /// The devices paired with Leto itself, for their cards on the first
-    /// screen. `None` while Leto does not stream this PC itself.
+    /// The devices paired with this PC, for their cards on the first
+    /// screen. `None` while Leto does not stream this PC.
     pub fn clients(&self, icons: &BTreeMap<String, ClientIcon>) -> Option<Vec<Client>> {
         let now = hosting(&self.state)?.now()?;
         let devices = now.devices.into_iter().map(|device| Client {
@@ -992,22 +970,18 @@ impl Own {
                 .copied()
                 .unwrap_or_else(|| ClientIcon::guessed(&device.name)),
             doing: doing(device.streaming, device.sends_camera, device.sends_microphone),
-            // One that may do everything says whom it is paired with, to
-            // tell it from the same device paired with Apollo.
-            may: match device.rights {
-                Some(held) if held != EVERY_RIGHT => registered::may(&RIGHTS, held),
-                _ => PAIRED_WITH_LETO.to_owned(),
-            },
-            opens: Opened::Own(device.key),
+            // The host of an earlier version lets each do everything.
+            may: registered::may(&RIGHTS, device.rights.unwrap_or(EVERY_RIGHT)),
+            opens: Opened::Client(device.key),
             name: device.name,
         });
         Some(devices.collect())
     }
 
-    /// The cards that pair one more device with Leto itself: by the PIN it
+    /// The cards that pair one more device with this PC: by the PIN it
     /// shows, which Leto asks for when the device does, and by a QR code.
     /// Returns whether there is nothing to show: Leto does not stream this
-    /// PC itself.
+    /// PC.
     pub fn pairing(&mut self, ui: &mut Ui) -> bool {
         let Some(hosting) = hosting(&self.state) else { return true };
         let Some(now) = hosting.now() else { return true };
@@ -1030,7 +1004,7 @@ impl Own {
 
     /// The page of the device Leto knows as `key`. Returns whether there is
     /// nothing left to show: the device was unpaired, or Leto no longer
-    /// streams this PC itself.
+    /// streams this PC.
     pub fn page(
         &mut self,
         ui: &mut Ui,
@@ -1048,7 +1022,7 @@ impl Own {
             icons.get(&icon_key).copied().unwrap_or_else(|| ClientIcon::guessed(&device.name));
 
         let doing = doing(device.streaming, device.sends_camera, device.sends_microphone);
-        registered::heading(ui, icon, name, doing.as_deref(), PAIRED_WITH_LETO);
+        registered::heading(ui, icon, name, doing.as_deref(), "Paired with this PC");
         if let Some(chosen) = registered::icon_card(ui, icon) {
             icons.insert(icon_key, chosen);
         }
@@ -1115,7 +1089,7 @@ impl Own {
                 egui::Label::new(
                     widgets::dim(
                         "To choose it device by device, bring Leto's service to this version of \
-                         Leto, on \"This PC\".",
+                         Leto, in the settings, under Sharing.",
                     )
                     .size(theme::SMALL),
                 )
@@ -1151,8 +1125,8 @@ impl Own {
     }
 }
 
-/// What the icon of a device paired with Leto itself is kept under, among
-/// the icons of Apollo's devices.
+/// What the icon of a device is kept under. The settings of an earlier Leto
+/// also hold the icons of the devices of an Apollo, which had no prefix.
 fn icon_key(key: &str) -> String {
     format!("leto:{key}")
 }

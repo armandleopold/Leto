@@ -298,9 +298,7 @@ pub struct Sharing {
 impl Default for Sharing {
     fn default() -> Self {
         Self {
-            // Told apart from the Apollo or the Sunshine of the same PC,
-            // which go by the computer's name alone.
-            name: format!("{} (Leto)", computer_name()),
+            name: computer_name(),
             port: PORT,
             interface: "0.0.0.0".to_owned(),
             announce: true,
@@ -602,13 +600,16 @@ pub fn start_here(folder: &Path, sharing: &Sharing) -> io::Result<Shared> {
 
 /// Says on the network that a host is at `port`, the way Sunshine and
 /// Apollo say it. A PC nobody hears of is still reached by its address.
+///
+/// The address it gives is under a name of its own, ending in `-leto`: the
+/// computer's name alone is its system's to answer for.
 fn announce(name: &str, port: u16) -> Option<mdns_sd::ServiceDaemon> {
     let said = || -> Result<mdns_sd::ServiceDaemon, mdns_sd::Error> {
         let daemon = mdns_sd::ServiceDaemon::new()?;
         let service = mdns_sd::ServiceInfo::new(
             "_nvstream._tcp.local.",
             name,
-            &format!("{}.local.", network_name(name)),
+            &format!("{}.local.", network_name(&format!("{name} leto"))),
             "",
             port,
             None,
