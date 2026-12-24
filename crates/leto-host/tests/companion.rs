@@ -8,7 +8,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
+    cell::Cell,
     fs,
+    net::{TcpListener, UdpSocket},
+    ops::Deref,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -57,14 +60,34 @@ impl Drop for Folder {
     }
 }
 
-/// An Apollo, with any port that has the one thirteen above it free.
-fn apollo() -> FakeHost {
+/// The port of a companion, held in both of its kinds until it starts.
+type Kept = (TcpListener, UdpSocket);
+
+/// An Apollo, and the port its companion takes.
+struct Beside {
+    host: FakeHost,
+    above: Cell<Option<Kept>>,
+}
+
+impl Deref for Beside {
+    type Target = FakeHost;
+
+    fn deref(&self) -> &FakeHost {
+        &self.host
+    }
+}
+
+/// An Apollo, with any port that has the one thirteen above it free. A
+/// companion takes connections and packets there: each may be another
+/// program's while the other is free, and for good.
+fn apollo() -> Beside {
     loop {
         let host =
             FakeHost::start_with(Options { camera: None, microphone: false, ..Options::default() });
-        let above = host.port().checked_add(13);
-        if above.is_some_and(|port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()) {
-            return host;
+        let Some(port) = host.port().checked_add(13) else { continue };
+        let at = ("127.0.0.1", port);
+        if let (Ok(listener), Ok(socket)) = (TcpListener::bind(at), UdpSocket::bind(at)) {
+            return Beside { host, above: Cell::new(Some((listener, socket))) };
         }
     }
 }
@@ -78,12 +101,13 @@ fn pair(client: &Client, host: &FakeHost) -> HostSummary {
 
 /// A companion beside `host`, reading the folder `host` writes as an Apollo
 /// whose devices have these permissions.
-fn companion(host: &FakeHost, folder: &Folder, permissions: Option<u32>) -> Companion {
+fn companion(host: &Beside, folder: &Folder, permissions: Option<u32>) -> Companion {
     host.write_apollo_folder(&folder.0, permissions).unwrap();
     assert_eq!(Apollo::read(&folder.0).unwrap().port(), host.port());
     let options = CompanionOptions { interface: "127.0.0.1".to_owned(), largest: (1280, 720) };
-    // The port `apollo()` found free may have gone to a test running beside
-    // this one in the meantime: it gives it back when it ends.
+    drop(host.above.take());
+    // A test running beside this one may be given it in that very moment: it
+    // gives it back when it ends.
     let start = Instant::now();
     loop {
         match Companion::start(Apollo::read(&folder.0).unwrap(), &options) {
