@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.2](https://github.com/armandleopold/Leto/compare/v1.0.1...v1.0.2) (2026-12-24)
+
+
+### Features
+
+* a lighter, see-through bar over a stream ([#192](https://github.com/armandleopold/Leto/issues/192)) ([40d70c7](https://github.com/armandleopold/Leto/commit/40d70c7bf3c1c5912c8eb1f1ca75ee96bc8bb4ce))
+* end the stream of a device nobody touches ([#190](https://github.com/armandleopold/Leto/issues/190)) ([671a990](https://github.com/armandleopold/Leto/commit/671a9907fe614caeb89875771fceb1a999174ec4))
+
 ## [1.0.1](https://github.com/armandleopold/Leto/compare/v1.0.0...v1.0.1) (2026-12-24)
 
 
