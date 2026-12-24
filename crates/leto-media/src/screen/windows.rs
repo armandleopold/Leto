@@ -1025,6 +1025,77 @@ mod tests {
         assert!(shows(&picture, (280, 120), BLUE), "blue on the right");
     }
 
+    /// A page of small dark letters on white, `scrolled` rows down.
+    fn letters(size: (usize, usize), scrolled: usize) -> Vec<u8> {
+        let mut planes = Vec::with_capacity(size.0 * size.1 * 3 / 2);
+        for y in scrolled..scrolled + size.1 {
+            for x in 0..size.0 {
+                let letter = (x / 7 * 7919 + y / 16 * 104_729).wrapping_mul(2_654_435_761);
+                let within = x % 7 < 5 && (3..12).contains(&(y % 16));
+                let ink = within && (letter >> ((y % 16 * 5 + x % 7) % 29)) & 3 == 0;
+                planes.push(if ink { 40 } else { 235 });
+            }
+        }
+        planes.resize(size.0 * size.1 * 3 / 2, 128);
+        planes
+    }
+
+    /// Windows' own encoder left to itself stays at its coarsest once a page
+    /// has scrolled, whatever is left of the rate: letters are never to be
+    /// read again, as on a PC without a graphics card that encodes.
+    #[test]
+    fn a_page_that_stopped_scrolling_is_clear_again_from_the_processor() {
+        let (width, height) = (1280, 720);
+        let device = software_card();
+        let asked = Wanted { fps: 60, bitrate_kbps: 10_000, ..wanted(1280, 720) };
+        let mut encoder = encode::Encoder::new(&device, &asked).expect("Windows encodes H.264");
+        println!("encoded by {}", encoder.described());
+        if encoder.on_card() {
+            return;
+        }
+        let mut decoder = VideoDecoder::new().expect("a decoder");
+        let mut shown = crate::convert::Planes::default();
+        let mut moving = 0;
+        let started = Instant::now();
+        // It scrolls for a second and a half, and stays for one and a half.
+        for number in 0..105_usize {
+            let page = letters((width, height), number.min(90) * 11);
+            // At the pace of a stream: the rate is one of time.
+            let due = Duration::from_millis(if number <= 90 {
+                number as u64 * 17
+            } else {
+                1530 + (number as u64 - 90) * 100
+            });
+            thread::sleep(due.saturating_sub(started.elapsed()));
+            encoder.encode(Input::Planes(&page), number == 0).expect("a picture is encoded");
+            let mut bytes = 0;
+            while let Some((_, data)) = encoder.take() {
+                bytes += data.len();
+                decoder.decode_planes(data, &mut shown).expect("the picture is decoded");
+            }
+            if (30..=90).contains(&number) {
+                moving += bytes;
+            }
+            if number % 10 == 0 || number > 90 {
+                println!("{number}: {bytes} bytes at {} ms", started.elapsed().as_millis());
+            }
+        }
+        // A debug build may take longer than the pictures last.
+        println!("{moving} bytes for a second of scrolling");
+        assert!(moving < 2_600_000, "{moving} bytes a second while it scrolls");
+        let page = letters((width, height), 90 * 11);
+        let wrong: f64 = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let found = f64::from(shown.luma[y * shown.stride + x]);
+                (found - f64::from(page[y * width + x])).powi(2)
+            })
+            .sum();
+        let likeness = 10.0 * (255.0f64.powi(2) * (width * height) as f64 / wrong.max(1.0)).log10();
+        println!("{likeness:.1} dB");
+        assert!(likeness > 34.0, "the letters are still blurred: {likeness:.1} dB");
+    }
+
     /// A screen of `size` whose columns are red and blue in turn: what
     /// ordinary pictures make one purple of.
     fn stripes(device: &ID3D11Device, size: (u32, u32)) -> ID3D11ShaderResourceView {
