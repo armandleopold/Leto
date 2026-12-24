@@ -756,6 +756,8 @@ impl Own {
                 row(ui, "End an idle stream", about, LIST_WIDTH, |ui| {
                     egui::ComboBox::from_id_salt("end an idle stream")
                         .width(LIST_WIDTH)
+                        // Most of them at once, where the window has room.
+                        .height(600.0)
                         .selected_text(idle_name(before))
                         .show_ui(ui, |ui| {
                             for choice in IDLE_CHOICES {
