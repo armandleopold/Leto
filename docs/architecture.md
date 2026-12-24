@@ -337,7 +337,18 @@ What this first version does, and what it leaves for later:
   come through memory and the processor makes their pixels. When neither
   opens the window, the log says what each said and Windows shows it in a
   message box: before, the app ended without a word. `LETO_RENDERER=wgpu`
-  or `glow` in the app's environment keeps to one of the two. With V-Sync on, each drawing first
+  or `glow` in the app's environment keeps to one of the two. On Windows,
+  wgpu comes first and OpenGL second where none of the graphics cards that
+  are there declares an OpenGL driver (`OpenGLDriverName` in the registry,
+  `leto_system::opengl`), as on a PC with a Qualcomm Adreno: the OpenGL a
+  program gets there is made out of Direct3D 12 by Microsoft, and streams
+  showed black with it. One card that declares one is enough to keep OpenGL
+  first, so a virtual screen beside it changes nothing, and so does what
+  cannot be read. A PC with no card at all goes to wgpu first too: it draws
+  with Windows' software card, which is all that OpenGL could reach there.
+  wgpu is kept off OpenGL on Windows, since it would take Microsoft's over
+  the software card for a card. The log says which way is tried first and
+  why, then what the window draws with. With V-Sync on, each drawing first
   waits until the card is done with the one before (`glFinish`), so that a
   picture never waits behind others to reach the screen: the driver would
   otherwise queue two or three, each a refresh later.

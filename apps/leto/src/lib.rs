@@ -82,8 +82,12 @@ pub fn run_desktop() -> eframe::Result {
     // V-Sync is chosen once, before the window opens.
     let settings = settings::load();
 
-    let order = drawing::order(std::env::var(drawing::VARIABLE).ok().as_deref());
-    let ended = drawing::run(&order, |renderer| {
+    let choice = drawing::choose(
+        std::env::var(drawing::VARIABLE).ok().as_deref(),
+        leto_system::opengl::cards,
+    );
+    log::info!("the window is to draw with {}: {}", drawing::name(choice.order[0]), choice.why);
+    let ended = drawing::run(&choice.order, |renderer| {
         let app_made = std::cell::Cell::new(false);
         let result = eframe::run_native(
             leto_core::brand::NAME,
@@ -158,6 +162,14 @@ fn native_options(renderer: eframe::Renderer, vsync: bool) -> eframe::NativeOpti
     } else {
         eframe::wgpu::PresentMode::AutoNoVsync
     };
+    // Windows has Direct3D 12 for wgpu wherever it has an OpenGL that wgpu
+    // could use. wgpu does not know Microsoft's OpenGL over the card made of
+    // software for what it is, and would take it before that card itself.
+    if cfg!(windows)
+        && let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        setup.instance_descriptor.backends.remove(eframe::wgpu::Backends::GL);
+    }
     options
 }
 
