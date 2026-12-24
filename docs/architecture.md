@@ -1519,7 +1519,7 @@ pairs with as with a Sunshine. It is made of these parts.
 
 It answers on port 48089, a hundred above the port of Apollo and Sunshine,
 with its other ports counted from it as theirs are, so both run on one PC.
-It calls itself by the computer's name followed by "(Leto)", announces
+It calls itself by the computer's name, announces
 itself on the network as they do, and keeps its certificate, its key and
 the devices paired with it, each with its name, in a `host` folder next to
 the settings: it is the same PC after a restart. No administrator rights

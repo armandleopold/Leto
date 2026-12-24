@@ -1457,7 +1457,8 @@ impl Client {
     }
 
     /// Keeps what a host answered, and the address it answered at as the one
-    /// to use. A saved host that learns an address is saved again.
+    /// to use. A saved host that learns an address or goes by
+    /// another name is saved again.
     fn record(&self, answer: Answer) -> HostSummary {
         let Answer { mut summary, handle, local, card, door, knew_pairing } = answer;
         let learned = {
@@ -1480,6 +1481,7 @@ impl Client {
             }
             let before = entry.addresses.clone();
             let card_before = entry.card;
+            let renamed = entry.summary.name != summary.name;
             // A card is kept even while the host does not tell it, as when
             // it no longer knows this device: it sleeps the same.
             entry.card = card.or(entry.card);
@@ -1522,7 +1524,7 @@ impl Client {
                 entry.door = door;
                 entry.handle = Some(Arc::new(handle));
             }
-            entry.saved && (entry.addresses != before || entry.card != card_before)
+            entry.saved && (renamed || entry.addresses != before || entry.card != card_before)
         };
         if learned && let Err(error) = self.persist() {
             log::warn!("could not keep what Leto learned of {}: {error}", summary.name);

@@ -82,6 +82,29 @@ fn pairing_with_the_right_pin_gives_access_to_the_apps() {
     assert_eq!(client.app_image(&paired.id, apps[0].id).unwrap(), COVER_PNG);
 }
 
+/// Up to 1.0.2 a PC added "(Leto)" to its name: what a device kept then
+/// makes way for the name the PC goes by now, and is not read again.
+#[test]
+fn a_pc_that_changed_its_name_is_kept_under_the_new_one() {
+    let settings = Settings::new();
+    let host = FakeHost::start();
+    let client = settings.open();
+    let name = pair(&client, &host).name;
+    drop(client);
+    let file = settings.0.join("client.json");
+    let now = format!("\"name\": \"{name}\"");
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(&now), "{saved}");
+    fs::write(&file, saved.replace(&now, &format!("\"name\": \"{name} (Leto)\""))).unwrap();
+
+    let client = settings.open();
+    assert_eq!(client.hosts()[0].name, format!("{name} (Leto)"));
+    client.refresh();
+
+    assert_eq!(client.hosts()[0].name, name);
+    assert!(fs::read_to_string(&file).unwrap().contains(&now));
+}
+
 #[test]
 fn the_pin_can_be_typed_while_the_client_waits() {
     let settings = Settings::new();
