@@ -1,0 +1,14 @@
+name: Trial
+on:
+  push:
+    branches: ["claude/project-thread-ediv8i"]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --package leto-media trial_of_the_encoder -- --nocapture --test-threads=1

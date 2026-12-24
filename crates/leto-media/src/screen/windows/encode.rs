@@ -318,6 +318,17 @@ impl Encoder {
             }
         }
 
+        #[cfg(test)]
+        if let Some(settings) = &settings {
+            for (what, value) in trial::SETTINGS.with_borrow(Clone::clone) {
+                // SAFETY: a number for a setting that takes one.
+                let set = unsafe { settings.SetValue(&what, &number(value)) };
+                if let Err(error) = set {
+                    println!("   refused {what:?}={value}: {}", error.message());
+                }
+            }
+        }
+
         let (mut way_in, mut way_out) = ([0u32], [0u32]);
         // SAFETY: room for the one number each way. An encoder that numbers
         // its ways from zero says so by refusing.
@@ -899,4 +910,142 @@ fn yes() -> VARIANT {
 
 fn failed(what: &str, error: &windows::core::Error) -> Error {
     Error::Screen(format!("{what}: {}", error.message()))
+}
+
+#[cfg(test)]
+mod trial {
+    use std::{cell::RefCell, time::Instant};
+
+    use windows::Win32::Media::MediaFoundation::{
+        CODECAPI_AVEncCommonQuality, CODECAPI_AVEncCommonQualityVsSpeed,
+        CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVLowLatencyMode,
+    };
+
+    use super::*;
+    use crate::{VideoDecoder, convert::Planes};
+
+    thread_local! {
+        pub static SETTINGS: RefCell<Vec<(GUID, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    const W: usize = 1280;
+    const H: usize = 720;
+
+    /// A page of small dark letters on white, a bar of colour and a photo.
+    fn page(scrolled: usize) -> Vec<u8> {
+        let mut planes = vec![235u8; W * H];
+        planes.resize(W * H * 3 / 2, 128);
+        for y in 0..H {
+            for x in 0..W {
+                let down = y + scrolled;
+                let bright = if x < 900 {
+                    let (cell_x, cell_y) = (x / 7, down / 16);
+                    let (in_x, in_y) = (x % 7, down % 16);
+                    let letter = (cell_x * 7919 + cell_y * 104_729).wrapping_mul(2_654_435_761);
+                    let space = letter >> 9 & 7 == 0;
+                    let ink = in_x < 5
+                        && (3..12).contains(&in_y)
+                        && (letter >> ((in_y * 5 + in_x) % 29)) & 3 == 0;
+                    if ink && !space { 40 } else { 235 }
+                } else {
+                    let wave = ((x as f32 * 0.05).sin() + (down as f32 * 0.07).cos()) * 45.0;
+                    (125.0 + wave) as u8 + ((x * 31 + down * 17) % 9) as u8
+                };
+                planes[y * W + x] = bright;
+            }
+        }
+        planes
+    }
+
+    fn quality(shown: &Planes, asked: &[u8]) -> f64 {
+        let rgba = shown;
+        let mut picture = crate::Picture::default();
+        assert!(rgba.to_rgba(&mut picture));
+        // Grey pixels all through: brightness is found again from green.
+        let mut wrong = 0f64;
+        for (pixel, asked) in picture.rgba.chunks_exact(4).zip(asked) {
+            let expected = (f64::from(*asked) - 16.0) * 255.0 / 219.0;
+            wrong += (f64::from(pixel[1]) - expected.clamp(0.0, 255.0)).powi(2);
+        }
+        10.0 * (255.0f64.powi(2) / (wrong / (W * H) as f64)).log10()
+    }
+
+    fn run(name: &str, kbps: u32, slower: i64, settings: &[(GUID, u32)]) {
+        SETTINGS.set(settings.to_vec());
+        println!("## {name}, {kbps} kbit/s, times {slower}");
+        let wanted = Wanted {
+            width: W as u32,
+            height: H as u32,
+            fps: 60,
+            bitrate_kbps: kbps,
+            codec: Codec::H264,
+            colours: crate::screen::Colours::default(),
+            full_colour: false,
+            hdr: false,
+        };
+        let device = super::super::tests::software_card();
+        let mut encoder = match Encoder::new(&device, &wanted) {
+            Ok(encoder) => encoder,
+            Err(error) => return println!("   no encoder: {error}"),
+        };
+        encoder.step *= slower;
+        println!("   {}", encoder.described());
+        let mut decoder = VideoDecoder::new().expect("a decoder");
+        let mut planes = Planes::default();
+        let (mut bytes, mut took, mut held) = (0, 0f64, 0);
+        let mut slowest = 0f64;
+        // Still, scrolling, still, one large change, still.
+        for number in 0..150usize {
+            let scrolled = match number {
+                0..20 => 0,
+                20..60 => (number - 19) * 37,
+                60..100 => 40 * 37,
+                _ => 9000,
+            };
+            let asked = page(scrolled);
+            let started = Instant::now();
+            if let Err(error) = encoder.encode(Input::Planes(&asked), number == 0) {
+                return println!("   stopped: {error}");
+            }
+            let one = started.elapsed().as_secs_f64() * 1000.0;
+            took += one;
+            slowest = slowest.max(one);
+            if !encoder.has_one() {
+                held += 1;
+            }
+            let mut size = 0;
+            while let Some((_, data)) = encoder.take() {
+                size += data.len();
+                decoder.decode_planes(data, &mut planes).expect("decoded");
+            }
+            bytes += size;
+            if [0, 1, 5, 19, 20, 25, 40, 59, 60, 61, 65, 70, 80, 99, 100, 101, 105, 110, 149]
+                .contains(&number)
+            {
+                println!("   {number:3}: {size:7} bytes, {:.1} dB", quality(&planes, &asked));
+            }
+        }
+        println!("   {bytes} bytes, {:.1} ms each, {slowest:.1} at most, {held} held", took / 150.0);
+    }
+
+    #[test]
+    fn trial_of_the_encoder_of_windows() {
+        let speed = CODECAPI_AVEncCommonQualityVsSpeed;
+        let worst = CODECAPI_AVEncVideoMaxQP;
+        let mode = CODECAPI_AVEncCommonRateControlMode;
+        let good = CODECAPI_AVEncCommonQuality;
+        for kbps in [4000, 10_000] {
+            run("as it is", kbps, 1, &[]);
+            run("as it is, 20 a second", kbps, 3, &[]);
+            run("quality 100", kbps, 1, &[(speed, 100)]);
+            run("quality 0", kbps, 1, &[(speed, 0)]);
+            run("qp 30", kbps, 1, &[(worst, 30)]);
+            run("qp 36", kbps, 1, &[(worst, 36)]);
+            run("peak vbr", kbps, 1, &[(mode, 1)]);
+            run("unconstrained vbr", kbps, 1, &[(mode, 2)]);
+            run("quality mode 70", kbps, 1, &[(mode, 3), (good, 70)]);
+            run("low delay vbr", kbps, 1, &[(mode, 4)]);
+            run("not low latency", kbps, 1, &[(CODECAPI_AVLowLatencyMode, 0)]);
+        }
+    }
 }
