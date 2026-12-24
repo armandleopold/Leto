@@ -93,7 +93,7 @@
       "Leto " + release.version + ", published on " + date(release.date) +
       ". This is a development version: see above for what has been tried.";
     document.querySelector("[data-release-pill]").textContent =
-      "In development · version " + release.version;
+      "Version " + release.version;
   }
 
   fetch("downloads/version.json", { cache: "no-cache" })
