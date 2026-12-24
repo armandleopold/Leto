@@ -33,32 +33,33 @@ use windows::{
         Media::MediaFoundation::{
             CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode,
             CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
-            CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
-            IMFActivate, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-            IMFShutdown, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEError,
-            METransformHaveOutput, METransformNeedInput, MF_E_NOTACCEPTING,
-            MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
-            MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-            MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE,
-            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
-            MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
-            MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
-            MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFNominalRange_0_255,
-            MFNominalRange_16_235, MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-            MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute,
-            MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-            MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
-            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
-            MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-            MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
-            eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High,
-            eAVEncH265VProfile_Main_420_8,
+            CODECAPI_AVEncVideoEncodeQP, CODECAPI_AVEncVideoForceKeyFrame,
+            CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager,
+            IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform,
+            MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MEError, METransformHaveOutput,
+            METransformNeedInput, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+            MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+            MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER,
+            MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+            MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
+            MF_TRANSFORM_ASYNC_UNLOCK, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
+            MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+            MFNominalRange_0_255, MFNominalRange_16_235, MFSampleExtension_CleanPoint,
+            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
+            MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+            MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute,
+            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+            MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+            MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
+            MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
+            MFVideoTransferMatrix_BT601, MFVideoTransferMatrix_BT709,
+            eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_Quality,
+            eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
         },
         System::{
             Com::CoTaskMemFree,
-            Variant::{VARIANT, VT_BOOL, VT_UI4},
+            Variant::{VARIANT, VT_BOOL, VT_UI4, VT_UI8},
         },
     },
     core::{GUID, Interface},
@@ -66,7 +67,7 @@ use windows::{
 
 use crate::{
     Error,
-    screen::{Standard, Wanted, nals},
+    screen::{Standard, Wanted, nals, steer::Steer},
     video::windows::{pair, start},
 };
 
@@ -185,6 +186,10 @@ impl Drop for Listening {
 pub struct Encoder {
     transform: IMFTransform,
     settings: Option<ICodecAPI>,
+    /// What says how coarse each picture is, for an encoder that does not
+    /// find out well by itself, and the picture last given to it.
+    steer: Option<Steer>,
+    before: Vec<u8>,
     /// The thread that listens, for an encoder that does not answer at
     /// once.
     listening: Option<Listening>,
@@ -294,10 +299,21 @@ impl Encoder {
         };
 
         let settings = transform.cast::<ICodecAPI>().ok();
+        // Windows' own encoder, on the processor, stays at its coarsest once
+        // a page has scrolled: Leto says how coarse each picture is.
+        let steer = settings
+            .as_ref()
+            .filter(|settings| !answers_later && takes_steps(settings))
+            .map(|_| Steer::new(wanted.bitrate_kbps));
         if let Some(settings) = &settings {
             let bits = wanted.bitrate_kbps.saturating_mul(1000);
+            let mode = if steer.is_some() {
+                eAVEncCommonRateControlMode_Quality
+            } else {
+                eAVEncCommonRateControlMode_CBR
+            };
             let set = [
-                (&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32),
+                (&CODECAPI_AVEncCommonRateControlMode, mode.0 as u32),
                 (&CODECAPI_AVEncCommonMeanBitRate, bits),
                 (&CODECAPI_AVEncMPVGOPSize, WHOLE_EVERY),
                 (&CODECAPI_AVEncMPVDefaultBPictureCount, 0),
@@ -374,6 +390,8 @@ impl Encoder {
         let mut encoder = Self {
             transform,
             settings,
+            steer,
+            before: Vec::new(),
             listening,
             on_card: manager.is_some(),
             _manager: manager,
@@ -401,6 +419,10 @@ impl Encoder {
     /// Gives the pictures `kbps` kilobits a second from the next one on.
     /// The encoders of Windows take that while they run.
     pub fn set_bitrate(&mut self, kbps: u32) -> Result<(), Error> {
+        if let Some(steer) = &mut self.steer {
+            steer.set_bitrate(kbps);
+            return Ok(());
+        }
         let Some(settings) = &self.settings else {
             return Err(Error::Screen(format!("{} takes no settings", self.name)));
         };
@@ -439,6 +461,7 @@ impl Encoder {
                 log::debug!("{} was not asked for a whole picture: {}", self.name, error.message());
             }
         }
+        self.steer(input, whole);
         let sample = self.sample(input)?;
         if self.listening.is_some() {
             let until = Instant::now() + ASKS_WITHIN;
@@ -474,7 +497,32 @@ impl Encoder {
             }
             while self.take_one()? {}
         }
+        if let (Some(steer), Some((_, data))) = (&mut self.steer, self.ready.back()) {
+            steer.took(data.len());
+        }
         Ok(())
+    }
+
+    /// Says how coarse the picture `input` is to be, to an encoder that is
+    /// told.
+    fn steer(&mut self, input: Input<'_>, whole: bool) {
+        let (Some(steer), Some(settings)) = (&mut self.steer, &self.settings) else { return };
+        let still = match input {
+            Input::Planes(planes) if self.before == planes => true,
+            Input::Planes(planes) => {
+                self.before.clear();
+                self.before.extend_from_slice(planes);
+                false
+            }
+            Input::OnCard(_) => false,
+        };
+        let step = steer.next(Instant::now(), still, whole);
+        // SAFETY: a long number for a setting that takes one.
+        if let Err(error) =
+            unsafe { settings.SetValue(&CODECAPI_AVEncVideoEncodeQP, &long(u64::from(step))) }
+        {
+            log::debug!("{} was not told how coarse to be: {}", self.name, error.message());
+        }
     }
 
     /// The next encoded picture, and whether a decoder can start with it.
@@ -883,6 +931,33 @@ fn number(value: u32) -> VARIANT {
         inside.Anonymous.ulVal = value;
     }
     made
+}
+
+/// A long number, as a setting of an encoder takes it.
+fn long(value: u64) -> VARIANT {
+    let mut made = VARIANT::default();
+    // SAFETY: as for a number.
+    unsafe {
+        let inside = &mut *made.Anonymous.Anonymous;
+        inside.vt = VT_UI8;
+        inside.Anonymous.ullVal = value;
+    }
+    made
+}
+
+/// Whether an encoder lets itself be told how coarse each picture is.
+fn takes_steps(settings: &ICodecAPI) -> bool {
+    let quality = number(eAVEncCommonRateControlMode_Quality.0 as u32);
+    // SAFETY: a number, and a long one, for settings that take them.
+    let set = unsafe {
+        settings
+            .SetValue(&CODECAPI_AVEncCommonRateControlMode, &quality)
+            .and_then(|()| settings.SetValue(&CODECAPI_AVEncVideoEncodeQP, &long(30)))
+    };
+    if let Err(error) = &set {
+        log::info!("the encoder finds out by itself how coarse to be: {}", error.message());
+    }
+    set.is_ok()
 }
 
 /// A yes, as a setting of an encoder takes it.
