@@ -30,6 +30,7 @@ mod convert;
 mod encode;
 mod endpoints;
 mod feed;
+mod front;
 pub mod full;
 mod hdr;
 // Direct3D and the driver's sharing with OpenGL are C interfaces.
@@ -58,6 +59,7 @@ pub use convert::Planes;
 pub use encode::{Encoded, PictureEncoder, Sending};
 pub use endpoints::{microphones, output_layout, speakers};
 pub use feed::{CameraFeed, Carrier, Fed, Feeding, Limits};
+pub use front::{Corner, Front, Glyphs, Mesh, Overlay, Put};
 pub use kept::Kept;
 pub use microphone::Microphone;
 pub use played::{PLAYED_RATE, Played};

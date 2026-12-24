@@ -207,14 +207,6 @@ pub fn expand(painter: &Painter, rect: Rect, color: Color32) {
     }
 }
 
-/// A computer mouse seen from above: the game mouse.
-pub fn mouse(painter: &Painter, rect: Rect, color: Color32) {
-    let stroke = stroke(rect, color);
-    let body = Rect::from_min_max(at(rect, 0.2, 0.02), at(rect, 0.8, 0.98));
-    painter.rect_stroke(body, rect.width() * 0.3, stroke, StrokeKind::Inside);
-    painter.line_segment([at(rect, 0.5, 0.2), at(rect, 0.5, 0.42)], stroke);
-}
-
 /// A keyboard: the one on the screen of a phone.
 pub fn keyboard(painter: &Painter, rect: Rect, color: Color32) {
     let stroke = stroke(rect, color);
@@ -226,56 +218,6 @@ pub fn keyboard(painter: &Painter, rect: Rect, color: Color32) {
         }
     }
     painter.line_segment([at(rect, 0.3, 0.67), at(rect, 0.7, 0.67)], stroke);
-}
-
-/// The arrow of a pointer, as wide and high as `rect`.
-fn arrow(rect: Rect) -> Vec<Pos2> {
-    [
-        (0.16, 0.02),
-        (0.16, 0.84),
-        (0.38, 0.64),
-        (0.54, 0.98),
-        (0.68, 0.91),
-        (0.53, 0.59),
-        (0.82, 0.59),
-    ]
-    .into_iter()
-    .map(|(x, y)| at(rect, x, y))
-    .collect()
-}
-
-/// A pointer: this device's own.
-pub fn pointer(painter: &Painter, rect: Rect, color: Color32) {
-    painter.add(egui::Shape::closed_line(arrow(rect), stroke(rect, color)));
-}
-
-/// A pointer inside a picture: the one the PC draws.
-pub fn pointer_in_picture(painter: &Painter, rect: Rect, color: Color32) {
-    let stroke = stroke(rect, color);
-    let picture = Rect::from_min_max(at(rect, 0.0, 0.08), at(rect, 1.0, 0.92));
-    painter.rect_stroke(picture, rect.width() * 0.1, stroke, StrokeKind::Inside);
-    let inside = Rect::from_min_max(at(rect, 0.3, 0.26), at(rect, 0.78, 0.74));
-    painter.add(egui::Shape::convex_polygon(arrow(inside), color, egui::Stroke::NONE));
-}
-
-/// A padlock, closed or with its shackle swung open.
-pub fn padlock(painter: &Painter, rect: Rect, color: Color32, closed: bool) {
-    let stroke = stroke(rect, color);
-    let body = Rect::from_min_max(at(rect, 0.16, 0.46), at(rect, 0.84, 0.98));
-    painter.rect_stroke(body, rect.width() * 0.12, stroke, StrokeKind::Inside);
-    painter.circle_filled(at(rect, 0.5, 0.72), stroke.width * 0.8, color);
-    // The shackle: two legs and the bow between them. Open, it is lifted
-    // and its right leg hangs free of the body.
-    let (top, left, right) = if closed { (0.04, 0.3, 0.7) } else { (0.0, 0.3, 0.7) };
-    let bow = (right - left) / 2.0;
-    let mut points = vec![at(rect, left, 0.46), at(rect, left, top + bow)];
-    for step in 1..=7 {
-        let angle = std::f32::consts::PI * (1.0 - step as f32 / 8.0);
-        points.push(at(rect, 0.5 + bow * angle.cos(), top + bow - bow * angle.sin()));
-    }
-    points.push(at(rect, right, top + bow));
-    points.push(at(rect, right, if closed { 0.46 } else { top + bow + 0.08 }));
-    painter.line(points, stroke);
 }
 
 /// A camera: its body, and the lens that sticks out to the right.

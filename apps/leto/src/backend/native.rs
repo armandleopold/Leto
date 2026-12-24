@@ -468,10 +468,9 @@ impl Backend {
     pub fn place_picture(&self, _place: Option<egui::Rect>) {}
 
     /// Has the graphics card that decodes the pictures show them itself on
-    /// the pane with this handle, torn or not, or no longer for `None`.
-    pub fn show_on(&self, pane: Option<(isize, bool)>) {
+    /// `pane`, or no longer for `None`.
+    pub fn show_on(&self, pane: Option<leto_media::Pane>) {
         if let Ok(service) = &self.service {
-            let pane = pane.map(|(window, torn)| leto_media::Pane { window, torn });
             service.shell().outlet().set_pane(pane);
         }
     }

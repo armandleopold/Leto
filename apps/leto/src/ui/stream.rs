@@ -13,7 +13,7 @@ use std::{path::PathBuf, time::Duration};
 use leto_core::{
     engine::{Codec, LinkKind, Rate, ScreenMode, SendEnd, Sending},
     input::Input,
-    model::{Encrypted, HostKind, Way},
+    model::{Encrypted, HostKind},
 };
 
 use super::{arrival, card::OnCard, frame, icons, widgets};
@@ -255,8 +255,6 @@ enum Told {
     Pointer,
     /// Back was asked once: once more leaves.
     Back,
-    /// What travels encrypted.
-    Encrypted,
     /// The screens the stream is on, and what there is to say of them.
     Screens(News),
 }
@@ -695,10 +693,6 @@ pub fn show(
         player.bar_until = Some(now + BAR_RETURNS);
         player.talks_of = Some(Told::Pointer);
     }
-    if asked.encrypted {
-        player.bar_until = Some(now + BAR_RETURNS);
-        player.talks_of = Some(Told::Encrypted);
-    }
     if asked.back {
         // Asked once more while the bar still says so, back leaves.
         let said = player.talks_of == Some(Told::Back)
@@ -826,8 +820,6 @@ struct Asked {
     back: bool,
     /// Show the keyboard on the screen, or hide it.
     keyboard: bool,
-    /// Say what travels encrypted.
-    encrypted: bool,
     /// Put away the news of files that arrived on the PC, or did not.
     forget_files: bool,
     /// Stop the files on their way to the PC.
@@ -983,8 +975,7 @@ fn drop_sign(ctx: &egui::Context, window: Rect, view: &StreamView) -> Rect {
             theme::problem(),
         )
     };
-    let painter =
-        ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("stream-drop")));
+    let painter = ctx.layer_painter(sign_layer("stream-drop"));
     let inside = window.shrink(24.0);
     painter.rect_filled(window, 0, Color32::from_black_alpha(150));
     painter.rect_stroke(
@@ -1168,7 +1159,6 @@ fn overlay(
             game_mouse: player.game_mouse && !player.released,
             voice: status.voice.map(meter),
             film: status.film,
-            local_pointer: whose,
             windowed: frame::OWN && !window::fills_screen(ui.ctx()),
             last: player.bar,
             note: bar_note(
@@ -1180,7 +1170,6 @@ fn overlay(
                     Told::Camera => Some(News::Camera(status.film)),
                     Told::Pointer => whose.map(News::Pointer),
                     Told::Back => Some(News::Back),
-                    Told::Encrypted => Some(News::Encrypted),
                     Told::Screens(news) => Some(news),
                 }),
             ),
@@ -1423,7 +1412,7 @@ fn statistics_lines(
 /// get the bar.
 fn grip(ui: &Ui, window: Rect) -> Rect {
     let rect = Rect::from_center_size(window.center_top() + vec2(0.0, 7.0), vec2(44.0, 5.0));
-    let painter = ui.painter();
+    let painter = ui.ctx().layer_painter(sign_layer("stream-grip"));
     painter.rect_filled(rect.expand(1.0), GRIP_RADIUS, Color32::from_black_alpha(120));
     painter.rect_filled(rect, 3, theme::text().gamma_multiply(0.55));
     rect.expand(1.0)
@@ -1441,8 +1430,7 @@ fn live(
 ) -> Rect {
     let center = window.right_top() + vec2(-28.0 - 40.0 * place as f32, 28.0);
     let rect = Rect::from_center_size(center, Vec2::splat(32.0));
-    let painter =
-        ui.ctx().layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("stream-live")));
+    let painter = ui.ctx().layer_painter(sign_layer("stream-live"));
     let ground = Color32::from_black_alpha(170).gamma_multiply(opacity);
     painter.circle_filled(rect.center(), rect.width() / 2.0, ground);
     icon(&painter, rect.shrink(8.0), theme::sun().gamma_multiply(opacity));
@@ -1562,6 +1550,17 @@ impl Over {
     }
 }
 
+/// The layers the stream screen paints signs on that are no areas of
+/// egui's, which does not list them: what else draws them looks for them by
+/// these names.
+#[cfg(not(target_arch = "wasm32"))]
+pub const SIGNS: [&str; 3] = ["stream-grip", "stream-live", "stream-drop"];
+
+/// The layer of the sign called `name`, one of [`SIGNS`].
+pub fn sign_layer(name: &str) -> egui::LayerId {
+    egui::LayerId::new(Order::Foreground, Id::unique(name))
+}
+
 /// What the sign says.
 const LOST: &str = "Connection lost. Reconnecting…";
 
@@ -1575,9 +1574,6 @@ struct Bar<'a> {
     voice: Option<f32>,
     /// How the camera is doing, while it captures.
     film: Option<Filming>,
-    /// Whether this device's pointer shows on the pictures and not the
-    /// PC's own, where there is a choice.
-    local_pointer: Option<bool>,
     /// The stream is in a window whose frame Leto draws: the bar moves it,
     /// and has its buttons.
     windowed: bool,
@@ -1625,21 +1621,14 @@ fn bar(ctx: &egui::Context, window: Rect, content: &Bar<'_>, asked: &mut Asked) 
                             }
                             // Room for the names once everything else has its own.
                             let has_camera = content.view.camera != Cam::Unknown;
-                            let others = if narrow { 210.0 } else { 330.0 }
+                            let others = if narrow { 166.0 } else { 286.0 }
                                 + if has_camera { 44.0 } else { 0.0 }
-                                + if content.local_pointer.is_some() { 44.0 } else { 0.0 }
-                                + if content.view.encrypted.is_some() { 44.0 } else { 0.0 }
                                 + if ON_SCREEN_KEYBOARD { 44.0 } else { 0.0 }
                                 + if windowed { 3.0 * 36.0 + 17.0 } else { 0.0 };
                             names(ui, content.view, (window.width() - others).clamp(80.0, 360.0));
                             if let Some([width, height]) = content.picture.filter(|_| !narrow) {
                                 let size = format!("{width} × {height}");
                                 ui.label(widgets::dim(size).size(theme::SMALL));
-                            }
-                            if let Some(encrypted) =
-                                content.view.encrypted.filter(|_| content.view.connected)
-                            {
-                                asked.encrypted |= padlock(ui, content.view, encrypted, usable);
                             }
                             if let Some(problem) = content.sound_problem {
                                 let text = RichText::new("No sound").color(theme::problem());
@@ -1650,22 +1639,12 @@ fn bar(ctx: &egui::Context, window: Rect, content: &Bar<'_>, asked: &mut Asked) 
                                     microphone_switch(ui, content.view, content.voice);
                                 asked.camera |= camera_switch(ui, content.view, content.film);
                             }
-                            if let Some(local) = content.local_pointer.filter(|_| usable) {
-                                asked.pointer |= pointer_switch(ui, content.view, local);
-                            }
                             if usable {
-                                let mouse = format!(
-                                    "Game mouse: the mouse turns the view instead of moving a \
-                                     pointer ({})",
-                                    Shortcut::GameMouse.keys()
-                                );
                                 if ON_SCREEN_KEYBOARD {
                                     let tip = "Keyboard: type on the PC with this device's";
                                     asked.keyboard |=
                                         widgets::icon_button(ui, icons::keyboard, tip).clicked();
                                 }
-                                let switch = widgets::icon_button(ui, icons::mouse, &mouse);
-                                asked.game_mouse |= switch.clicked() && content.view.connected;
                                 let fill = if content.view.connected {
                                     format!("Full screen ({})", Shortcut::FullScreen.keys())
                                 } else if F11_FILLS {
@@ -1701,93 +1680,6 @@ fn bar(ctx: &egui::Context, window: Rect, content: &Bar<'_>, asked: &mut Asked) 
 /// the stream's bar goes below it.
 fn top_bar_height(ctx: &egui::Context) -> f32 {
     leto_system::bars::heights()[0] / ctx.pixels_per_point()
-}
-
-/// The padlock of the bar: closed when the pictures travel encrypted, open
-/// and lit when they do not. Returns whether the person pressed it, to
-/// read the same in the bar where nothing hovers.
-fn padlock(ui: &mut Ui, view: &StreamView, encrypted: Encrypted, usable: bool) -> bool {
-    let closed = encrypted == Encrypted::ALL;
-    let color = if closed { theme::dim() } else { theme::sun() };
-    let icon = move |painter: &egui::Painter, rect: Rect, color: Color32| {
-        icons::padlock(painter, rect, color, closed);
-    };
-    widgets::state_button(ui, icon, &encrypted_words(view, encrypted), color, usable).clicked()
-}
-
-/// What travels encrypted in the stream of `view`, and what does not.
-fn encrypted_words(view: &StreamView, encrypted: Encrypted) -> String {
-    let host = &view.host.name;
-    // A page in a browser goes through a bridge, which is what talks to
-    // the PC.
-    let ends = if cfg!(target_arch = "wasm32") {
-        format!("between {host} and the bridge this page goes through")
-    } else {
-        format!("between {host} and this device")
-    };
-    if encrypted == Encrypted::ALL {
-        return format!("Encrypted: picture, sound and input travel encrypted {ends}.");
-    }
-    let parts = [
-        ("the picture", encrypted.picture),
-        ("the sound", encrypted.sound),
-        ("the input", encrypted.input),
-    ];
-    let list = |wanted: bool| {
-        let names: Vec<&str> =
-            parts.iter().filter(|(_, is)| *is == wanted).map(|(name, _)| *name).collect();
-        match names.as_slice() {
-            [one] => (*one).to_owned(),
-            [first, second] => format!("{first} and {second}"),
-            _ => names.join(", "),
-        }
-    };
-    let clear = list(false);
-    let (travels, it) = if clear.contains(" and ") || clear.contains(", ") {
-        ("travel", "them")
-    } else {
-        ("travels", "it")
-    };
-    let mut words = format!("Not encrypted: {clear} {travels} in clear {ends}.");
-    if !encrypted.picture {
-        words.push_str(&format!(
-            " {host} does not offer to encrypt {it}: Apollo and Sunshine only do on a local \
-             network when their LAN encryption mode says so."
-        ));
-    }
-    let sealed = list(true);
-    if !sealed.is_empty() {
-        let mut sealed = sealed;
-        if let Some(first) = sealed.get_mut(..1) {
-            first.make_ascii_uppercase();
-        }
-        let verb = if sealed.contains(" and ") { "are" } else { "is" };
-        words.push_str(&format!(" {sealed} {verb} encrypted."));
-    }
-    if matches!(view.host.way(), Way::WireGuard(_)) {
-        words.push_str(" Leto's WireGuard tunnel encrypts all of it up to its other end.");
-    }
-    words
-}
-
-/// The switch between this device's pointer and the PC's own, which shows
-/// the one on the pictures now: `local` for this device's. Returns whether
-/// the person pressed it.
-fn pointer_switch(ui: &mut Ui, view: &StreamView, local: bool) -> bool {
-    let host = &view.host.name;
-    let keys = Shortcut::Pointer.keys();
-    let (icon, name): (fn(&egui::Painter, Rect, Color32), _) = if local {
-        (
-            icons::pointer,
-            format!("This device's pointer shows. Show the pointer of {host} ({keys})"),
-        )
-    } else {
-        (
-            icons::pointer_in_picture,
-            format!("The pointer of {host} shows. Show this device's pointer ({keys})"),
-        )
-    };
-    widgets::icon_button(ui, icon, &name).clicked()
 }
 
 /// The switch of the microphone, which also shows what the microphone
@@ -1882,8 +1774,6 @@ enum News {
     Pointer(bool),
     /// Back was asked once.
     Back,
-    /// The padlock was pressed.
-    Encrypted,
     /// The stream was to go across the external screens, and fills one.
     OneScreen(Unspannable),
     /// It did, and one of them is gone or was moved.
@@ -1977,11 +1867,6 @@ fn bar_note(view: &StreamView, hands: Hands, timed: bool, news: Option<News>) ->
                  back.",
                 Shortcut::Pointer.keys()
             ));
-        }
-        Some(News::Encrypted) => {
-            if let Some(encrypted) = view.encrypted {
-                return said(encrypted_words(view, encrypted));
-            }
         }
         Some(News::Back) => {
             return said(format!(
@@ -2138,40 +2023,9 @@ pub(super) mod tests {
     use crate::state::{Screen, StartStep};
 
     #[test]
-    fn the_padlock_says_what_travels_encrypted_and_what_does_not() {
-        let mut view = view(InputAllowed::ALL);
-        let all = encrypted_words(&view, Encrypted::ALL);
-        assert_eq!(
-            all,
-            "Encrypted: picture, sound and input travel encrypted between Salon and this device."
-        );
-
+    fn the_statistics_say_what_travels_encrypted() {
         // An Apollo on a local network, as it is installed.
         let clear = Encrypted { picture: false, sound: true, input: true };
-        let said = encrypted_words(&view, clear);
-        assert!(said.starts_with("Not encrypted: the picture travels in clear"), "{said}");
-        assert!(said.contains("Salon does not offer to encrypt it"), "{said}");
-        assert!(said.ends_with("The sound and the input are encrypted."), "{said}");
-
-        // Through Leto's tunnel, that is not the whole story.
-        view.host.tunnel = true;
-        let said = encrypted_words(&view, clear);
-        assert!(said.ends_with("Leto's WireGuard tunnel encrypts all of it up to its other end."));
-
-        // A host that encrypts nothing at all.
-        view.host.tunnel = false;
-        let nothing = Encrypted { picture: false, sound: false, input: false };
-        let said = encrypted_words(&view, nothing);
-        assert!(
-            said.starts_with("Not encrypted: the picture, the sound, the input travel in clear"),
-            "{said}"
-        );
-        assert!(said.contains("does not offer to encrypt them"), "{said}");
-
-        // Pressing the padlock puts the same words in the bar.
-        view.encrypted = Some(clear);
-        let note = bar_note(&view, Hands::Pointer, true, Some(News::Encrypted)).expect("a note");
-        assert_eq!(note.text, encrypted_words(&view, clear));
         assert_eq!(encrypted_line(clear), "Picture no, sound yes, input yes");
     }
 

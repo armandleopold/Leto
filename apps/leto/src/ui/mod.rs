@@ -7,6 +7,8 @@ pub mod devices;
 pub mod frame;
 pub mod gate;
 pub mod icons;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod over;
 pub mod pairing;
 pub mod pcs;
 pub mod scan;

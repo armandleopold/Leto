@@ -426,7 +426,7 @@ impl VideoSink for Screen {
         let Some(decoder) = &mut self.decoder else { return Decoded::Ok };
         let fate = fate(pace, frame.waiting, self.left.map(|left| left.elapsed()));
         let seen = fate == Fate::Shown;
-        decoder.show_on(*self.outlet.pane.lock().unwrap_or_else(PoisonError::into_inner));
+        decoder.show_on(self.outlet.pane.lock().unwrap_or_else(PoisonError::into_inner).clone());
         decoder.keep_on_card(self.outlet.kept.load(Ordering::Relaxed));
         let kept = decoder.keeps_on_card();
         if self.kept != Some(kept) {

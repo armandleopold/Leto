@@ -44,6 +44,13 @@ pub struct LetoApp {
     /// The pane over the place of the pictures, while the graphics card
     /// that decodes them shows them itself.
     pane: Option<Pane>,
+    /// What the window shows over the pictures there, for the card to draw
+    /// it over them.
+    #[cfg(not(target_arch = "wasm32"))]
+    overlaid: ui::over::Overlaid,
+    /// Given to that card along with the pane.
+    #[cfg(not(target_arch = "wasm32"))]
+    front: std::sync::Arc<leto_media::Front>,
     /// Windows opened no pane during this stream: it is not asked again
     /// before the next one.
     pane_refused: bool,
@@ -152,6 +159,10 @@ impl LetoApp {
             #[cfg(not(target_arch = "wasm32"))]
             updates: crate::updates::Updates::start(settings.auto_update, &cc.egui_ctx),
             pane: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            overlaid: ui::over::Overlaid::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            front: std::sync::Arc::default(),
             pane_refused: false,
             preview: Preview::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -185,7 +196,8 @@ impl LetoApp {
 
     /// During a stream: has the graphics card that decodes the pictures
     /// show them itself, on a pane it keeps over the place the window leaves
-    /// them, less what the window shows there. Where no pane opens, or the
+    /// them, with what the window shows there over them. Until the card
+    /// draws that, holes in the pane show it. Where no pane opens, or the
     /// card cannot show pictures on it, the window draws them as before.
     fn place_pane(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
         if self.pane.is_none() && !self.pane_refused {
@@ -193,11 +205,33 @@ impl LetoApp {
             self.pane_refused = self.pane.is_none();
         }
         let Some(pane) = &mut self.pane else { return };
-        self.backend.show_on(Some((pane.handle(), !self.settings.vsync)));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.backend.show_on(Some(leto_media::Pane {
+            window: pane.handle(),
+            torn: !self.settings.vsync,
+            front: self.front.clone(),
+        }));
         // Until the card has shown a picture the window leaves no place,
         // and the pane stays hidden.
         let scale = ctx.pixels_per_point();
         let place = self.player.hole().map(|hole| pixels(hole, scale));
+        #[cfg(not(target_arch = "wasm32"))]
+        let over = self.player.hole().and_then(|hole| self.overlaid.of(ctx, hole));
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.front.put(over) {
+            leto_media::Put::Shown => {
+                pane.place(place, &[]);
+                return;
+            }
+            // The card is at a picture, and the pane is right as it is but
+            // for its place.
+            leto_media::Put::Busy => {
+                pane.move_to(place);
+                ctx.request_repaint_after(std::time::Duration::from_millis(4));
+                return;
+            }
+            leto_media::Put::Refused => {}
+        }
         let holes: Vec<_> = self
             .player
             .hole()
