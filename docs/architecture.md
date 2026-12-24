@@ -463,6 +463,9 @@ rate of the settings is the most a stream gets, and the engine's `Governor`
   longer than at its best the PC takes to answer. Answers that slow down come
   before any loss, and cost 15 % of the rate, down to a third of what a
   stream starts with: when that did not help, the stream is not the cause.
+  Slow answers only count while the stream uses enough of its rate to be the
+  cause, on a cable too: a PC that encodes on its processor answers late
+  when it is busy, with next to nothing on the network.
   Losses that break pictures cost 30 % or more. On anything but a cable at
   home a bad moment is an accident, and only trouble that goes on for a
   second or two counts, while the stream uses enough of its rate to be the
@@ -1348,7 +1351,12 @@ pairs with as with a Sunshine. It is made of these parts.
   Media Foundation (`encode.rs`): the one the maker of the card ships with
   its driver, which reaches NVIDIA's, AMD's and Intel's alike, and
   otherwise Microsoft's own H.264 encoder on the processor, which reads the
-  picture back to memory. H.264 and H.265 are offered where an encoder
+  picture back to memory. That last one keeps a bit rate badly: once a page
+  has scrolled it stays at its coarsest, whatever is left of the rate, and
+  what stopped moving is never clear again. So Leto tells it how coarse
+  each picture is to be (`steer.rs`): as fine as its share of the rate
+  allows while the screen moves, then finer each time the same picture is
+  sent again. H.264 and H.265 are offered where an encoder
   starts. AV1 is offered where the encoder of an NVIDIA card proved itself
   with it, since it is set there as Apollo sets it; the encoders of the
   other cards were not seen to make AV1 a device decodes, and are only

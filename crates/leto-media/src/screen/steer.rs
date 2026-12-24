@@ -21,8 +21,11 @@ const FINEST_MOVING: f64 = 26.0;
 /// The coarsest there is.
 const COARSEST: f64 = 51.0;
 
-/// What the first picture is made with, when nothing is known yet.
+/// What the first picture is made with, when nothing is known yet, at this
+/// rate or more. With less it is coarser, to arrive as soon, down to this.
 const FIRST: f64 = 32.0;
+const FIRST_KBPS: f64 = 8_000.0;
+const FIRST_COARSEST: f64 = 44.0;
 
 /// So many steps coarser, and a picture takes half as much.
 const HALVES: f64 = 6.0;
@@ -69,10 +72,11 @@ enum Kind {
 }
 
 impl Steer {
-    pub const fn new(kbps: u32) -> Self {
+    pub fn new(kbps: u32) -> Self {
+        let poor = HALVES * (FIRST_KBPS / f64::from(kbps.max(1))).log2();
         Self {
             kbps,
-            step: FIRST,
+            step: (FIRST + poor).clamp(FIRST, FIRST_COARSEST),
             owed: 0.0,
             last: None,
             moving: None,
@@ -111,7 +115,7 @@ impl Steer {
         self.step = match self.now {
             Kind::Whole => match self.whole {
                 Some(cost) => fits(cost, self.carries(WHOLE)).max(FINEST_MOVING),
-                None => FIRST,
+                None => self.step,
             },
             Kind::Still => {
                 // What moved a while ago says less and less of what will.
