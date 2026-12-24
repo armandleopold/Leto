@@ -81,8 +81,6 @@ pub struct LetoApp {
     settings_beside: bool,
     /// The look the person chose, as last given to egui.
     look: Option<settings::Look>,
-    /// The screen where this PC is shared is on screen, in the same way.
-    host_open: bool,
     /// The page of a device that reaches this PC is on screen, or the one
     /// that pairs one more, in the same way.
     client_open: Option<ui::pcs::Opened>,
@@ -177,7 +175,6 @@ impl LetoApp {
             settings_at: None,
             settings_beside: true,
             look: None,
-            host_open: false,
             client_open: None,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             sharing: crate::host::Sharing::default(),
@@ -302,7 +299,7 @@ const fn card(_cc: &eframe::CreationContext<'_>, _vsync: bool) -> Option<OnCard>
     None
 }
 
-/// This build of Leto has the screen where this PC is shared.
+/// This build of Leto shares the PC it runs on.
 const HOSTS: bool = cfg!(not(any(target_arch = "wasm32", target_os = "android")));
 
 impl LetoApp {
@@ -318,7 +315,6 @@ impl LetoApp {
     /// Puts the settings on screen at `at`, or at their list.
     fn open_settings(&mut self, at: Option<ui::settings::Section>) {
         self.settings_open = true;
-        self.host_open = false;
         self.client_open = None;
         self.settings_at = at;
     }
@@ -378,19 +374,15 @@ impl LetoApp {
                 }
             }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-            Section::Sharing => {
-                let settings = &mut self.settings;
-                let (share, stream) = (&mut settings.share_this_pc, &mut settings.stream_this_pc);
-                if self.sharing.show_sharing(ui, share, stream) {
-                    self.settings_open = false;
-                    self.host_open = true;
-                }
-            }
+            Section::Sharing => self.sharing.show_sharing(ui, &mut self.settings.stream_this_pc),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Section::Apps => self.sharing.show_apps(ui),
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Section::Received => self.sharing.show_received(ui, &mut self.settings.cable),
-            // Only a desktop shares its PC: the list offers neither here.
+            // Only a desktop shares its PC: the list offers none of these
+            // here.
             #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-            Section::Sharing | Section::Received => {}
+            Section::Sharing | Section::Apps | Section::Received => {}
             Section::Appearance => ui::settings::appearance(ui, &mut self.settings),
             #[cfg(not(target_arch = "wasm32"))]
             Section::Updates => {
@@ -398,11 +390,7 @@ impl LetoApp {
             }
             #[cfg(target_arch = "wasm32")]
             Section::Updates => {}
-            Section::Advanced => {
-                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-                self.sharing.show_advanced(ui);
-                ui::settings::advanced(ui, &mut self.settings);
-            }
+            Section::Advanced => ui::settings::advanced(ui, &mut self.settings),
         }
     }
 
@@ -421,7 +409,7 @@ impl LetoApp {
     /// The list of PCs is on screen, with no other page over it.
     fn on_the_list(&self) -> bool {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-        let covered = self.host_open || self.client_open.is_some();
+        let covered = self.client_open.is_some();
         #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let covered = false;
         !covered && !self.settings_open && self.state.screen == Screen::Pcs
@@ -709,9 +697,8 @@ impl eframe::App for LetoApp {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         {
             let settings = &mut self.settings;
-            let (share, stream, cable) =
-                (settings.share_this_pc, &mut settings.stream_this_pc, settings.cable.as_deref());
-            self.sharing.follow(share, stream, cable, window_of(window), ui.ctx());
+            let (share, cable) = (&mut settings.stream_this_pc, settings.cable.as_deref());
+            self.sharing.follow(share, cable, window_of(window), ui.ctx());
         }
         let put_away = self.put_away(window);
         let close = ui.input(|input| input.viewport().close_requested());
@@ -877,23 +864,19 @@ impl eframe::App for LetoApp {
                     top_bar(ui);
                     // Going back closes the settings, as their back button
                     // does, and only them: the screen under them stays.
-                    // The same goes for the screen that shares this PC.
                     if self.settings_open && widgets::back_asked(ui) {
-                        // On a phone, back goes from a section to their
-                        // list first.
-                        if !self.settings_beside && self.settings_at.is_some() {
+                        // From the page of an app to their list first.
+                        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                        let in_app = section == Some(ui::settings::Section::Apps)
+                            && self.sharing.leave_app();
+                        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+                        let in_app = false;
+                        // On a phone, then from a section to the list of them.
+                        if !in_app && !self.settings_beside && self.settings_at.is_some() {
                             self.settings_at = None;
-                        } else {
+                        } else if !in_app {
                             self.settings_open = false;
                         }
-                    } else if self.host_open && widgets::back_asked(ui) {
-                        // From the page of an app to the screen under it
-                        // first.
-                        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-                        let stays = self.sharing.back();
-                        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-                        let stays = false;
-                        self.host_open = stays;
                     } else if self.client_open.is_some() && widgets::back_asked(ui) {
                         self.client_open = None;
                     }
@@ -901,8 +884,6 @@ impl eframe::App for LetoApp {
                     // The settings and the screens scroll on their own.
                     let scroll = scroll.id_salt(if self.settings_open {
                         "settings"
-                    } else if self.host_open {
-                        "this-pc"
                     } else if self.client_open.is_some() {
                         "client"
                     } else {
@@ -928,24 +909,12 @@ impl eframe::App for LetoApp {
                                     |ui, section| self.settings_section(ui, section, heard, now),
                                 );
                                 self.settings_at = at;
+                                #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+                                if asked.again {
+                                    self.sharing.leave_app();
+                                }
                                 if asked.back {
                                     self.settings_open = false;
-                                }
-                            }
-                            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-                            _ if self.host_open => {
-                                let back_to = back_to(&self.state.screen).to_owned();
-                                let (share, stream) =
-                                    (self.settings.share_this_pc, self.settings.stream_this_pc);
-                                match self.sharing.show(ui, share, stream, &back_to) {
-                                    crate::host::Shown::Stays => {}
-                                    crate::host::Shown::Back => self.host_open = false,
-                                    crate::host::Shown::Settings => {
-                                        self.open_settings(Some(ui::settings::Section::Sharing));
-                                    }
-                                    crate::host::Shown::Received => {
-                                        self.open_settings(Some(ui::settings::Section::Received));
-                                    }
                                 }
                             }
                             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
@@ -968,19 +937,16 @@ impl eframe::App for LetoApp {
                             }
                             (Door::Open, Screen::Pcs) => {
                                 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-                                let (own, shared, streamed, clients) = (
+                                let (own, shared, clients) = (
                                     self.sharing.own(&self.state.hosts),
                                     self.sharing.shared(),
-                                    self.sharing.streamed(),
                                     self.sharing.clients(&self.settings.client_icons),
                                 );
                                 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
-                                let (own, shared, streamed, clients) =
-                                    (Vec::new(), false, None, None::<Vec<_>>);
+                                let (own, shared, clients) = (Vec::new(), None, None::<Vec<_>>);
                                 let this_pc = ui::pcs::ThisPc {
                                     own: &own,
-                                    shared,
-                                    streamed: streamed.as_ref(),
+                                    shared: shared.as_ref(),
                                     clients: clients.as_deref(),
                                 };
                                 #[cfg(not(target_arch = "wasm32"))]
@@ -990,7 +956,9 @@ impl eframe::App for LetoApp {
                                     Some(ui::pcs::Asked::Devices) => {
                                         self.open_settings(Some(ui::settings::Section::Devices));
                                     }
-                                    Some(ui::pcs::Asked::ThisPc) => self.host_open = true,
+                                    Some(ui::pcs::Asked::ThisPc) => {
+                                        self.open_settings(Some(ui::settings::Section::Sharing));
+                                    }
                                     Some(ui::pcs::Asked::Client(opened)) => {
                                         self.client_open = Some(opened);
                                     }

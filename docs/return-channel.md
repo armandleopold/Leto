@@ -114,7 +114,7 @@ come from a driver. Options:
 Version 1, in the companion and in Leto's own host: Leto decodes Opus and
 plays the voice on the output side of a virtual cable (`leto_media::cable`). It finds VB-CABLE
 ("CABLE Input") and Steam Streaming Microphone by name, looks again every
-five seconds while there is none, and "This PC" says what to install and
+five seconds while there is none, and the settings say what to install and
 which microphone to pick in the apps of the PC. A PC without a cable takes no
 microphone. A Leto driver is an open question for later.
 
@@ -392,8 +392,7 @@ two virtual devices.
 - Leto's own host answers the same API with the same code, thirteen ports
   above its own (48102), from the devices paired with it that may send them.
 
-The companion exists for the camera: the crate `leto-host`, which the Leto
-app runs from its "This PC" screen, and `leto-cli companion` without a
+The companion exists for the camera: the crate `leto-host`, which `leto-cli companion` runs without a
 window. Where it had to choose:
 
 - **Which Apollo.** The `config` folder beside the program under

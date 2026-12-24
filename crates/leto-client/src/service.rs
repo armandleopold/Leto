@@ -1302,8 +1302,8 @@ fn words(error: &Error) -> String {
         Error::BadAddress(address) => {
             format!("\"{address}\" does not look like an address. Try something like 192.168.1.20.")
         }
-        Error::Offline => "The PC did not answer. Check that it is on, that Leto, Apollo or \
-                           Sunshine shares it, and that the address is right."
+        Error::Offline => "The PC did not answer. Check that it is on, that it \
+                           is shared, and that the address is right."
             .to_owned(),
         Error::WrongPin => "The code did not match. Try again with a new code.".to_owned(),
         Error::PinTimeout => "Nobody typed the code on the PC in time.".to_owned(),
@@ -1361,9 +1361,9 @@ fn words(error: &Error) -> String {
             "Leto cannot use this WireGuard file: {why}. Paste the whole file the WireGuard \
              app exports for this device."
         ),
-        Error::NoClipboard => "This PC does not share its clipboard: Apollo and Leto do, \
-                               Sunshine does not."
-            .to_owned(),
+        Error::NoClipboard => {
+            "This PC does not share its clipboard. One shared by Leto does.".to_owned()
+        }
         Error::Discovery(_) | Error::Protocol(_) => sentence(&error.to_string()),
     }
 }
@@ -1371,8 +1371,8 @@ fn words(error: &Error) -> String {
 /// Why files did not reach the PC, in words for the person.
 fn files_words(refused: &FilesRefusal) -> String {
     match refused {
-        FilesRefusal::NotTaken => "This PC takes no files. It needs Leto's own host, with \
-                                   \"Stream this PC with Leto itself\" on."
+        FilesRefusal::NotTaken => "This PC takes no files. It needs to be shared by Leto: \
+                                   \"Share this PC\", in the settings of Leto there."
             .to_owned(),
         FilesRefusal::NotAllowed => {
             "This PC does not let this device send files. Its owner can allow it on the PC."

@@ -48,6 +48,7 @@ pub enum Section {
     RemotePc,
     Tunnel,
     Sharing,
+    Apps,
     Received,
     Appearance,
     Updates,
@@ -68,6 +69,7 @@ impl Section {
             Self::RemotePc => "Remote PC",
             Self::Tunnel => "WireGuard tunnel",
             Self::Sharing => "Sharing",
+            Self::Apps => "Apps",
             Self::Received => "Camera & mic received",
             Self::Appearance => "Appearance",
             Self::Updates => "Updates",
@@ -90,7 +92,10 @@ impl Section {
             Self::Gamepads => "How this device's gamepads act on the PC.",
             Self::RemotePc => "What Leto asks of the PC you stream, from the next stream on.",
             Self::Tunnel => "Reach your PCs from away, through your own WireGuard server.",
-            Self::Sharing => "Your devices reach this PC through Leto.",
+            Self::Sharing => {
+                "Let your devices reach this PC, see how it goes, and set the rules of its streams."
+            }
+            Self::Apps => "What your devices can start on this PC.",
             Self::Received => {
                 "What your devices send this PC: where its apps find their camera and microphone."
             }
@@ -120,7 +125,7 @@ impl Offered {
             groups.push(("Connection", vec![Tunnel]));
         }
         if self.this_pc {
-            groups.push(("This PC", vec![Sharing, Received]));
+            groups.push(("This PC", vec![Sharing, Apps, Received]));
         }
         let mut general = vec![Appearance, Advanced];
         if self.updates {
@@ -145,6 +150,9 @@ const LIST_COLUMN: f32 = 230.0;
 pub struct Asked {
     /// To go back to where they were.
     pub back: bool,
+    /// The section that is open, from the list beside it: back to its first
+    /// page, where one is open over it.
+    pub again: bool,
 }
 
 /// The section on screen: `at`, or where the list stands beside the pages
@@ -216,6 +224,7 @@ pub fn show(
                         for one in sections {
                             let response = side_row(ui, one, one == open);
                             if response.clicked() {
+                                asked.again = one == open;
                                 *at = Some(one);
                             }
                         }
@@ -659,7 +668,8 @@ pub fn gamepads(ui: &mut Ui, settings: &mut Settings) {
 /// What Leto asks of the PC a stream comes from.
 pub fn remote_pc(ui: &mut Ui, settings: &mut Settings) {
     card(ui, "On the PC", |ui| {
-        let about = "Apollo then makes a screen with the stream's resolution and frame rate. Other PCs ignore this.";
+        let about = "A PC that can makes a screen with the stream's resolution and frame rate. One shared by \
+                     Leto shows its own screen, and makes one by itself when it has none.";
         row(ui, "A screen of its own on the PC", about, SWITCH_WIDTH, |ui| {
             widgets::switch(ui, &mut settings.virtual_display, "A screen of its own on the PC");
         });
@@ -674,9 +684,7 @@ pub fn remote_pc(ui: &mut Ui, settings: &mut Settings) {
         // A browser page cannot read the clipboard when it likes.
         if cfg!(not(target_arch = "wasm32")) {
             let about = "What you copy here can be pasted on the PC, and what you copy on the \
-                         PC can be pasted here. Text only, with Apollo or Leto on the PC. Apollo \
-                         asks its owner to allow \"Clipboard Set\" and \"Clipboard Read\" for \
-                         each device.";
+                         PC can be pasted here. Text only, and as far as the PC allows this device.";
             row(ui, "Share the clipboard", about, SWITCH_WIDTH, |ui| {
                 widgets::switch(ui, &mut settings.share_clipboard, "Share the clipboard");
             });
@@ -927,7 +935,7 @@ mod tests {
         let offered = Offered { tunnel: true, this_pc: true, updates: true };
         let sections: Vec<Section> =
             offered.groups().into_iter().flat_map(|(_, sections)| sections).collect();
-        assert_eq!(sections.len(), 12);
+        assert_eq!(sections.len(), 13);
         for width in [480.0, 1400.0] {
             for at in std::iter::once(None).chain(sections.iter().copied().map(Some)) {
                 let ctx = egui::Context::default();
@@ -959,6 +967,7 @@ mod tests {
                             // Drawn by the app, with what it holds.
                             Section::Devices
                             | Section::Sharing
+                            | Section::Apps
                             | Section::Received
                             | Section::Updates => {}
                         }
@@ -978,7 +987,7 @@ mod tests {
     #[test]
     fn a_device_lists_only_the_sections_it_has() {
         let phone = Offered { tunnel: true, this_pc: false, updates: true };
-        assert!(!phone.has(Section::Sharing) && !phone.has(Section::Received));
+        assert!(!phone.has(Section::Sharing) && !phone.has(Section::Apps));
         let browser = Offered::default();
         assert!(!browser.has(Section::Tunnel) && !browser.has(Section::Updates));
         // A section that is gone, as the tunnel in a browser, opens the first.
