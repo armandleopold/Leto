@@ -130,6 +130,9 @@ pub trait Packets: Send {
     /// encoded: Opus at [`SOUND_RATE`], as [`SoundAsked::coding`] says, in
     /// exactly [`SoundCoding::packet_bytes`] bytes. `None` when there is none this time.
     fn next(&mut self) -> Option<&[u8]>;
+
+    /// How loud the packet [`Self::next`] gave last gets, of 1.
+    fn loudest(&self) -> f32;
 }
 
 /// Something to stream the sound of.

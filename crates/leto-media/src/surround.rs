@@ -129,6 +129,8 @@ pub struct SoundEncoder {
     taken: Vec<f32>,
     part: Vec<u8>,
     packet: Vec<u8>,
+    /// The loudest sample of the last packet.
+    loudest: f32,
 }
 
 impl SoundEncoder {
@@ -156,6 +158,7 @@ impl SoundEncoder {
             taken: Vec::new(),
             part: Vec::new(),
             packet: Vec::with_capacity(coding.packet_bytes()),
+            loudest: 0.0,
         })
     }
 
@@ -166,6 +169,7 @@ impl SoundEncoder {
         if sound.len() != Self::SAMPLES * channels {
             return Err(Error::Speaker(format!("{} samples are not a packet", sound.len())));
         }
+        self.loudest = sound.iter().fold(0.0, |loudest, sample| loudest.max(sample.abs()));
         let parts = self.coding.parts();
         self.packet.clear();
         for (index, (part, encoder)) in parts.iter().zip(&mut self.encoders).enumerate() {
@@ -192,6 +196,12 @@ impl SoundEncoder {
             )));
         }
         Ok(&self.packet)
+    }
+
+    /// How loud the last packet gets, on whichever speaker, of 1. Silence
+    /// is as many bytes as music: the packet itself does not say.
+    pub fn loudest(&self) -> f32 {
+        self.loudest
     }
 }
 

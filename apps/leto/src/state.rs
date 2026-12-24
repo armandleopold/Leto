@@ -833,8 +833,8 @@ impl State {
                     }
                     StreamEnd::Idle => Notice {
                         text: format!(
-                            "{} ended the stream: the keyboard, the mouse and the gamepads were \
-                             not used for a while.",
+                            "{} ended the stream: nothing was done here, and it played no \
+                             sound, for a while.",
                             host.name
                         ),
                         problem: false,
@@ -1584,8 +1584,8 @@ mod tests {
             (StreamEnd::AppClosed, "Steam was closed on the PC.", false),
             (
                 StreamEnd::Idle,
-                "Salon ended the stream: the keyboard, the mouse and the gamepads were not used \
-                 for a while.",
+                "Salon ended the stream: nothing was done here, and it played no sound, for a \
+                 while.",
                 false,
             ),
             (StreamEnd::ConnectionLost, "The connection to Salon was lost.", true),

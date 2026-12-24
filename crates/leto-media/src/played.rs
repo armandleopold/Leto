@@ -238,6 +238,11 @@ impl Played {
             .inspect_err(|error| log::debug!("a moment of the PC's sound was not encoded: {error}"))
             .ok()
     }
+
+    /// How loud the last packet gets, of 1.
+    pub fn loudest(&self) -> f32 {
+        self.encoder.loudest()
+    }
 }
 
 impl Drop for Played {

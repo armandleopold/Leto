@@ -72,7 +72,9 @@ use crate::{
     guests::{Guest, Guests, shake_hands},
     rights,
 };
-pub use source::{Card, Clipboard, Controls, KeptText, Screen, Sound, Starter, Tune};
+pub use source::{
+    Card, Clipboard, Controls, KeptText, Packets, Screen, Sound, SoundAsked, Starter, Tune,
+};
 pub use stream::{CLIENT_MISSED_WITHIN, StreamReport};
 
 use store::{Opens, Paired, Store};
@@ -647,8 +649,7 @@ impl Shared {
     fn end_idle(&self) {
         let Some(limit) = self.idle_limit() else { return };
         let mut playing = lock(&self.playing);
-        let over =
-            |viewer: &Viewer| viewer.session.alive() && viewer.session.untouched_for() >= limit;
+        let over = |viewer: &Viewer| viewer.session.alive() && viewer.session.unused_for() >= limit;
         let idle: Vec<Vec<u8>> = playing
             .viewers
             .iter()
@@ -1116,8 +1117,9 @@ impl Host {
     }
 
     /// The owner has the stream of a device end once nobody has touched its
-    /// keyboard, its mouse or its gamepads for `limit`, in whole seconds, or
-    /// never with `None`. Each device is looked at by itself. The app keeps
+    /// keyboard, its mouse or its gamepads and the PC has played no sound
+    /// for `limit`, in whole seconds, or never with `None`. Each device is
+    /// looked at by itself. The app keeps
     /// running, for the person to find what they left when they come back.
     pub fn end_idle_after(&self, limit: Option<Duration>) {
         let seconds = limit.map_or(0, |limit| limit.as_secs().max(1));
@@ -1125,8 +1127,10 @@ impl Host {
             return;
         }
         match limit {
-            Some(_) => log::info!("a stream ends after {seconds} s without a touch, from now on"),
-            None => log::info!("a stream goes on however long nobody touches anything"),
+            Some(_) => log::info!(
+                "a stream ends after {seconds} s without a touch or a sound, from now on"
+            ),
+            None => log::info!("a stream goes on however long nobody uses it"),
         }
         self.shared.keep_devices();
     }

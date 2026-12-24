@@ -1333,9 +1333,12 @@ pairs with as with a Sunshine. It is made of these parts.
   the owner turns it on ends. A Leto always encrypts all four.
 - Its owner can have the stream of an idle device end, under Advanced in the
   settings, never by default (`Host::end_idle_after`, kept in `host.json`).
-  Idle means that no key, mouse or gamepad of that device was touched: a
-  gamepad at rest that trembles does not count, and an input the device is
-  not allowed does. Each device is looked at by itself, and what runs on the
+  Idle means that no key, mouse or gamepad of that device was touched and
+  that the PC played nothing: a gamepad at rest that trembles does not count,
+  and an input the device is not allowed does. Sound counts once it has gone
+  on for three seconds (`Listening` in `server/stream.rs`), so a film keeps
+  its stream and the chime of a message does not; a film without sound counts
+  as nothing. Each device is looked at by itself, and what runs on the
   PC stays open. A device whose stream ends while its app runs would ask for
   it again, so for thirty seconds it is told that no app runs, with
   `<LetoIdle>1</LetoIdle>` in `serverinfo` for a Leto to say why.
