@@ -19,32 +19,30 @@ Sunshine hosts.
 
 ## Status
 
-Young, and moving fast. The app finds PCs that run Apollo or Sunshine, pairs
-with them, lists their apps and streams one: you see its picture, hear its
-sound and play with the keyboard, the mouse and gamepads. It does so on
-Windows, Linux and macOS, on Android phones and TVs, and in a browser,
-through a small bridge that runs on your network. It sends the microphone
-and the camera of your device to a PC that takes them, and reaches a PC at
-home through a WireGuard tunnel of its own.
+Version 1. Leto shares a Windows PC by itself, and reaches it from Windows,
+Linux and macOS, from Android phones and TVs, and from a browser, through a
+small bridge that runs on your network. You see the PC's picture, hear its
+sound and play with the keyboard, the mouse and gamepads. The microphone and
+the camera of your device reach the PC's apps, text is copied and pasted
+both ways, files dropped on the stream land on its desktop, and a WireGuard
+tunnel of Leto's own reaches it from outside.
 
-On the PC, Leto runs beside Apollo or Sunshine: it receives the camera and
-the microphone of a device, and shows the devices Apollo is paired with and
-what each may do. Leto also has a host of its own, which can take their
-place and receives both too: it has streamed the screen of a real Windows PC, and its other parts
-were checked only against the tests.
+A PC that runs Apollo or Sunshine works too: Leto pairs with it as Moonlight
+does, and can run beside it to receive the camera and the microphone.
 
-Tried on real devices: the Windows app with a Windows 11 PC that runs
-Apollo (picture, keyboard and mouse), and the Android app on a phone (a
-stream at 720p, its microphone and its camera). The rest was checked
-against the stand-in host of the tests. See [leto.re](https://leto.re) for
-the details.
+Tried on real devices: Leto's own host on a Windows PC with an NVIDIA card,
+even with no screen, streamed to Windows laptops, one of them on Arm, and to
+an Android phone, at home and through the tunnel over 5G; and Apollo from
+Windows, Android and a Fire TV. Never tried by hand: the macOS and Linux
+builds, surround sound on real speakers, HDR on a real screen, and the web
+client outside Chromium. See [leto.re](https://leto.re) for the details.
 
 | Step | State |
 |---|---|
 | 1. Foundations | Done |
 | 2. One client for Windows and the web | Done |
 | 3. The Android client | Done |
-| 4. The host, ported from Apollo | In progress |
+| 4. The host, ported from Apollo | Done on Windows; Linux and macOS later |
 
 ## Goals
 
@@ -69,7 +67,7 @@ cargo xtask web                   # the web client, into dist/web
 ```
 
 The app looks for your PC on the network. Choose it, type the PIN the app
-shows in Apollo or Sunshine on the PC, then choose an app to stream it.
+shows on the PC, in Leto, Apollo or Sunshine, then choose an app to stream it.
 
 To use Leto from a browser, on this computer or another device of your
 network, build the web client and start its bridge:

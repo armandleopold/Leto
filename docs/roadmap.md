@@ -249,7 +249,7 @@ below stay open.
 
 ## 4. The host
 
-In progress.
+Done on Windows, and what is left is listed below.
 
 Progress:
 
@@ -290,7 +290,7 @@ Progress:
   against stand-in pages written from Apollo's source. Never run against a
   real Apollo. A Sunshine keeps no rights for each device, and its pages
   are not spoken to.
-- Being tried: Leto's own host, beside Apollo. "Stream this PC with Leto
+- Done: Leto's own host, in place of Apollo. "Stream this PC with Leto
   itself" on "This PC" makes this PC a host of its own on port 48089: a
   device pairs with a PIN typed there, or by scanning a QR code this PC
   shows (never tried with a real camera, nor with a real Apollo, whose
@@ -305,9 +305,10 @@ Progress:
   Leto's installer puts in, as Apollo's and Sunshine's do. In the pipeline, the drawing of
   a screen as brightness and colours and Windows' own encoder run on a card
   made of software, and the host is paired with and restarted with a test
-  card for a screen. The encoder of a real card, NVIDIA's own above all,
-  the sound, the keyboard and mouse of a real PC and a gamepad plugged
-  through the driver were never run. See
+  card for a screen. On a real Windows PC with an NVIDIA card it has
+  streamed for days, in AV1 too, with its sound, keyboard, mouse and a
+  gamepad through the driver. The encoders of AMD and Intel cards were never
+  run. See
   [architecture.md](architecture.md#a-pc-shared-by-leto-itself).
 - Done: Leto's own host takes the camera and the microphone of a device, as
   the companion does and with the same code (`leto_host::received`): on

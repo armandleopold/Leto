@@ -341,8 +341,10 @@ breaks something. A check on every pull request refuses another title.
 
 Release Please reads those titles on `main` and keeps a release pull request
 open, titled `chore: release x.y.z`, that bumps the version in `Cargo.toml`,
-`Cargo.lock` and `version.txt` and writes `CHANGELOG.md`. Before 1.0, `feat`
-bumps the patch number too, and a breaking change the minor one. Merging the
+`Cargo.lock` and `version.txt` and writes `CHANGELOG.md`. `fix` bumps the
+patch number, `feat` the minor one, and a breaking change the major one. To
+choose the version instead, end the message of the squashed commit with
+`Release-As: x.y.z`. Merging the
 release pull request tags the version, publishes the GitHub release with
 those notes, builds Windows, Linux, macOS, the web client and the Android APK
 (`.github/workflows/release.yml`), attaches them with the source and
