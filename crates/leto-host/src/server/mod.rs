@@ -560,6 +560,8 @@ struct Shared {
     paired: Mutex<Vec<Paired>>,
     /// See [`Host::require_encryption`]. The streams look at it too.
     requires_encryption: Arc<AtomicBool>,
+    /// See [`Host::end_idle_after`]. In seconds, 0 for never.
+    ends_idle_after: AtomicU64,
     playing: Mutex<Playing>,
     /// See [`Options::permissions`]. The owner can change them at any time.
     permissions: Mutex<Option<u32>>,
@@ -635,13 +637,46 @@ impl Shared {
         Some(known.map_or(0, |known| known.rights))
     }
 
+    /// See [`Host::end_idle_after`].
+    fn idle_limit(&self) -> Option<Duration> {
+        let seconds = self.ends_idle_after.load(Ordering::SeqCst);
+        (seconds > 0).then(|| Duration::from_secs(seconds))
+    }
+
+    /// Ends the streams of the devices that did nothing for too long.
+    fn end_idle(&self) {
+        let Some(limit) = self.idle_limit() else { return };
+        let mut playing = lock(&self.playing);
+        let over =
+            |viewer: &Viewer| viewer.session.alive() && viewer.session.untouched_for() >= limit;
+        let idle: Vec<Vec<u8>> = playing
+            .viewers
+            .iter()
+            .filter(|viewer| over(viewer))
+            .filter_map(|viewer| viewer.device.clone())
+            .collect();
+        for device in idle {
+            log::info!("a device did nothing for {} s: its stream ends", limit.as_secs());
+            if let Some(cameras) = &self.cameras {
+                cameras.close(&device, None);
+            }
+            // Before its stream ends: it asks at once whether the app runs.
+            playing.sent_away.retain(|away| away.device != device);
+            playing.sent_away.push(SentAway { device: device.clone(), idle: Some(Instant::now()) });
+            playing.end(true, |viewer| viewer.is(&device));
+        }
+    }
+
     /// Writes the paired devices down, for a host that keeps them.
     fn keep_devices(&self) {
         let Some(store) = &self.store else { return };
         let devices = lock(&self.paired).clone();
-        if let Err(error) =
-            store.keep_devices(&self.id, &devices, self.requires_encryption.load(Ordering::SeqCst))
-        {
+        if let Err(error) = store.keep_devices(
+            &self.id,
+            &devices,
+            self.requires_encryption.load(Ordering::SeqCst),
+            self.ends_idle_after.load(Ordering::SeqCst),
+        ) {
             log::warn!("the paired devices could not be kept: {error}");
         }
     }
@@ -661,11 +696,10 @@ struct Playing {
     /// The ports they share, at each address of this computer a device
     /// asked at.
     ports: Vec<Weak<ports::Open>>,
-    /// The devices whose stream the owner ended while others went on
-    /// watching, by their certificates. They are told that no app runs
-    /// until they start one again: a device whose stream ends while its app
+    /// The devices whose stream this PC ended while the app goes on. They
+    /// are told that no app runs: a device whose stream ends while its app
     /// runs takes it for lost, and a Leto would ask for it again by itself.
-    sent_away: Vec<Vec<u8>>,
+    sent_away: Vec<SentAway>,
     /// What the last stream that ended had done.
     last: Option<StreamReport>,
     /// What the client of that stream had done with its keyboard, mouse and
@@ -676,6 +710,32 @@ struct Playing {
     /// What the client asked of its screen when it last launched or resumed.
     screen_asked: Option<ScreenAsked>,
 }
+
+/// A device whose stream this PC ended.
+struct SentAway {
+    /// Its certificate.
+    device: Vec<u8>,
+    /// When it ended because the device did nothing for too long: it is told
+    /// so for [`IDLE_TOLD_FOR`], and may then go back to the app that runs.
+    /// `None` when the owner ended it while others went on watching: until
+    /// the device starts a stream again.
+    idle: Option<Instant>,
+}
+
+impl SentAway {
+    /// Whether the device is still told that no app runs.
+    fn holds(&self) -> bool {
+        self.idle.is_none_or(|since| since.elapsed() < IDLE_TOLD_FOR)
+    }
+}
+
+/// How long a device whose stream ended because it did nothing is told that
+/// no app runs. It asks as soon as its stream ends, which it may take a
+/// while to notice.
+const IDLE_TOLD_FOR: Duration = Duration::from_secs(30);
+
+/// How often the streams are looked at for devices that do nothing.
+const IDLE_LOOK: Duration = Duration::from_millis(200);
 
 /// One device that watches.
 struct Viewer {
@@ -767,19 +827,19 @@ impl Host {
             Store::new(folder, if options.locks_key { Opens::Person } else { Opens::Folder })
         });
         let kept = store.as_ref().map(Store::load).transpose()?.flatten();
-        let (identity, id, paired, requires_encryption) = match kept {
+        let (identity, id, paired, requires_encryption, ends_idle_after) = match kept {
             Some(kept) => {
                 let id = if kept.id.is_empty() { options.id.clone() } else { kept.id };
                 let identity = identity_of(kept.certificate, kept.key)?;
-                (identity, id, kept.devices, kept.requires_encryption)
+                (identity, id, kept.devices, kept.requires_encryption, kept.ends_idle_after)
             }
             None => {
                 let identity = new_identity()?;
                 if let Some(store) = &store {
                     store.keep_identity(&identity.certificate.to_pem(), &identity.key.to_pem())?;
-                    store.keep_devices(&options.id, &[], false)?;
+                    store.keep_devices(&options.id, &[], false, 0)?;
                 }
-                (identity, options.id.clone(), Vec::new(), false)
+                (identity, options.id.clone(), Vec::new(), false, 0)
             }
         };
 
@@ -795,6 +855,7 @@ impl Host {
             asked: AtomicU64::new(0),
             paired: Mutex::new(paired),
             requires_encryption: Arc::new(AtomicBool::new(requires_encryption)),
+            ends_idle_after: AtomicU64::new(ends_idle_after),
             playing: Mutex::new(Playing::default()),
             permissions: Mutex::new(options.permissions),
             apps: Mutex::new(options.apps.clone()),
@@ -816,6 +877,15 @@ impl Host {
             serve(http, Arc::clone(&shared), Service::Plain)?,
             serve(https, Arc::clone(&shared), Service::Secure)?,
         ];
+        threads.push(thread::spawn({
+            let shared = Arc::clone(&shared);
+            move || {
+                while !shared.stop.load(Ordering::SeqCst) {
+                    shared.end_idle();
+                    thread::sleep(IDLE_LOOK);
+                }
+            }
+        }));
         if let Some(api) = api {
             threads.push(serve(api, Arc::clone(&shared), Service::LetoApi)?);
         }
@@ -1039,6 +1109,28 @@ impl Host {
         }
     }
 
+    /// How long a device may do nothing before its stream ends, as
+    /// [`Self::end_idle_after`] last said. `None` for as long as it likes.
+    pub fn ends_idle_after(&self) -> Option<Duration> {
+        self.shared.idle_limit()
+    }
+
+    /// The owner has the stream of a device end once nobody has touched its
+    /// keyboard, its mouse or its gamepads for `limit`, in whole seconds, or
+    /// never with `None`. Each device is looked at by itself. The app keeps
+    /// running, for the person to find what they left when they come back.
+    pub fn end_idle_after(&self, limit: Option<Duration>) {
+        let seconds = limit.map_or(0, |limit| limit.as_secs().max(1));
+        if self.shared.ends_idle_after.swap(seconds, Ordering::SeqCst) == seconds {
+            return;
+        }
+        match limit {
+            Some(_) => log::info!("a stream ends after {seconds} s without a touch, from now on"),
+            None => log::info!("a stream goes on however long nobody touches anything"),
+        }
+        self.shared.keep_devices();
+    }
+
     /// The owner removes the device known as `key`: its stream ends, and
     /// it has to pair again. Returns whether there was such a device.
     pub fn forget_device(&self, key: &str) -> bool {
@@ -1078,7 +1170,7 @@ impl Host {
         }
         if playing.viewers.iter().any(|viewer| viewer.session.alive() && !viewer.is(&device)) {
             // Before its stream ends: it asks at once whether the app runs.
-            playing.sent_away.push(device.clone());
+            playing.sent_away.push(SentAway { device: device.clone(), idle: None });
             playing.end(true, |viewer| viewer.is(&device));
         } else {
             self.shared.closed(playing.close());
@@ -1778,13 +1870,17 @@ fn respond(
 
     match path {
         "/serverinfo" => {
-            let running = {
+            let (running, idle) = {
                 let mut playing = lock(&shared.playing);
                 // A client that left without a word: the app keeps running.
                 playing.end(false, |viewer| !viewer.session.alive());
-                let sent_away =
-                    client.as_ref().is_some_and(|device| playing.sent_away.contains(device));
-                playing.app.filter(|_| !sent_away)
+                playing.sent_away.retain(SentAway::holds);
+                let sent_away = playing
+                    .sent_away
+                    .iter()
+                    .find(|away| client.as_ref().is_some_and(|device| *device == away.device));
+                let idle = sent_away.is_some_and(|away| away.idle.is_some());
+                (playing.app.filter(|_| sent_away.is_none()), idle)
             };
             // Apollo tells a paired device what it may do, and a device it
             // does not know that it may do nothing.
@@ -1809,6 +1905,9 @@ fn respond(
             }
             if shared.options.in_full_colour() {
                 leto.push_str("<LetoFullColour>1</LetoFullColour>");
+            }
+            if idle {
+                leto.push_str("<LetoIdle>1</LetoIdle>");
             }
             let card = authorized
                 .then(|| shared.options.card.clone().or_else(|| own_card(local)))
@@ -2013,7 +2112,7 @@ fn launch(
     // Those of the others go on.
     let again = device.as_deref().unwrap_or_default();
     playing.end(false, |viewer| viewer.is(again) || !viewer.session.alive());
-    playing.sent_away.retain(|away| away != again);
+    playing.sent_away.retain(|away| away.device != again);
     let options = &shared.options;
     let ports = ports::Ports {
         rtsp: options.port_at(21),

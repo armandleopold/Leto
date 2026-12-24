@@ -123,6 +123,10 @@ Each is marked with a comment that starts with `Leto:`.
   `<LetoClipboard>1</LetoClipboard>` in its `serverinfo` that it shares its
   clipboard on Apollo's `/actions/clipboard`, as `<LetoPairing>` says that
   it is Leto's own (`leto_pairing`, `is_leto`).
+- `src/http/server_info.rs` (`leto_idle`) and `src/high/std.rs`
+  (`ended_idle`): Leto's own host says with `<LetoIdle>1</LetoIdle>` that it
+  has just ended the stream of the client that asks, which did nothing for
+  too long.
 - `src/high/std.rs` (`start_stream_as_known`): a stream can be started
   without asking the host again what it runs, for a caller that has just
   asked. The commit always asked, so Leto, which checks what the PC runs

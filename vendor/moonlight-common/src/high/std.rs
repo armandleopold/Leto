@@ -204,6 +204,12 @@ where
         self.server_info(|info| info.leto_full_colour)
     }
 
+    /// Leto: whether the host is Leto's own and has just ended the stream of
+    /// this client because it did nothing for too long.
+    pub fn ended_idle(&self) -> Result<bool, Error> {
+        self.server_info(|info| info.leto_idle)
+    }
+
     pub fn host_name(&self) -> Result<String, Error> {
         self.server_info(|info| info.host_name.clone())
     }

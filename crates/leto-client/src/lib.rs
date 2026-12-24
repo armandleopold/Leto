@@ -1734,10 +1734,11 @@ impl Witness {
                 &self.secret,
                 certificate,
             )?;
-            Ok(handle.current_game()?)
+            Ok((handle.current_game()?, handle.ended_idle()?))
         });
         match running {
-            Ok(running) if running != self.app => {
+            Ok((_, true)) => Ended::Idle,
+            Ok((running, _)) if running != self.app => {
                 let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(entry) = hosts.get_mut(&self.id) {
                     entry.summary.busy = running != 0;

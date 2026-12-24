@@ -28,7 +28,7 @@ const GAP: f32 = 16.0;
 /// Height of the row a control sits in.
 const CONTROL_HEIGHT: f32 = 36.0;
 /// Width of a list to choose from, and of the bit rate's slider.
-const LIST_WIDTH: f32 = 190.0;
+pub(crate) const LIST_WIDTH: f32 = 190.0;
 const SLIDER_WIDTH: f32 = 290.0;
 pub(crate) const SWITCH_WIDTH: f32 = 44.0;
 

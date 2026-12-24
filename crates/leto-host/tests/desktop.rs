@@ -853,6 +853,48 @@ fn the_owner_ends_the_stream_of_one_device_and_the_others_go_on() {
 }
 
 #[test]
+fn the_stream_of_a_device_nobody_touches_ends_and_the_app_stays_open() {
+    let (kept, one, two) = (Folder::new("idle"), Folder::new("asleep"), Folder::new("awake"));
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    let asleep = Client::open(&one.0).unwrap();
+    let awake = Client::open(&two.0).unwrap();
+    let id = pair(&asleep, host).id;
+    pair(&awake, host);
+    let first = Watcher::new(&asleep, &id, small());
+    let second = Watcher::new(&awake, &id, small());
+    first.plays(3);
+    second.plays(3);
+
+    // Never, until the owner says when.
+    assert_eq!(host.ends_idle_after(), None);
+    let move_mouse = || second.session.send(Input::MouseMove { dx: 1, dy: 0 }).unwrap();
+    move_mouse();
+    host.end_idle_after(Some(Duration::from_secs(3)));
+    let start = Instant::now();
+    let why = loop {
+        if let Ok(why) = first.ended.try_recv() {
+            break why;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the stream went on");
+        move_mouse();
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(why, Ended::Idle);
+    assert_eq!(second.ended.try_recv().ok(), None, "the mouse of this one moved");
+    assert!(host.running_app().is_some());
+
+    // Nobody touches the last one either: the app stays open, and the person
+    // finds it again.
+    let why = second.ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    assert_eq!(why, Ended::Idle);
+    assert!(host.running_app().is_some());
+    host.end_idle_after(None);
+    let first = Watcher::new(&asleep, &id, small());
+    first.plays(3);
+}
+
+#[test]
 fn two_pcs_shared_by_leto_are_told_apart() {
     let (first, second) = (Folder::new("first"), Folder::new("second"));
     let one = share(&first, free_port());

@@ -298,6 +298,9 @@ pub(crate) struct Inner {
     heard: Mutex<VecDeque<f32>>,
     /// Everything the client did with keyboard, mouse and gamepads, in order.
     inputs: Mutex<Vec<Input>>,
+    /// When someone last touched the keyboard, the mouse or a gamepad of
+    /// the client, or else when the stream was asked for.
+    touched: Mutex<Instant>,
     /// What of it the test card shows.
     hands: Mutex<Hands>,
 }
@@ -360,6 +363,7 @@ impl Session {
             microphone_packets: AtomicU64::new(0),
             heard: Mutex::new(VecDeque::new()),
             inputs: Mutex::new(Vec::new()),
+            touched: Mutex::new(Instant::now()),
             hands: Mutex::new(Hands::default()),
         });
 
@@ -426,6 +430,12 @@ impl Session {
     /// 48 kHz, the last ten seconds at most.
     pub fn heard(&self) -> Vec<f32> {
         lock(&self.inner.heard).iter().copied().collect()
+    }
+
+    /// How long nobody has touched the keyboard, the mouse or a gamepad of
+    /// the client.
+    pub fn untouched_for(&self) -> Duration {
+        lock(&self.inner.touched).elapsed()
     }
 
     /// What the client did with keyboard, mouse and gamepads so far.
@@ -959,9 +969,14 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                         inner.keyframes_requested.fetch_add(1, Ordering::SeqCst);
                     } else if let ControlPacket::LetoPace { kbps, spread } = packet {
                         inner.steer(kbps, spread);
-                    } else if let Some(input) = understood(&packet)
-                        && rights & needed_for(&input) != 0
-                    {
+                    } else if let Some(input) = understood(&packet) {
+                        // Someone is there, whatever the device may do.
+                        if by_hand(&input) {
+                            *lock(&inner.touched) = Instant::now();
+                        }
+                        if rights & needed_for(&input) == 0 {
+                            continue;
+                        }
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
                         match &inner.launch.controls {
                             Some(controls) => controls.take(inner.launch.number, input),
@@ -1028,6 +1043,31 @@ impl Drop for LetGo<'_> {
         if let Some(controls) = &self.0.controls {
             controls.let_go(self.0.number);
         }
+    }
+}
+
+/// How far a stick or a trigger goes before a hand is on it: one that is let
+/// go rarely rests at zero, and a worn one moves by itself.
+const HAND_MOVES: f32 = 0.25;
+
+/// Whether `input` says that someone is there. A gamepad that is plugged in,
+/// or that trembles at rest, says nothing.
+fn by_hand(input: &Input) -> bool {
+    match input {
+        Input::Key { .. }
+        | Input::MouseMove { .. }
+        | Input::MousePosition { .. }
+        | Input::MouseButton { .. }
+        | Input::Scroll { .. } => true,
+        Input::Gamepad { state, .. } => {
+            let [left_x, left_y] = state.left_stick;
+            let [right_x, right_y] = state.right_stick;
+            state.buttons != GamepadButtons::NONE
+                || [left_x, left_y, right_x, right_y, state.left_trigger, state.right_trigger]
+                    .iter()
+                    .any(|moved| moved.abs() > HAND_MOVES)
+        }
+        Input::GamepadArrived { .. } | Input::GamepadLeft { .. } => false,
     }
 }
 
@@ -1548,6 +1588,24 @@ mod tests {
 
     // The numbers of Sunshine and Apollo, worked out by hand from their
     // `rtsp.cpp`: 20000 / 1.25 = 16000, less 192 for the sound, less 500.
+    #[test]
+    fn a_gamepad_at_rest_is_in_nobody_s_hands() {
+        let rest = GamepadState {
+            buttons: GamepadButtons::NONE,
+            left_trigger: 0.0,
+            right_trigger: 0.0,
+            left_stick: [0.08, -0.12],
+            right_stick: [0.0, 0.0],
+        };
+        let held = |state| by_hand(&Input::Gamepad { number: 0, state });
+        assert!(!held(rest));
+        assert!(!by_hand(&Input::GamepadArrived { number: 0, kind: GamepadKind::Xbox }));
+        assert!(held(GamepadState { buttons: GamepadButtons::A, ..rest }));
+        assert!(held(GamepadState { left_stick: [0.0, -0.6], ..rest }));
+        assert!(held(GamepadState { right_trigger: 1.0, ..rest }));
+        assert!(by_hand(&Input::MouseMove { dx: 1, dy: 0 }));
+    }
+
     #[test]
     fn the_pictures_get_their_share_of_what_a_device_configured() {
         assert_eq!(encoded_kbps(20_000, SoundCoding::STEREO), 15_308);

@@ -1331,6 +1331,14 @@ pairs with as with a Sunshine. It is made of these parts.
   whose encryption is mandatory. The device is asked for all of it first, so a
   Moonlight that can encrypt its pictures does. A stream that is in clear when
   the owner turns it on ends. A Leto always encrypts all four.
+- Its owner can have the stream of an idle device end, under Advanced in the
+  settings, never by default (`Host::end_idle_after`, kept in `host.json`).
+  Idle means that no key, mouse or gamepad of that device was touched: a
+  gamepad at rest that trembles does not count, and an input the device is
+  not allowed does. Each device is looked at by itself, and what runs on the
+  PC stays open. A device whose stream ends while its app runs would ask for
+  it again, so for thirty seconds it is told that no app runs, with
+  `<LetoIdle>1</LetoIdle>` in `serverinfo` for a Leto to say why.
 - The service of Leto moves the mouse and types where Windows asks for an
   administrator too, so a device with the keyboard or the mouse can answer
   there. The page of the device says so when the service streams the PC.

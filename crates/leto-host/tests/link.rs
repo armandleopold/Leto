@@ -72,7 +72,7 @@ fn line(folder: &Folder) -> (PathBuf, Option<String>) {
 /// The host as the link shows it, once it streams.
 fn running(link: &Link) -> link::Running {
     match link.status().unwrap() {
-        Status::Running(running) => running,
+        Status::Running(running) => *running,
         other => panic!("the host does not stream: {other:?}"),
     }
 }

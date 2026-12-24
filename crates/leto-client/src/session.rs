@@ -376,6 +376,9 @@ pub trait AudioSink: Send + 'static {
 pub enum Ended {
     /// The app closed on the PC.
     ByHost,
+    /// Nobody touched this device's keyboard, mouse or gamepads for as long
+    /// as the owner of the PC allows. The app may still be running.
+    Idle,
     /// The stream broke. The app may still be running on the PC.
     ConnectionLost,
     /// The PC ended the stream and gave this error code.

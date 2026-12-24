@@ -34,7 +34,7 @@ fn until<T>(patience: Duration, what: impl Fn() -> Option<T>, or_else: impl Fn()
 /// The host as the link shows it, while it streams.
 fn running(link: &Link) -> Option<link::Running> {
     match link.status() {
-        Ok(Status::Running(running)) => Some(running),
+        Ok(Status::Running(running)) => Some(*running),
         _ => None,
     }
 }
@@ -214,11 +214,11 @@ mod service {
         // A PC with no encoder says why, again and again: the service and
         // its host did their part.
         let now = match first {
-            Status::Running(now) => Some(now),
+            Status::Running(now) => Some(*now),
             Status::Failed { .. } => until(
                 Duration::from_secs(30),
                 || match link.status() {
-                    Ok(Status::Running(now)) => Some(Some(now)),
+                    Ok(Status::Running(now)) => Some(Some(*now)),
                     Ok(Status::Failed { why }) => {
                         eprintln!("the host of the service does not stream this PC: {why}");
                         Some(None)

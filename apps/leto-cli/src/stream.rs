@@ -256,6 +256,7 @@ pub fn play(
         },
         ended: ended.map(|reason| match reason {
             Ended::ByHost => "the app closed on the PC".to_owned(),
+            Ended::Idle => "the PC ended the stream, as nobody did anything".to_owned(),
             Ended::ConnectionLost => "the connection was lost".to_owned(),
             Ended::HostError(code) => format!("the PC ended the stream with error {code:#x}"),
         }),
