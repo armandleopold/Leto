@@ -2617,7 +2617,7 @@ checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
 name = "leto"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "arboard",
  "eframe",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "leto-android"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "jni 0.21.1",
  "leto",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "leto-bridge"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "futures-util",
  "gethostname",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "leto-cli"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "clap",
  "embed-resource",
@@ -2702,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "leto-client"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "directories",
  "env_logger",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "leto-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2738,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "leto-host"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2765,7 +2765,7 @@ dependencies = [
 
 [[package]]
 name = "leto-media"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "cpal",
  "glow",
@@ -2783,14 +2783,14 @@ dependencies = [
 
 [[package]]
 name = "leto-protocol"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "leto-return"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aes-gcm",
  "serde",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "leto-system"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "android-activity",
  "jni 0.21.1",
@@ -2814,7 +2814,7 @@ dependencies = [
 
 [[package]]
 name = "leto-testhost"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "image",
  "leto-core",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "leto-tunnel"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64 0.22.1",
  "boringtun",
@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "leto-update"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "flate2",
  "leto-core",
@@ -6726,7 +6726,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "sha2 0.10.9",
 ]

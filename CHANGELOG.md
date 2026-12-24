@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/armandleopold/Leto/compare/v1.1.0...v1.1.1) (2026-12-24)
+
+
+### Bug fixes
+
+* draw with wgpu first on Windows PCs with no OpenGL driver ([#197](https://github.com/armandleopold/Leto/issues/197)) ([b9c1818](https://github.com/armandleopold/Leto/commit/b9c1818cfb16a0039fcdd1f987d7606f1a031aee))
+
 ## [1.1.0](https://github.com/armandleopold/Leto/compare/v1.0.2...v1.1.0) (2026-12-24)
 
 
