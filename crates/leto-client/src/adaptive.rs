@@ -551,8 +551,9 @@ impl Governor {
         Some(if losing {
             Verdict::Losing
         } else if (part > self.way.telling() && missing >= SOME_PACKETS)
-            // Once is an accident.
-            || self.slow >= 2
+            // Once is an accident, and a stream that hardly sends anything
+            // fills no cable: the PC is busy, and less would not help it.
+            || (self.slow >= 2 && (self.unused_for <= LOOKS_USED || self.late >= FAR_TOO_SLOW))
             || look.waiting >= SOME_WAITING
         {
             Verdict::Filling
@@ -805,6 +806,22 @@ mod tests {
             }
             governor.look(network.now, seen);
             assert!(governor.kbps() >= 5_000, "{}", governor.kbps());
+        }
+    }
+
+    #[test]
+    fn a_busy_pc_at_the_end_of_a_cable_is_not_a_full_network() {
+        // A PC that encodes on its processor, and answers 25 ms late for
+        // twenty seconds, while a tenth of the rate is used.
+        let mut network = Network::new(900_000, 1);
+        let mut governor = started(HOME, 13_300, &network);
+        for look in 0..80 {
+            let mut seen = network.plays(1_300.0);
+            if (20..60).contains(&look) {
+                seen.round_trip = Some(Duration::from_millis(26));
+            }
+            governor.look(network.now, seen);
+            assert_eq!(governor.kbps(), 13_300, "look {look}");
         }
     }
 

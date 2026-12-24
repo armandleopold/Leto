@@ -141,9 +141,8 @@ crates that know nothing of each other:
    that stream, as far as the PC offers: Leto asks for all three, and a
    Sunshine or an Apollo on a local network keeps its pictures in clear
    unless its LAN encryption mode says otherwise. `Session::encrypted`
-   says what was agreed on, the log notes it at every connection, the bar
-   over the picture shows a padlock, closed or open, and the statistics
-   and `leto-cli play` say the same. What arrives is handed over still encoded, to a `VideoSink`
+   says what was agreed on, the log notes it at every connection, and the
+   statistics and `leto-cli play` say the same. What arrives is handed over still encoded, to a `VideoSink`
    and an `AudioSink`, on threads that belong to the stream.
 2. The app's backend gives it two sinks built on `leto-media`. The video sink
    decodes each picture and keeps only the latest one for the window. A
@@ -381,8 +380,13 @@ What this first version does, and what it leaves for later:
   (`Planes::shown`): the interface hears only how large the pictures are,
   leaves them their place as it does in a browser (`Picture::Behind`), and
   draws only when it has something of its own to show. What it shows over
-  the pictures (the bar, its grip, the statistics, the signs) shows through
-  holes cut in the pane, on black (`Player::over`, `LetoApp::place_pane`).
+  the pictures (the bar, its grip, the statistics, the signs) is under the
+  pane, so the card draws it too, over each picture, and what is see-through
+  lets the picture through: the app hands it over as the triangles egui makes
+  of it (`ui/over.rs`, `leto_media::Overlay`), and has the last picture drawn
+  again when they change while no other arrives (`leto_media::Front`). While
+  the card draws none, as when a decoder is gone, it shows through holes cut
+  in the pane, on black (`Player::over`, `LetoApp::place_pane`).
   The app asks for it each frame of a stream (`Outlet::set_pane`, `VideoDecoder::show_on`), and it falls back by
   itself with one line in the log: a card that makes no such program or
   shows no picture there leaves the pictures to the paths above. Only
@@ -463,6 +467,9 @@ rate of the settings is the most a stream gets, and the engine's `Governor`
   longer than at its best the PC takes to answer. Answers that slow down come
   before any loss, and cost 15 % of the rate, down to a third of what a
   stream starts with: when that did not help, the stream is not the cause.
+  Slow answers only count while the stream uses enough of its rate to be the
+  cause, on a cable too: a PC that encodes on its processor answers late
+  when it is busy, with next to nothing on the network.
   Losses that break pictures cost 30 % or more. On anything but a cable at
   home a bad moment is an accident, and only trouble that goes on for a
   second or two counts, while the stream uses enough of its rate to be the
@@ -1359,7 +1366,12 @@ pairs with as with a Sunshine. It is made of these parts.
   Media Foundation (`encode.rs`): the one the maker of the card ships with
   its driver, which reaches NVIDIA's, AMD's and Intel's alike, and
   otherwise Microsoft's own H.264 encoder on the processor, which reads the
-  picture back to memory. H.264 and H.265 are offered where an encoder
+  picture back to memory. That last one keeps a bit rate badly: once a page
+  has scrolled it stays at its coarsest, whatever is left of the rate, and
+  what stopped moving is never clear again. So Leto tells it how coarse
+  each picture is to be (`steer.rs`): as fine as its share of the rate
+  allows while the screen moves, then finer each time the same picture is
+  sent again. H.264 and H.265 are offered where an encoder
   starts. AV1 is offered where the encoder of an NVIDIA card proved itself
   with it, since it is set there as Apollo sets it; the encoders of the
   other cards were not seen to make AV1 a device decodes, and are only

@@ -17,6 +17,8 @@ use crate::Error;
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod nals;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod steer;
 // Direct3D and Media Foundation are C interfaces.
 #[cfg(windows)]
 #[allow(unsafe_code)]

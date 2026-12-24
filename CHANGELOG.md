@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/armandleopold/Leto/compare/v1.0.0...v1.0.1) (2026-12-24)
+
+
+### Bug fixes
+
+* keep the picture sharp from a PC without a graphics card ([#191](https://github.com/armandleopold/Leto/issues/191)) ([8541c27](https://github.com/armandleopold/Leto/commit/8541c27ebb6b4bd243bd64db344fb4aede6679ee))
+
 ## [1.0.0](https://github.com/armandleopold/Leto/compare/v0.2.10...v1.0.0) (2026-12-24)
 
 

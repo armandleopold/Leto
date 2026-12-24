@@ -13,9 +13,12 @@
 //! the picture is shown without waiting for the screen. The numbers of the
 //! program are those of `convert.rs` and of `card.rs`.
 //!
+//! What the window shows over the pictures is drawn here too, since the pane
+//! hides the window: see `front.rs`.
+//!
 //! Only on Windows.
 
-use std::ffi::c_void;
+use std::{ffi::c_void, mem::offset_of, sync::Arc};
 
 use windows::{
     Win32::{
@@ -26,15 +29,20 @@ use windows::{
                 ID3DBlob,
             },
             Direct3D11::{
-                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
-                D3D11_COMPARISON_NEVER, D3D11_CULL_NONE, D3D11_FILL_SOLID,
-                D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_RASTERIZER_DESC,
-                D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
-                D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV,
-                D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-                D3D11_VIEWPORT, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-                ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
-                ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+                D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_FLAG, D3D11_BIND_INDEX_BUFFER,
+                D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC,
+                D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BUFFER_DESC,
+                D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CULL_NONE,
+                D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX,
+                D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_RASTERIZER_DESC,
+                D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
+                D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
+                D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV, D3D11_TEXTURE_ADDRESS_CLAMP,
+                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState,
+                ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
+                ID3D11Multithread, ID3D11PixelShader, ID3D11RasterizerState,
+                ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+                ID3D11Texture2D, ID3D11VertexShader,
             },
             Dxgi::{
                 Common::{
@@ -43,7 +51,7 @@ use windows::{
                     DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_R8_UNORM,
                     DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
                     DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM,
-                    DXGI_SAMPLE_DESC,
+                    DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT, DXGI_SAMPLE_DESC,
                 },
                 DXGI_FEATURE_PRESENT_ALLOW_TEARING, DXGI_MWA_NO_ALT_ENTER,
                 DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
@@ -59,7 +67,10 @@ use windows::{
     core::{BOOL, Interface as _, PCSTR, s},
 };
 
-use crate::kept::windows::texture_of;
+use crate::{
+    front::{Corner, Glyphs, Overlay},
+    kept::windows::texture_of,
+};
 
 /// Places a triangle over the whole of what is drawn into, and more: its
 /// corners come from their numbers, so there is nothing to give the card
@@ -165,6 +176,47 @@ float4 main(float4 at : SV_Position, float2 place : TEXCOORD0) : SV_Target {
 }
 ";
 
+/// Places the corners of what goes over the pictures, given in pixels of the
+/// pane, of which there are `pane` across and down. With HDR, `light` brings
+/// white down from the brightest a screen can be to that of a page.
+const OVER_CORNERS: &str = r"
+cbuffer about : register(b0) {
+    float2 pane;
+    float light;
+    float unused;
+};
+struct Corner {
+    float4 at : SV_Position;
+    float2 place : TEXCOORD0;
+    float4 colour : COLOR0;
+};
+Corner main(float2 at : POSITION, float2 place : TEXCOORD0, float4 colour : COLOR0) {
+    Corner corner;
+    corner.at = float4(at.x / pane.x * 2.0 - 1.0, 1.0 - at.y / pane.y * 2.0, 0.0, 1.0);
+    corner.place = place;
+    corner.colour = float4(colour.rgb * light, colour.a);
+    return corner;
+}
+";
+
+/// Colours it as the window does: numbers multiplied as they are, which is
+/// what makes letters look right.
+const OVER_COLOURS: &str = r"
+Texture2D glyphs : register(t0);
+SamplerState between : register(s0);
+float4 main(
+    float4 at : SV_Position,
+    float2 place : TEXCOORD0,
+    float4 colour : COLOR0
+) : SV_Target {
+    return glyphs.Sample(between, place) * colour;
+}
+";
+
+/// White of 203 candelas, that of a page beside pictures in HDR (BT.2408),
+/// in the steps of HDR.
+const WHITE_IN_HDR: f32 = 0.58;
+
 /// What the programs are told about sizes: `shown`, `luma_ends`,
 /// `chroma_ends`, `colour_shift` and `pixels`, two numbers each, then `deep`
 /// and `hdr`.
@@ -256,6 +308,36 @@ pub struct Straight {
     plain: ID3D11RasterizerState,
     /// What a picture of the current size and layout goes through.
     made: Option<Made>,
+    /// The last picture has a colour for every pixel. `None` before the
+    /// first.
+    full: Option<bool>,
+    /// Draws what goes over the pictures.
+    over: Over,
+    /// The device all of it was made by.
+    device: ID3D11Device,
+}
+
+/// What draws over the pictures.
+struct Over {
+    corners: ID3D11VertexShader,
+    colours: ID3D11PixelShader,
+    /// How the numbers of a [`Corner`] are laid out.
+    layout: ID3D11InputLayout,
+    /// What is drawn hides what is under it as far as it says.
+    mixed: ID3D11BlendState,
+    /// Nothing is drawn outside a rectangle.
+    within: ID3D11RasterizerState,
+    /// What was drawn last over a picture, and what that takes.
+    drawn: Option<Arc<Overlay>>,
+    given: Option<Given>,
+    /// The letters on the card, and those they are.
+    glyphs: Option<(Arc<Glyphs>, ID3D11ShaderResourceView)>,
+}
+
+/// An [`Overlay`] on the card.
+struct Given {
+    corners: ID3D11Buffer,
+    triangles: ID3D11Buffer,
 }
 
 /// What is made once for pictures of one size, in textures of one layout.
@@ -359,6 +441,9 @@ impl Straight {
                 between: between.ok_or_else(none)?,
                 plain: plain.ok_or_else(none)?,
                 made: None,
+                full: None,
+                over: Over::new(device)?,
+                device: device.clone(),
             })
         }
     }
@@ -373,7 +458,8 @@ impl Straight {
     /// `full`, the picture in it is twice as high and has a colour for every
     /// pixel. With `hdr`, one of ten bits is in HDR, and is shown so where
     /// the screen does: Windows brings it down for one that does not.
-    /// Nothing is waited for.
+    /// `over` goes over it. Nothing is waited for.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         device: &ID3D11Device,
@@ -381,18 +467,39 @@ impl Straight {
         shown: (usize, usize),
         full: bool,
         hdr: bool,
+        over: Option<&Arc<Overlay>>,
     ) -> windows::core::Result<()> {
         let shown = (u32::try_from(shown.0).unwrap_or(0), u32::try_from(shown.1).unwrap_or(0));
         // SAFETY: reading the sample the decoder just gave.
         let (source, slice, laid) = unsafe { texture_of(sample) }?;
         let turns = self.turns.clone();
         let _turn = Turn::take(turns.as_ref());
-        if self.draw(device, &source, slice, laid, shown, full, hdr)? {
-            // At once: the newest picture replaces one not shown yet.
-            // SAFETY: a plain call into the chain, which has its picture.
-            unsafe { self.chain.Present(0, self.present) }.ok()?;
+        if self.draw(device, &source, slice, laid, shown, full, hdr, over)? {
+            self.present()?;
         }
         Ok(())
+    }
+
+    /// Shows the last picture once more with `over` over it, unless that is
+    /// what shows. `false` when there has been no picture to show.
+    pub fn show_again(&mut self, over: Option<&Arc<Overlay>>) -> windows::core::Result<bool> {
+        let Some(full) = self.full else { return Ok(false) };
+        if self.over.drawn.as_ref().map(Arc::as_ptr) == over.map(Arc::as_ptr) {
+            return Ok(true);
+        }
+        let turns = self.turns.clone();
+        let _turn = Turn::take(turns.as_ref());
+        let device = self.device.clone();
+        if self.paint(&device, full, over)? {
+            self.present()?;
+        }
+        Ok(true)
+    }
+
+    /// At once: the newest picture replaces one not shown yet.
+    fn present(&self) -> windows::core::Result<()> {
+        // SAFETY: a plain call into the chain, which has its picture.
+        unsafe { self.chain.Present(0, self.present) }.ok()
     }
 
     /// Draws `shown` pixels of the picture in `slice` of `source`, textures
@@ -408,6 +515,7 @@ impl Straight {
         shown: (u32, u32),
         full: bool,
         hdr: bool,
+        over: Option<&Arc<Overlay>>,
     ) -> windows::core::Result<bool> {
         let Some(drawn) = Drawn::of(laid.2, hdr) else {
             // Colours of another kind: not drawn here.
@@ -427,6 +535,23 @@ impl Straight {
         unsafe {
             self.commands.CopySubresourceRegion(&made.picture, 0, 0, 0, 0, source, slice, None);
         }
+        self.full = Some(full);
+        self.paint(device, full, over)
+    }
+
+    /// Draws the picture copied last over the whole of the window, and
+    /// `over` over it, without showing it yet. `false` when the window has
+    /// nothing to draw on.
+    fn paint(
+        &mut self,
+        device: &ID3D11Device,
+        full: bool,
+        over: Option<&Arc<Overlay>>,
+    ) -> windows::core::Result<bool> {
+        let Some(made) = &self.made else {
+            return Err(windows::core::Error::empty());
+        };
+        let drawn = made.drawn;
 
         // A window that is gone, or has no size, has nothing to draw on.
         let Some(size) = inside(self.window) else { return Ok(false) };
@@ -472,6 +597,7 @@ impl Straight {
             commands.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
             commands.RSSetViewports(Some(&[whole]));
             commands.RSSetState(&self.plain);
+            commands.OMSetBlendState(None, None, u32::MAX);
             commands.IASetInputLayout(None);
             commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             commands.VSSetShader(&self.corners, None);
@@ -486,7 +612,216 @@ impl Straight {
             // The next picture is copied into what was just read from.
             commands.PSSetShaderResources(0, Some(&[None, None]));
         }
+        let light = if drawn == Drawn::Hdr { WHITE_IN_HDR } else { 1.0 };
+        self.over.draw(device, &self.commands, &self.between, size, light, over)?;
         Ok(true)
+    }
+}
+
+impl Over {
+    fn new(device: &ID3D11Device) -> windows::core::Result<Self> {
+        let none = windows::core::Error::empty;
+        let number = |name, format, at: usize| D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: name,
+            SemanticIndex: 0,
+            Format: format,
+            InputSlot: 0,
+            AlignedByteOffset: at as u32,
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        };
+        let numbers = [
+            number(s!("POSITION"), DXGI_FORMAT_R32G32_FLOAT, offset_of!(Corner, at)),
+            number(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, offset_of!(Corner, place)),
+            number(s!("COLOR"), DXGI_FORMAT_R8G8B8A8_UNORM, offset_of!(Corner, colour)),
+        ];
+        let mut mixing = D3D11_BLEND_DESC::default();
+        mixing.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: BOOL::from(true),
+            // The colours are multiplied already.
+            SrcBlend: D3D11_BLEND_ONE,
+            DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D11_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D11_BLEND_ONE,
+            DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D11_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+        let cut = D3D11_RASTERIZER_DESC {
+            FillMode: D3D11_FILL_SOLID,
+            CullMode: D3D11_CULL_NONE,
+            DepthClipEnable: BOOL::from(true),
+            ScissorEnable: BOOL::from(true),
+            ..Default::default()
+        };
+        // SAFETY: plain calls into the device, with programs and
+        // descriptions made here in full.
+        unsafe {
+            let corners = compile(OVER_CORNERS, s!("vs_4_0"))?;
+            let colours = compile(OVER_COLOURS, s!("ps_4_0"))?;
+            let (mut vertex, mut pixel) = (None, None);
+            device.CreateVertexShader(bytes(&corners), None, Some(&mut vertex))?;
+            device.CreatePixelShader(bytes(&colours), None, Some(&mut pixel))?;
+            let (mut layout, mut mixed, mut within) = (None, None, None);
+            device.CreateInputLayout(&numbers, bytes(&corners), Some(&mut layout))?;
+            device.CreateBlendState(&mixing, Some(&mut mixed))?;
+            device.CreateRasterizerState(&cut, Some(&mut within))?;
+            Ok(Self {
+                corners: vertex.ok_or_else(none)?,
+                colours: pixel.ok_or_else(none)?,
+                layout: layout.ok_or_else(none)?,
+                mixed: mixed.ok_or_else(none)?,
+                within: within.ok_or_else(none)?,
+                drawn: None,
+                given: None,
+                glyphs: None,
+            })
+        }
+    }
+
+    /// Draws `over` with `commands` over what was just drawn, `pane` pixels
+    /// across and down. What it draws into is set already.
+    fn draw(
+        &mut self,
+        device: &ID3D11Device,
+        commands: &ID3D11DeviceContext,
+        between: &ID3D11SamplerState,
+        pane: (u32, u32),
+        light: f32,
+        over: Option<&Arc<Overlay>>,
+    ) -> windows::core::Result<()> {
+        if self.drawn.as_ref().map(Arc::as_ptr) != over.map(Arc::as_ptr) {
+            self.drawn = None;
+            self.given = match over {
+                Some(over) => self.give(device, over)?,
+                None => None,
+            };
+            self.drawn = over.cloned();
+        }
+        let (Some(over), Some(given), Some((_, glyphs))) = (over, &self.given, &self.glyphs) else {
+            return Ok(());
+        };
+        let about = [pane.0 as f32, pane.1 as f32, light, 0.0];
+        let about = buffer(device, &about, D3D11_BIND_CONSTANT_BUFFER)?;
+        // SAFETY: plain calls into the card's commands, with what the same
+        // device made. Every triangle's corners were checked to be there.
+        unsafe {
+            commands.IASetInputLayout(&self.layout);
+            let (stride, start) = (size_of::<Corner>() as u32, 0);
+            commands.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(given.corners.clone())),
+                Some(&stride),
+                Some(&start),
+            );
+            commands.IASetIndexBuffer(&given.triangles, DXGI_FORMAT_R32_UINT, 0);
+            commands.VSSetShader(&self.corners, None);
+            commands.VSSetConstantBuffers(0, Some(&[Some(about)]));
+            commands.PSSetShader(&self.colours, None);
+            commands.PSSetShaderResources(0, Some(&[Some(glyphs.clone())]));
+            commands.PSSetSamplers(0, Some(&[Some(between.clone())]));
+            commands.RSSetState(&self.within);
+            commands.OMSetBlendState(&self.mixed, None, u32::MAX);
+            let (mut first, mut base) = (0, 0);
+            for mesh in &over.meshes {
+                let [left, top, right, bottom] = mesh.within;
+                commands.RSSetScissorRects(Some(&[RECT { left, top, right, bottom }]));
+                let count = mesh.triangles.len() as u32;
+                commands.DrawIndexed(count, first, base);
+                first += count;
+                base += mesh.corners.len() as i32;
+            }
+            commands.PSSetShaderResources(0, Some(&[None]));
+            commands.OMSetBlendState(None, None, u32::MAX);
+        }
+        Ok(())
+    }
+
+    /// Puts `over` on the card. `None` when there is nothing in it to draw.
+    fn give(
+        &mut self,
+        device: &ID3D11Device,
+        over: &Overlay,
+    ) -> windows::core::Result<Option<Given>> {
+        let corners: Vec<Corner> =
+            over.meshes.iter().flat_map(|mesh| mesh.corners.iter().copied()).collect();
+        let triangles: Vec<u32> =
+            over.meshes.iter().flat_map(|mesh| mesh.triangles.iter().copied()).collect();
+        if corners.is_empty() || triangles.is_empty() {
+            return Ok(None);
+        }
+        let there = |mesh: &crate::Mesh| {
+            mesh.triangles.iter().all(|&corner| (corner as usize) < mesh.corners.len())
+        };
+        if !over.meshes.iter().all(there) {
+            return Err(windows::core::Error::empty());
+        }
+        if !self.glyphs.as_ref().is_some_and(|(had, _)| Arc::ptr_eq(had, &over.glyphs)) {
+            self.glyphs = Some((over.glyphs.clone(), glyphs(device, &over.glyphs)?));
+        }
+        Ok(Some(Given {
+            corners: buffer(device, &corners, D3D11_BIND_VERTEX_BUFFER)?,
+            triangles: buffer(device, &triangles, D3D11_BIND_INDEX_BUFFER)?,
+        }))
+    }
+}
+
+/// `numbers` on the card, for `bind`: plain numbers, as [`Corner`] is.
+fn buffer<T: Copy>(
+    device: &ID3D11Device,
+    numbers: &[T],
+    bind: D3D11_BIND_FLAG,
+) -> windows::core::Result<ID3D11Buffer> {
+    let wanted = D3D11_BUFFER_DESC {
+        ByteWidth: u32::try_from(size_of_val(numbers))
+            .map_err(|_| windows::core::Error::empty())?,
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: bind.0 as u32,
+        ..Default::default()
+    };
+    let first = D3D11_SUBRESOURCE_DATA { pSysMem: numbers.as_ptr().cast(), ..Default::default() };
+    let mut made = None;
+    // SAFETY: a buffer as large as the numbers, which live until it has them.
+    unsafe { device.CreateBuffer(&wanted, Some(&first), Some(&mut made)) }?;
+    made.ok_or_else(windows::core::Error::empty)
+}
+
+/// The letters on the card.
+fn glyphs(
+    device: &ID3D11Device,
+    glyphs: &Glyphs,
+) -> windows::core::Result<ID3D11ShaderResourceView> {
+    let none = windows::core::Error::empty;
+    let [width, height] = glyphs.size;
+    if width == 0 || height == 0 || glyphs.pixels.len() < width * height * 4 {
+        return Err(none());
+    }
+    let wanted = D3D11_TEXTURE2D_DESC {
+        Width: width as u32,
+        Height: height as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let first = D3D11_SUBRESOURCE_DATA {
+        pSysMem: glyphs.pixels.as_ptr().cast(),
+        SysMemPitch: width as u32 * 4,
+        SysMemSlicePitch: 0,
+    };
+    // SAFETY: a texture described in full, with bytes for all of its rows
+    // that live until it has them.
+    unsafe {
+        let mut texture = None;
+        device.CreateTexture2D(&wanted, Some(&first), Some(&mut texture))?;
+        let mut view = None;
+        device.CreateShaderResourceView(&texture.ok_or_else(none)?, None, Some(&mut view))?;
+        view.ok_or_else(none)
     }
 }
 
@@ -657,6 +992,8 @@ fn make(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use windows::{
         Win32::{
             Foundation::HMODULE,
@@ -854,6 +1191,8 @@ mod tests {
             compile(CORNERS, s!("vs_4_0")).expect("the program that places the corners");
             compile(&format!("{HEAD}{COLOURS}"), s!("ps_4_0"))
                 .expect("the program that makes the colours");
+            compile(OVER_CORNERS, s!("vs_4_0")).expect("the program that places what goes over");
+            compile(OVER_COLOURS, s!("ps_4_0")).expect("the program that colours it");
             compile(&format!("{HEAD}{FULL_COLOURS}"), s!("ps_4_0"))
                 .expect("the one for a colour for every pixel");
             let wrong = compile("float4 main() : SV_Target { return nothing; }", s!("ps_4_0"))
@@ -908,7 +1247,9 @@ mod tests {
         // the left and blue on the right down to the last row, and nothing
         // of the green padding.
         assert!(
-            straight.draw(&device, &source, 0, laid, (64, 48), false, false).expect("a drawing")
+            straight
+                .draw(&device, &source, 0, laid, (64, 48), false, false, None)
+                .expect("a drawing")
         );
         for y in [0, 31, 63] {
             let (left, right) =
@@ -924,7 +1265,9 @@ mod tests {
         let striped = stripes(&device);
         let tall = (64, 128, DXGI_FORMAT_NV12);
         assert!(
-            straight.draw(&device, &striped, 0, tall, (64, 64), true, false).expect("a drawing")
+            straight
+                .draw(&device, &striped, 0, tall, (64, 64), true, false, None)
+                .expect("a drawing")
         );
         for at in [(0, 0), (30, 31), (62, 63)] {
             let (even, odd) =
@@ -948,7 +1291,7 @@ mod tests {
             ] {
                 assert!(
                     straight
-                        .draw(&device, &deep, 0, laid, (64, 64), false, hdr)
+                        .draw(&device, &deep, 0, laid, (64, 64), false, hdr, None)
                         .expect("a drawing in ten bits")
                 );
                 assert_eq!(straight.drawn, if hdr { Drawn::Hdr } else { Drawn::Ten });
@@ -965,11 +1308,78 @@ mod tests {
             // And back to an ordinary one.
             assert!(
                 straight
-                    .draw(&device, &source, 0, (64, 64, DXGI_FORMAT_NV12), (64, 48), false, false)
+                    .draw(
+                        &device,
+                        &source,
+                        0,
+                        (64, 64, DXGI_FORMAT_NV12),
+                        (64, 48),
+                        false,
+                        false,
+                        None
+                    )
                     .expect("a drawing")
             );
             assert!(close_to(pixel(&device, &straight, (8, 8)), [255, 0, 0]));
         }
+
+        // What goes over a picture lets it through as far as it says, only
+        // where it is to be, and goes again without another picture.
+        let corner =
+            |x: f32, y: f32| Corner { at: [x, y], place: [0.5; 2], colour: [0, 128, 0, 128] };
+        let over = Arc::new(Overlay {
+            meshes: vec![crate::Mesh {
+                within: [0, 0, 64, 16],
+                corners: vec![
+                    corner(0.0, 0.0),
+                    corner(64.0, 0.0),
+                    corner(0.0, 32.0),
+                    corner(64.0, 32.0),
+                ],
+                triangles: vec![0, 1, 2, 2, 1, 3],
+            }],
+            glyphs: Arc::new(Glyphs { size: [1, 1], pixels: vec![255; 4] }),
+        });
+        for again in [false, true] {
+            if again {
+                assert!(straight.paint(&device, false, None).expect("a drawing"));
+                assert!(close_to(pixel(&device, &straight, (8, 8)), [255, 0, 0]));
+                assert!(straight.paint(&device, false, Some(&over)).expect("a drawing"));
+            } else {
+                assert!(
+                    straight
+                        .draw(&device, &source, 0, laid, (64, 48), false, false, Some(&over))
+                        .expect("a drawing")
+                );
+            }
+            let (under, beside) =
+                (pixel(&device, &straight, (8, 8)), pixel(&device, &straight, (8, 24)));
+            assert!(close_to(under, [127, 128, 0]), "{under:?}, again: {again}");
+            assert!(close_to(beside, [255, 0, 0]), "{beside:?}, again: {again}");
+            let right = pixel(&device, &straight, (56, 8));
+            assert!(close_to(right, [0, 128, 127]), "{right:?}, again: {again}");
+        }
+        straight.present().expect("the picture shown");
+        assert!(straight.show_again(None).expect("the picture shown without"));
+        assert!(straight.show_again(Some(&over)).expect("the picture shown with it"));
+
+        // The window says so through what it shares with the decoder, and
+        // never waits for a picture being drawn.
+        let front = crate::Front::default();
+        assert_eq!(front.put(Some(&over)), crate::Put::Refused, "nothing shows pictures yet");
+        let held = Arc::new(Mutex::new(straight));
+        front.shown_by(&held);
+        assert_eq!(front.put(None), crate::Put::Shown);
+        assert_eq!(front.put(Some(&over)), crate::Put::Shown);
+        let drawing = held.lock().expect("a picture being drawn");
+        assert_eq!(front.put(None), crate::Put::Busy);
+        assert!(front.over().is_none(), "the next picture is drawn without it");
+        drop(drawing);
+        let mut straight = Arc::try_unwrap(held)
+            .ok()
+            .and_then(|held| held.into_inner().ok())
+            .expect("what draws, back");
+        assert_eq!(front.put(None), crate::Put::Refused, "the decoder is gone");
 
         // A pane of another size is drawn on at that size.
         // SAFETY: the pane made above, made smaller.
@@ -978,7 +1388,9 @@ mod tests {
                 .expect("a smaller pane");
         }
         assert!(
-            straight.draw(&device, &source, 0, laid, (64, 48), false, false).expect("a drawing")
+            straight
+                .draw(&device, &source, 0, laid, (64, 48), false, false, None)
+                .expect("a drawing")
         );
         assert_eq!(straight.target.as_ref().map(|(_, size)| *size), Some((32, 20)));
         assert!(close_to(pixel(&device, &straight, (4, 19)), [255, 0, 0]));
@@ -989,13 +1401,13 @@ mod tests {
         // Pictures of another layout than the card's programs read are
         // turned down, and a pane that is gone has nothing drawn on it.
         let other = (64, 64, DXGI_FORMAT_R8G8B8A8_UNORM);
-        assert!(straight.draw(&device, &source, 0, other, (64, 48), false, false).is_err());
+        assert!(straight.draw(&device, &source, 0, other, (64, 48), false, false, None).is_err());
         // SAFETY: the two windows made above, closed once.
         unsafe {
             DestroyWindow(pane).expect("the pane closed");
             assert!(
                 !straight
-                    .draw(&device, &source, 0, laid, (64, 48), false, false)
+                    .draw(&device, &source, 0, laid, (64, 48), false, false, None)
                     .expect("no drawing")
             );
             DestroyWindow(around).expect("the window closed");
