@@ -138,6 +138,14 @@ if ($Step -eq "install") {
   $github = Start-Process python -ArgumentList "-m http.server $port --bind 127.0.0.1" -WorkingDirectory $served -PassThru -WindowStyle Hidden
 
   try {
+    # Leto asks a few seconds after it starts, and then not for a long while:
+    # the stand-in has to answer by then, and takes its time on a busy runner.
+    $answers = $false
+    $until = (Get-Date).AddSeconds(120)
+    while (-not $answers -and (Get-Date) -lt $until) {
+      try { $answers = (Invoke-WebRequest "$address/latest" -TimeoutSec 5).StatusCode -eq 200 } catch { Start-Sleep 1 }
+    }
+    Assert $answers "the stand-in for GitHub answers"
     Assert ((Invoke-Patiently "$folder\leto.exe" "--install-service --signed-in") -eq 0) "the service is set up again"
     # The host has the environment of the service, which has this one's.
     New-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Leto" -Name Environment -PropertyType MultiString -Value @("LETO_UPDATES=$address") -Force | Out-Null
