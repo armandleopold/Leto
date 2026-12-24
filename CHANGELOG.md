@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/armandleopold/Leto/compare/v1.0.2...v1.1.0) (2026-12-24)
+
+
+### Features
+
+* all of this PC in the settings, and no more Apollo beside it ([#195](https://github.com/armandleopold/Leto/issues/195)) ([5812dc8](https://github.com/armandleopold/Leto/commit/5812dc855420b4ec61e834b54329b9de81f883ea))
+
 ## [1.0.2](https://github.com/armandleopold/Leto/compare/v1.0.1...v1.0.2) (2026-12-24)
 
 
