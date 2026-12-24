@@ -9,7 +9,8 @@
 //! mouse moved for a device, and the service of Windows that shares it
 //! before anyone signs in, and a screen made for it when it has none.
 //! Whether apps are to be light or dark, and the private keys kept so that
-//! only the person signed in opens them. On Android, the clipboard.
+//! only the person signed in opens them. Which graphics cards come with an
+//! OpenGL driver. On Android, the clipboard.
 //!
 //! Only Windows is asked for the rest for now. Elsewhere these find nothing, and a stream
 //! gets the keys its window gets.
@@ -48,6 +49,7 @@ pub mod keyboard;
 pub mod link;
 pub mod look;
 pub mod networks;
+pub mod opengl;
 #[cfg(target_os = "android")]
 pub mod opus;
 pub mod orientation;

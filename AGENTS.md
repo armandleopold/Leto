@@ -275,7 +275,9 @@ path of a picture instead, that picture is what the app's camera sees while
 it looks for a QR code.
 
 The window draws with OpenGL, and through wgpu (Direct3D 12 or Vulkan) where
-OpenGL cannot open it, as in a virtual machine with no 3D. To try the
+OpenGL cannot open it, as in a virtual machine with no 3D. On Windows, wgpu
+comes first where no graphics card declares an OpenGL driver, as on a
+Qualcomm Adreno; the log says why a way was chosen. To try the
 second way on a computer that has OpenGL, set `LETO_RENDERER=wgpu` in the
 app's environment; under Xvfb, `MESA_GL_VERSION_OVERRIDE=1.1
 MESA_GLES_VERSION_OVERRIDE=1.0` has OpenGL fail as it does there, and adding
