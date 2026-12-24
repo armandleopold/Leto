@@ -84,6 +84,9 @@ pub enum Ask {
     /// Streams have to be encrypted whole, or no longer: see
     /// `Host::require_encryption`.
     RequireEncryption { required: bool },
+    /// The stream of a device that does nothing ends after so many seconds,
+    /// or never with 0: see `Host::end_idle_after`.
+    EndIdleAfter { seconds: u32 },
 }
 
 /// `apps::Cover`, with its picture in base64.
@@ -144,6 +147,9 @@ impl fmt::Debug for Ask {
             Self::RequireEncryption { required } => {
                 formatter.debug_struct("RequireEncryption").field("required", required).finish()
             }
+            Self::EndIdleAfter { seconds } => {
+                formatter.debug_struct("EndIdleAfter").field("seconds", seconds).finish()
+            }
         }
     }
 }
@@ -158,7 +164,7 @@ pub enum Status {
     /// the person.
     Failed { why: String },
     /// Streaming this PC.
-    Running(Running),
+    Running(Box<Running>),
 }
 
 /// A host that streams this PC, as the app shows it.
@@ -199,6 +205,11 @@ pub struct Running {
     /// a host of an earlier version, which refuses none.
     #[serde(default)]
     pub requires_encryption: Option<bool>,
+    /// After how many seconds the stream of a device that does nothing
+    /// ends, 0 for never. `None` from a host of an earlier version, which
+    /// ends none.
+    #[serde(default)]
+    pub ends_idle_after: Option<u32>,
 }
 
 /// Where devices do not reach a host.
@@ -245,6 +256,10 @@ impl Running {
             })),
             unreached: None,
             requires_encryption: Some(host.requires_encryption()),
+            ends_idle_after: Some(
+                host.ends_idle_after()
+                    .map_or(0, |limit| u32::try_from(limit.as_secs()).unwrap_or(u32::MAX)),
+            ),
         }
     }
 }
@@ -351,7 +366,7 @@ impl Served {
             (Ask::Status, Some(shared)) => {
                 let public = self.public().clone();
                 let unreached = (!public.is_empty()).then(|| Box::new(Unreached { public }));
-                to_line(&Status::Running(Running { unreached, ..Running::of(&shared) }))
+                to_line(&Status::Running(Box::new(Running { unreached, ..Running::of(&shared) })))
             }
             (Ask::Status, None) => {
                 let status = match &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
@@ -377,6 +392,11 @@ impl Served {
             }
             (Ask::RequireEncryption { required }, Some(shared)) => {
                 shared.host().require_encryption(required);
+                done(true)
+            }
+            (Ask::EndIdleAfter { seconds }, Some(shared)) => {
+                let limit = (seconds > 0).then(|| Duration::from_secs(seconds.into()));
+                shared.host().end_idle_after(limit);
                 done(true)
             }
             (Ask::Invite, Some(shared)) => to_line(&match shared.invite() {
@@ -587,6 +607,17 @@ impl Link {
         Ok(self.ask::<Done>(&Ask::RequireEncryption { required })?.done)
     }
 
+    /// Has the host end the stream of a device that does nothing for so many
+    /// seconds, or never with 0. Only for a host that says when it does
+    /// ([`Running::ends_idle_after`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Link::status`].
+    pub fn end_idle_after(&self, seconds: u32) -> io::Result<bool> {
+        Ok(self.ask::<Done>(&Ask::EndIdleAfter { seconds })?.done)
+    }
+
     /// Lets one device pair by the QR code that holds the answer.
     ///
     /// # Errors
@@ -712,13 +743,14 @@ mod tests {
             Ask::AppCover { id: 7 },
             Ask::MakePrivate { id: "{12}".to_owned() },
             Ask::RequireEncryption { required: true },
+            Ask::EndIdleAfter { seconds: 7200 },
         ];
         for ask in asks {
             let line = to_line(&ask);
             assert!(line.ends_with('\n') && !line.trim_end().contains('\n'));
             assert_eq!(serde_json::from_str::<Ask>(&line).expect("read back"), ask);
         }
-        let running = Status::Running(Running {
+        let running = Status::Running(Box::new(Running {
             id: "id".to_owned(),
             name: "Bureau (Leto)".to_owned(),
             port: 48_089,
@@ -760,7 +792,8 @@ mod tests {
                 public: vec![PublicNetwork { id: "{12}".to_owned(), name: "Livebox".to_owned() }],
             })),
             requires_encryption: Some(true),
-        });
+            ends_idle_after: Some(7200),
+        }));
         for status in [Status::Starting, Status::Failed { why: "No screen.".to_owned() }, running] {
             assert_eq!(serde_json::from_str::<Status>(&to_line(&status)).expect("read"), status);
         }

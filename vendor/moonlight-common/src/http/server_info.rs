@@ -174,6 +174,12 @@ pub struct ServerInfoResponse {
     /// that launches with `letoFullColour=1`
     /// (`<LetoFullColour>1</LetoFullColour>`).
     pub leto_full_colour: bool,
+    /// Leto Extension
+    ///
+    /// Leto's own host has just ended the stream of the client that asks,
+    /// which had done nothing for as long as the owner of the PC allows
+    /// (`<LetoIdle>1</LetoIdle>`).
+    pub leto_idle: bool,
     pub foundation_app_list_etag: Option<String>,
 }
 
@@ -321,6 +327,11 @@ impl TextResponse for ServerInfoResponse {
         // <LetoFullColour> (Leto Extension)
         if self.leto_full_colour {
             body_writer.write_str("<LetoFullColour>1</LetoFullColour>")?;
+        }
+
+        // <LetoIdle> (Leto Extension)
+        if self.leto_idle {
+            body_writer.write_str("<LetoIdle>1</LetoIdle>")?;
         }
 
         // close root
@@ -479,6 +490,9 @@ impl FromStr for ServerInfoResponse {
             leto_full_colour: root
                 .children()
                 .any(|child| child.has_tag_name("LetoFullColour") && child.text() == Some("1")),
+            leto_idle: root
+                .children()
+                .any(|child| child.has_tag_name("LetoIdle") && child.text() == Some("1")),
         })
     }
 }

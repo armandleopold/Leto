@@ -831,6 +831,14 @@ impl State {
                     StreamEnd::AppClosed => {
                         Notice { text: format!("{app} was closed on the PC."), problem: false }
                     }
+                    StreamEnd::Idle => Notice {
+                        text: format!(
+                            "{} ended the stream: nothing was done here, and it played no \
+                             sound, for a while.",
+                            host.name
+                        ),
+                        problem: false,
+                    },
                     StreamEnd::ConnectionLost => Notice {
                         text: format!("The connection to {} was lost.", host.name),
                         problem: true,
@@ -1574,6 +1582,12 @@ mod tests {
         let salon = host("Salon", true, Reachability::Online);
         for (why, text, problem) in [
             (StreamEnd::AppClosed, "Steam was closed on the PC.", false),
+            (
+                StreamEnd::Idle,
+                "Salon ended the stream: nothing was done here, and it played no sound, for a \
+                 while.",
+                false,
+            ),
             (StreamEnd::ConnectionLost, "The connection to Salon was lost.", true),
             (StreamEnd::HostError(0x8003_0023), "Salon ended the stream (error 0x80030023).", true),
         ] {

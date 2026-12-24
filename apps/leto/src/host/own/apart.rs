@@ -66,6 +66,7 @@ enum Order {
     AppCover { id: u32, told: Sender<Option<Vec<u8>>> },
     MakePrivate { id: String },
     RequireEncryption { required: bool },
+    EndIdleAfter { seconds: u32 },
 }
 
 /// The host apart from the app, as the app sees it.
@@ -109,7 +110,7 @@ impl Apart {
     /// The host, while it streams this PC.
     pub fn now(&self) -> Option<Running> {
         match self.seen() {
-            Seen::Status(Status::Running(running)) => Some(running),
+            Seen::Status(Status::Running(running)) => Some(*running),
             _ => None,
         }
     }
@@ -163,6 +164,11 @@ impl Apart {
     /// Has the host refuse the streams that are not encrypted whole.
     pub fn require_encryption(&self, required: bool) {
         self.order(Order::RequireEncryption { required });
+    }
+
+    /// Has the host end the stream of a device that does nothing.
+    pub fn end_idle_after(&self, seconds: u32) {
+        self.order(Order::EndIdleAfter { seconds });
     }
 
     /// Asks for the QR code a device pairs by, and hands it to `told`.
@@ -273,6 +279,7 @@ fn hand(link: &Link, order: Order) {
         }
         Order::MakePrivate { id } => link.make_private(&id).map(drop),
         Order::RequireEncryption { required } => link.require_encryption(required).map(drop),
+        Order::EndIdleAfter { seconds } => link.end_idle_after(seconds).map(drop),
         Order::Withdraw => link.withdraw_invitation(),
         // Whoever waits is told by its silence when the host did not answer.
         Order::PutApp { edit, told } => link.put_app(edit).map(|put| drop(told.send(put))),

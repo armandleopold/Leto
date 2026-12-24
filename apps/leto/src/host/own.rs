@@ -59,7 +59,7 @@ use crate::{
     ui::{
         icons,
         pcs::{Client, Opened},
-        settings::{SWITCH_WIDTH, row},
+        settings::{LIST_WIDTH, SWITCH_WIDTH, row},
         widgets,
     },
 };
@@ -139,6 +139,22 @@ enum Place {
     Apart,
 }
 
+/// After how long the stream of a device that does nothing ends, as the
+/// advanced settings offer it: in seconds, 0 for never.
+const IDLE_CHOICES: [u32; 10] =
+    [0, 60, 5 * 60, 10 * 60, 30 * 60, 2 * 3600, 4 * 3600, 8 * 3600, 12 * 3600, 24 * 3600];
+
+/// Such a time in words.
+fn idle_name(seconds: u32) -> String {
+    let (count, unit) = match seconds {
+        0 => return "Never".to_owned(),
+        hours if hours % 3600 == 0 => (hours / 3600, "hour"),
+        minutes if minutes % 60 == 0 => (minutes / 60, "minute"),
+        _ => (seconds, "second"),
+    };
+    format!("After {count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
 /// The host that streams this PC, in the app or apart from it.
 enum Hosting<'a> {
     Here(&'a Shared),
@@ -206,6 +222,18 @@ impl Hosting<'_> {
         match self {
             Self::Here(shared) => shared.host().require_encryption(required),
             Self::Apart(apart) => apart.require_encryption(required),
+        }
+    }
+
+    /// Ends the stream of a device that does nothing for so many seconds, or
+    /// never with 0.
+    fn end_idle_after(&self, seconds: u32) {
+        match self {
+            Self::Here(shared) => {
+                let limit = (seconds > 0).then(|| Duration::from_secs(seconds.into()));
+                shared.host().end_idle_after(limit);
+            }
+            Self::Apart(apart) => apart.end_idle_after(seconds),
         }
     }
 
@@ -720,6 +748,27 @@ impl Own {
         let Some(hosting) = hosting(&self.state) else { return };
         let Some(now) = hosting.now() else { return };
         card(ui, "This PC, streamed by Leto itself", |ui| {
+            if let Some(before) = now.ends_idle_after {
+                let mut after = before;
+                let about = "Ends the stream of a device whose keyboard, mouse and gamepads are \
+                             not used for this long. A film or music that plays on this PC keeps \
+                             the stream. What runs here stays open.";
+                row(ui, "End an idle stream", about, LIST_WIDTH, |ui| {
+                    egui::ComboBox::from_id_salt("end an idle stream")
+                        .width(LIST_WIDTH)
+                        // Most of them at once, where the window has room.
+                        .height(600.0)
+                        .selected_text(idle_name(before))
+                        .show_ui(ui, |ui| {
+                            for choice in IDLE_CHOICES {
+                                ui.selectable_value(&mut after, choice, idle_name(choice));
+                            }
+                        });
+                });
+                if after != before {
+                    hosting.end_idle_after(after);
+                }
+            }
             let Some(before) = now.requires_encryption else {
                 ui.add(
                     egui::Label::new(widgets::dim(
@@ -1625,6 +1674,14 @@ mod tests {
     use egui::Modifiers;
 
     use super::*;
+
+    #[test]
+    fn the_times_an_idle_stream_may_last_are_said_in_words() {
+        let said = IDLE_CHOICES.map(idle_name);
+        assert_eq!(said[..3], ["Never", "After 1 minute", "After 5 minutes"]);
+        assert_eq!(said[5..], [2, 4, 8, 12, 24].map(|hours| format!("After {hours} hours")));
+        assert_eq!(idle_name(3600), "After 1 hour");
+    }
 
     fn asking(number: u64) -> Asking {
         Asking { number, name: "Pixel".to_owned(), address: None }

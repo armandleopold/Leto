@@ -757,6 +757,10 @@ pub enum StartStep {
 pub enum StreamEnd {
     /// The app closed on the PC.
     AppClosed,
+    /// Nobody touched this device, and the PC played nothing, for as long as
+    /// its owner allows.
+    /// The app may still be running.
+    Idle,
     /// The stream broke. The app may still be running.
     ConnectionLost,
     /// The PC ended the stream with this error code.

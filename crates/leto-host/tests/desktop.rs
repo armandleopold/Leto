@@ -33,10 +33,11 @@ use leto_host::{
     desktop::{self, Controlled, DESKTOP, Shared, Sharing},
     rights::{AT_FIRST, EVERY_RIGHT},
     server::{
-        Card, Controls, Host, Outcome, Screen, Tune, permission,
+        Card, Controls, Host, Outcome, Packets, Screen, Sound, SoundAsked, Tune, permission,
         source::{Asked, Picture, Pictures, Watching},
     },
 };
+use leto_media::SoundEncoder;
 
 /// What the devices did, as the keyboard and the mouse of the PC would have
 /// been told, by which stream, and the streams that let it all go.
@@ -101,6 +102,16 @@ fn share(folder: &Folder, port: u16) -> Shared {
 }
 
 fn share_with<C: Controls + 'static>(folder: &Folder, port: u16, controls: &Arc<C>) -> Shared {
+    share_playing(folder, port, controls, Arc::new(Tune))
+}
+
+/// A PC that plays `sound`.
+fn share_playing<C: Controls + 'static>(
+    folder: &Folder,
+    port: u16,
+    controls: &Arc<C>,
+    sound: Arc<dyn Sound>,
+) -> Shared {
     let sharing = Sharing {
         name: "Bureau".to_owned(),
         port,
@@ -117,7 +128,7 @@ fn share_with<C: Controls + 'static>(folder: &Folder, port: u16, controls: &Arc<
             &sharing,
             Codecs::of(Codec::H264),
             Arc::new(Card),
-            Arc::new(Tune),
+            Arc::clone(&sound),
             Some(Arc::clone(controls) as Arc<dyn Controls>),
         ) {
             Ok(shared) => return shared,
@@ -850,6 +861,91 @@ fn the_owner_ends_the_stream_of_one_device_and_the_others_go_on() {
     assert!(host.allow_device(&host.devices()[1].key, watching, false));
     second.ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
     first.plays(5);
+}
+
+/// A PC that plays nothing, and says so in packets like any other.
+#[derive(Debug)]
+struct Silence;
+
+struct Silent {
+    encoder: SoundEncoder,
+    moment: Vec<f32>,
+}
+
+impl Sound for Silence {
+    fn open(&self, asked: SoundAsked) -> Option<Box<dyn Packets>> {
+        let moment = vec![0.0; SoundEncoder::SAMPLES * asked.coding.layout.channels()];
+        Some(Box::new(Silent { encoder: SoundEncoder::new(asked.coding).ok()?, moment }))
+    }
+}
+
+impl Packets for Silent {
+    fn next(&mut self) -> Option<&[u8]> {
+        thread::sleep(Duration::from_millis(5));
+        self.encoder.encode(&self.moment).ok()
+    }
+
+    fn loudest(&self) -> f32 {
+        self.encoder.loudest()
+    }
+}
+
+#[test]
+fn a_film_nobody_touches_keeps_its_stream() {
+    // The melody of the test card stands for the film.
+    let (kept, settings) = (Folder::new("cinema"), Folder::new("couch"));
+    let shared = share(&kept, free_port());
+    let host = shared.host();
+    // Longer than a sound goes on before it counts.
+    host.end_idle_after(Some(Duration::from_secs(5)));
+    let client = Client::open(&settings.0).unwrap();
+    let id = pair(&client, host).id;
+    let watcher = Watcher::new(&client, &id, small());
+    let ended = watcher.ended.recv_timeout(Duration::from_secs(10)).ok();
+    assert_eq!(ended, None, "the stream ended during the film");
+    watcher.plays(3);
+}
+
+#[test]
+fn the_stream_of_a_device_nobody_touches_ends_and_the_app_stays_open() {
+    let (kept, one, two) = (Folder::new("idle"), Folder::new("asleep"), Folder::new("awake"));
+    let shared = share_playing(&kept, free_port(), &Arc::new(Told::default()), Arc::new(Silence));
+    let host = shared.host();
+    let asleep = Client::open(&one.0).unwrap();
+    let awake = Client::open(&two.0).unwrap();
+    let id = pair(&asleep, host).id;
+    pair(&awake, host);
+    let first = Watcher::new(&asleep, &id, small());
+    let second = Watcher::new(&awake, &id, small());
+    first.plays(3);
+    second.plays(3);
+
+    // Never, until the owner says when.
+    assert_eq!(host.ends_idle_after(), None);
+    let move_mouse = || second.session.send(Input::MouseMove { dx: 1, dy: 0 }).unwrap();
+    move_mouse();
+    host.end_idle_after(Some(Duration::from_secs(3)));
+    let start = Instant::now();
+    let why = loop {
+        if let Ok(why) = first.ended.try_recv() {
+            break why;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "the stream went on");
+        move_mouse();
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(why, Ended::Idle);
+    assert_eq!(second.ended.try_recv().ok(), None, "the mouse of this one moved");
+    assert!(host.running_app().is_some());
+
+    // Nobody touches the last one either: the app stays open, and the person
+    // finds it again.
+    let why = second.ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    assert_eq!(why, Ended::Idle);
+    assert!(host.running_app().is_some());
+    host.end_idle_after(None);
+    let first = Watcher::new(&asleep, &id, small());
+    first.plays(3);
 }
 
 #[test]

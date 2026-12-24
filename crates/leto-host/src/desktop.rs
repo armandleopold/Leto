@@ -213,6 +213,10 @@ impl Packets for Listened {
     fn next(&mut self) -> Option<&[u8]> {
         self.0.wait()
     }
+
+    fn loudest(&self) -> f32 {
+        self.0.loudest()
+    }
 }
 
 /// The keyboard and the mouse of this PC, in the hands of the devices that

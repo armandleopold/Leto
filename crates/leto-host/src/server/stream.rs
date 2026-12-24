@@ -298,6 +298,10 @@ pub(crate) struct Inner {
     heard: Mutex<VecDeque<f32>>,
     /// Everything the client did with keyboard, mouse and gamepads, in order.
     inputs: Mutex<Vec<Input>>,
+    /// When someone last touched the keyboard, the mouse or a gamepad of
+    /// the client, or the PC played something for them. When the stream was
+    /// asked for, before that.
+    used: Mutex<Instant>,
     /// What of it the test card shows.
     hands: Mutex<Hands>,
 }
@@ -360,6 +364,7 @@ impl Session {
             microphone_packets: AtomicU64::new(0),
             heard: Mutex::new(VecDeque::new()),
             inputs: Mutex::new(Vec::new()),
+            used: Mutex::new(Instant::now()),
             hands: Mutex::new(Hands::default()),
         });
 
@@ -426,6 +431,12 @@ impl Session {
     /// 48 kHz, the last ten seconds at most.
     pub fn heard(&self) -> Vec<f32> {
         lock(&self.inner.heard).iter().copied().collect()
+    }
+
+    /// How long nobody has touched the keyboard, the mouse or a gamepad of
+    /// the client, with nothing for them to listen to either.
+    pub fn unused_for(&self) -> Duration {
+        lock(&self.inner.used).elapsed()
     }
 
     /// What the client did with keyboard, mouse and gamepads so far.
@@ -959,9 +970,14 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                         inner.keyframes_requested.fetch_add(1, Ordering::SeqCst);
                     } else if let ControlPacket::LetoPace { kbps, spread } = packet {
                         inner.steer(kbps, spread);
-                    } else if let Some(input) = understood(&packet)
-                        && rights & needed_for(&input) != 0
-                    {
+                    } else if let Some(input) = understood(&packet) {
+                        // Someone is there, whatever the device may do.
+                        if by_hand(&input) {
+                            *lock(&inner.used) = Instant::now();
+                        }
+                        if rights & needed_for(&input) == 0 {
+                            continue;
+                        }
                         lock(&inner.hands).follow(input, negotiated.width, negotiated.height);
                         match &inner.launch.controls {
                             Some(controls) => controls.take(inner.launch.number, input),
@@ -1028,6 +1044,31 @@ impl Drop for LetGo<'_> {
         if let Some(controls) = &self.0.controls {
             controls.let_go(self.0.number);
         }
+    }
+}
+
+/// How far a stick or a trigger goes before a hand is on it: one that is let
+/// go rarely rests at zero, and a worn one moves by itself.
+const HAND_MOVES: f32 = 0.25;
+
+/// Whether `input` says that someone is there. A gamepad that is plugged in,
+/// or that trembles at rest, says nothing.
+fn by_hand(input: &Input) -> bool {
+    match input {
+        Input::Key { .. }
+        | Input::MouseMove { .. }
+        | Input::MousePosition { .. }
+        | Input::MouseButton { .. }
+        | Input::Scroll { .. } => true,
+        Input::Gamepad { state, .. } => {
+            let [left_x, left_y] = state.left_stick;
+            let [right_x, right_y] = state.right_stick;
+            state.buttons != GamepadButtons::NONE
+                || [left_x, left_y, right_x, right_y, state.left_trigger, state.right_trigger]
+                    .iter()
+                    .any(|moved| moved.abs() > HAND_MOVES)
+        }
+        Input::GamepadArrived { .. } | Input::GamepadLeft { .. } => false,
     }
 }
 
@@ -1306,6 +1347,38 @@ fn send_spread(
     }
 }
 
+/// The quietest sound that counts as one, of 1: about -54 dB. Under it is
+/// the noise of a sound card that plays nothing.
+const QUIET: f32 = 0.002;
+/// How long a sound goes on before someone may be listening to it. The chime
+/// of a message is shorter, and would keep a stream for ever.
+const LISTENED_FROM: Duration = Duration::from_secs(3);
+/// The longest silence inside one sound, as between two sentences.
+const BREATH: Duration = Duration::from_secs(2);
+
+/// Tells a film or music from the noises a PC makes by itself.
+#[derive(Default)]
+struct Listening {
+    /// When the sound that plays began, and when it was last loud enough.
+    plays: Option<(Instant, Instant)>,
+}
+
+impl Listening {
+    /// The packet of `now` gets as loud as `loudest`. Says whether it is part
+    /// of something one may listen to.
+    fn goes_on(&mut self, loudest: f32, now: Instant) -> bool {
+        if loudest <= QUIET {
+            return false;
+        }
+        let began = match self.plays {
+            Some((began, last)) if now.saturating_duration_since(last) <= BREATH => began,
+            _ => now,
+        };
+        self.plays = Some((began, now));
+        now.saturating_duration_since(began) >= LISTENED_FROM
+    }
+}
+
 fn serve_audio(inner: &Inner, negotiated: Negotiated) {
     let socket = &inner.sockets.audio;
     let Some(client) = wait_for_client(inner, &inner.sound_to) else { return };
@@ -1332,6 +1405,7 @@ fn serve_audio(inner: &Inner, negotiated: Negotiated) {
     );
 
     let mut number: u32 = 0;
+    let mut tune = Listening::default();
     while !inner.stop.load(Ordering::SeqCst) {
         if let Some(packet) = sound.next()
             && packet.len() == packet_bytes
@@ -1341,6 +1415,11 @@ fn serve_audio(inner: &Inner, negotiated: Negotiated) {
                 send(socket, &packet, client);
             }
             inner.audio_packets_sent.fetch_add(1, Ordering::SeqCst);
+            let now = Instant::now();
+            if tune.goes_on(sound.loudest(), now) {
+                // A film is watched with no hand on the mouse.
+                *lock(&inner.used) = now;
+            }
         }
         number = number.wrapping_add(1);
     }
@@ -1548,6 +1627,46 @@ mod tests {
 
     // The numbers of Sunshine and Apollo, worked out by hand from their
     // `rtsp.cpp`: 20000 / 1.25 = 16000, less 192 for the sound, less 500.
+    #[test]
+    fn a_film_is_listened_to_and_a_chime_is_not() {
+        let start = Instant::now();
+        // What counts of a sound as loud as `volume` says at each tenth of a
+        // second, for so many seconds.
+        let counts = |seconds: u32, volume: &dyn Fn(u32) -> f32| {
+            let mut listening = Listening::default();
+            (0..seconds * 10)
+                .filter(|tenth| {
+                    listening.goes_on(volume(*tenth), start + Duration::from_millis(100) * *tenth)
+                })
+                .count()
+        };
+        assert_eq!(counts(10, &|_| 0.1), 70, "all but the first three seconds");
+        assert_eq!(counts(10, &|_| 0.0), 0);
+        assert_eq!(counts(10, &|_| 0.000_3), 0, "the noise of a sound card");
+        // A sentence of one second, then a breath as long.
+        assert_eq!(counts(10, &|tenth| if tenth % 20 < 10 { 0.1 } else { 0.0 }), 30);
+        // A chime of a second and a half, every ten seconds.
+        assert_eq!(counts(60, &|tenth| if tenth % 100 < 15 { 0.5 } else { 0.0 }), 0);
+    }
+
+    #[test]
+    fn a_gamepad_at_rest_is_in_nobody_s_hands() {
+        let rest = GamepadState {
+            buttons: GamepadButtons::NONE,
+            left_trigger: 0.0,
+            right_trigger: 0.0,
+            left_stick: [0.08, -0.12],
+            right_stick: [0.0, 0.0],
+        };
+        let held = |state| by_hand(&Input::Gamepad { number: 0, state });
+        assert!(!held(rest));
+        assert!(!by_hand(&Input::GamepadArrived { number: 0, kind: GamepadKind::Xbox }));
+        assert!(held(GamepadState { buttons: GamepadButtons::A, ..rest }));
+        assert!(held(GamepadState { left_stick: [0.0, -0.6], ..rest }));
+        assert!(held(GamepadState { right_trigger: 1.0, ..rest }));
+        assert!(by_hand(&Input::MouseMove { dx: 1, dy: 0 }));
+    }
+
     #[test]
     fn the_pictures_get_their_share_of_what_a_device_configured() {
         assert_eq!(encoded_kbps(20_000, SoundCoding::STEREO), 15_308);

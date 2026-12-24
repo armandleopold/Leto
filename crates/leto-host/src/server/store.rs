@@ -132,6 +132,14 @@ struct State {
     /// See [`super::Host::require_encryption`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     requires_encryption: bool,
+    /// See [`super::Host::end_idle_after`], in seconds. 0 for never.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    ends_idle_after: u64,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "as serde calls it")]
+const fn is_zero(seconds: &u64) -> bool {
+    *seconds == 0
 }
 
 /// A paired device, as `host.json` holds it.
@@ -181,6 +189,8 @@ pub(crate) struct Kept {
     pub id: String,
     pub devices: Vec<Paired>,
     pub requires_encryption: bool,
+    /// In seconds, 0 for never.
+    pub ends_idle_after: u64,
 }
 
 impl Store {
@@ -214,7 +224,7 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => State::default(),
             Err(error) => return Err(error),
         };
-        let State { id, devices, requires_encryption } = state;
+        let State { id, devices, requires_encryption, ends_idle_after } = state;
         // Never the text of a file in an error: one of them is a key.
         let unreadable = |name: &str| io::Error::other(format!("{name} is not a PEM file"));
         Ok(Some(Kept {
@@ -222,6 +232,7 @@ impl Store {
             key: pem::parse(key).map_err(|_| unreadable(KEY))?,
             id,
             requires_encryption,
+            ends_idle_after,
             devices: devices
                 .into_iter()
                 .filter_map(|device| {
@@ -246,12 +257,14 @@ impl Store {
     }
 
     /// Keeps the id, the paired devices and what is required of their
-    /// streams, whenever they change.
+    /// streams, whenever they change. A device that does nothing is let go
+    /// after `ends_idle_after` seconds, or never with 0.
     pub fn keep_devices(
         &self,
         id: &str,
         devices: &[Paired],
         requires_encryption: bool,
+        ends_idle_after: u64,
     ) -> io::Result<()> {
         let state = State {
             id: id.to_owned(),
@@ -267,6 +280,7 @@ impl Store {
                 })
                 .collect(),
             requires_encryption,
+            ends_idle_after,
         };
         let text = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
         fs::create_dir_all(&self.folder)?;
@@ -366,10 +380,11 @@ mod tests {
             // What its owner lets it do: watch, and nothing else.
             Paired { certificate: vec![9], name: String::new(), rights: 3 << 24 },
         ];
-        store.keep_devices("an id", &devices, true).expect("the devices are kept");
+        store.keep_devices("an id", &devices, true, 7200).expect("the devices are kept");
         let kept = store.load().expect("the folder reads").expect("a host was here");
         assert_eq!(kept.id, "an id");
         assert!(kept.requires_encryption);
+        assert_eq!(kept.ends_idle_after, 7200);
         assert_eq!(kept.devices, devices);
         let _ = fs::remove_dir_all(&folder);
     }
@@ -386,7 +401,7 @@ mod tests {
         store.keep_identity(&certificate, &key).expect("the identity is kept");
         let devices =
             [Paired { certificate: vec![7, 8], name: "Salon".to_owned(), rights: EVERY_RIGHT }];
-        store.keep_devices("an id", &devices, true).expect("the devices are kept");
+        store.keep_devices("an id", &devices, true, 7200).expect("the devices are kept");
         // What another host left there goes.
         fs::create_dir_all(&to).expect("made");
         fs::write(to.join(KEY), "another key").expect("written");
@@ -502,6 +517,7 @@ mod tests {
         let same = Paired { certificate: vec![7, 8], name: String::new(), rights: EVERY_RIGHT };
         assert_eq!(kept.devices, [same]);
         assert!(!kept.requires_encryption, "off until its owner turns it on");
+        assert_eq!(kept.ends_idle_after, 0, "never until its owner says when");
 
         // Nor before each had its rights: it keeps doing what it did.
         let named = serde_json::json!({ "certificate": device, "name": "Salon" });

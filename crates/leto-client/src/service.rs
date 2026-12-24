@@ -1113,6 +1113,7 @@ fn ended<S: Shell>(stream: &Arc<Stream<S>>, reason: Ended) {
     let wanted = lock(&stream.watching).wanted == Some(attempt);
     let why = match reason {
         Ended::ByHost => StreamEnd::AppClosed,
+        Ended::Idle => StreamEnd::Idle,
         Ended::ConnectionLost => StreamEnd::ConnectionLost,
         Ended::HostError(code) => StreamEnd::HostError(code),
     };

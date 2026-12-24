@@ -524,6 +524,10 @@ impl Packets for Melody {
         });
         self.encode()
     }
+
+    fn loudest(&self) -> f32 {
+        self.encoder.loudest()
+    }
 }
 
 impl Melody {
