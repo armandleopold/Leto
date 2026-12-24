@@ -958,16 +958,17 @@ mod trial {
     }
 
     fn quality(shown: &Planes, asked: &[u8]) -> f64 {
-        let rgba = shown;
-        let mut picture = crate::Picture::default();
-        assert!(rgba.to_rgba(&mut picture));
-        // Grey pixels all through: brightness is found again from green.
-        let mut wrong = 0f64;
-        for (pixel, asked) in picture.rgba.chunks_exact(4).zip(asked) {
-            let expected = (f64::from(*asked) - 16.0) * 255.0 / 219.0;
-            wrong += (f64::from(pixel[1]) - expected.clamp(0.0, 255.0)).powi(2);
+        if shown.luma.is_empty() {
+            return 0.0;
         }
-        10.0 * (255.0f64.powi(2) / (wrong / (W * H) as f64)).log10()
+        let mut wrong = 0f64;
+        for y in 0..H {
+            for x in 0..W {
+                let found = f64::from(shown.luma[y * shown.stride + x]);
+                wrong += (found - f64::from(asked[y * W + x])).powi(2);
+            }
+        }
+        10.0 * (255.0f64.powi(2) / (wrong / (W * H) as f64).max(0.01)).log10()
     }
 
     fn run(name: &str, kbps: u32, slower: i64, settings: &[(GUID, u32)]) {
@@ -1022,10 +1023,10 @@ mod trial {
             if [0, 1, 5, 19, 20, 25, 40, 59, 60, 61, 65, 70, 80, 99, 100, 101, 105, 110, 149]
                 .contains(&number)
             {
-                println!("   {number:3}: {size:7} bytes, {:.1} dB", quality(&planes, &asked));
+                print!(" | {number}: {size} {:.1}", quality(&planes, &asked));
             }
         }
-        println!("   {bytes} bytes, {:.1} ms each, {slowest:.1} at most, {held} held", took / 150.0);
+        println!("\n   {bytes} bytes, {:.1} ms each, {slowest:.1} at most, {held} held", took / 150.0);
     }
 
     #[test]
