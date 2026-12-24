@@ -9,6 +9,7 @@
 
 use std::{
     fs,
+    net::{TcpListener, UdpSocket},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -57,16 +58,35 @@ impl Drop for Folder {
     }
 }
 
-/// An Apollo, with any port that has the one thirteen above it free.
-fn apollo() -> FakeHost {
-    loop {
-        let host =
-            FakeHost::start_with(Options { camera: None, microphone: false, ..Options::default() });
-        let above = host.port().checked_add(13);
-        if above.is_some_and(|port| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()) {
-            return host;
+/// A port with the one thirteen above it free, for the companion, in both of
+/// the ways it listens there. Below those the system hands out by itself: the
+/// sockets of the hosts and the clients of these tests take those, and one
+/// could sit on the companion's before it starts. See `desktop.rs`.
+fn free_port() -> u16 {
+    static NEXT: Mutex<u16> = Mutex::new(18_000);
+    let mut next = NEXT.lock().unwrap();
+    while *next < 20_000 {
+        let port = *next;
+        *next += 32;
+        let above = ("127.0.0.1", port + 13);
+        if TcpListener::bind(("127.0.0.1", port)).is_ok()
+            && TcpListener::bind(above).is_ok()
+            && UdpSocket::bind(above).is_ok()
+        {
+            return port;
         }
     }
+    panic!("no room for an Apollo and its companion");
+}
+
+/// An Apollo, with room for a companion beside it.
+fn apollo() -> FakeHost {
+    FakeHost::start_with(Options {
+        port: free_port(),
+        camera: None,
+        microphone: false,
+        ..Options::default()
+    })
 }
 
 fn pair(client: &Client, host: &FakeHost) -> HostSummary {
@@ -82,8 +102,8 @@ fn companion(host: &FakeHost, folder: &Folder, permissions: Option<u32>) -> Comp
     host.write_apollo_folder(&folder.0, permissions).unwrap();
     assert_eq!(Apollo::read(&folder.0).unwrap().port(), host.port());
     let options = CompanionOptions { interface: "127.0.0.1".to_owned(), largest: (1280, 720) };
-    // The port `apollo()` found free may have gone to a test running beside
-    // this one in the meantime: it gives it back when it ends.
+    // A companion that was there before may take a moment to give its port
+    // back.
     let start = Instant::now();
     loop {
         match Companion::start(Apollo::read(&folder.0).unwrap(), &options) {
