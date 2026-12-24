@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.0](https://github.com/armandleopold/Leto/compare/v0.2.10...v1.0.0) (2026-12-24)
+
+
+### Features
+
+* Leto 1.0, your Windows PC on every screen without Apollo ([#188](https://github.com/armandleopold/Leto/issues/188)) ([f528ac9](https://github.com/armandleopold/Leto/commit/f528ac94e652eda4ccc7dc37d8e1c48c06d9395c))
+
 ## [0.2.10](https://github.com/armandleopold/Leto/compare/v0.2.9...v0.2.10) (2026-12-23)
 
 
