@@ -970,31 +970,25 @@ mod trial {
         10.0 * (255.0f64.powi(2) / (wrong / (W * H) as f64).max(0.01)).log10()
     }
 
-    /// What is done to the encoder once the screen stays still.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Still {
-        Nothing,
-        Whole(usize),
-        Worst(u32, bool),
-        Mode(u32),
-    }
-
-    fn set(encoder: &Encoder, what: GUID, value: u32) {
-        let settings = encoder.settings.as_ref().expect("settings");
-        // SAFETY: a number for a setting that takes one.
-        if let Err(error) = unsafe { settings.SetValue(&what, &number(value)) } {
-            print!(" [refused {value}: {}]", error.message());
+    fn long(value: u64) -> VARIANT {
+        let mut made = VARIANT::default();
+        // SAFETY: as for a number.
+        unsafe {
+            let inside = &mut *made.Anonymous.Anonymous;
+            inside.vt = windows::Win32::System::Variant::VT_UI8;
+            inside.Anonymous.ullVal = value;
         }
+        made
     }
 
-    fn run(name: &str, kbps: u32, still: Still, settings: &[(GUID, u32)]) {
+    fn run(name: &str, knob: GUID, wide: bool, values: [u32; 6], settings: &[(GUID, u32)]) {
         SETTINGS.set(settings.to_vec());
-        println!("## {name}, {kbps} kbit/s");
+        println!("## {name}");
         let wanted = Wanted {
             width: W as u32,
             height: H as u32,
             fps: 60,
-            bitrate_kbps: kbps,
+            bitrate_kbps: 10_000,
             codec: Codec::H264,
             colours: crate::screen::Colours::default(),
             full_colour: false,
@@ -1008,75 +1002,54 @@ mod trial {
         let mut decoder = VideoDecoder::new().expect("a decoder");
         let mut planes = Planes::default();
         let mut before = page(0);
-        let mut quiet = 0;
-        let (mut moving, mut bytes) = (0, 0);
-        for number in 0..140usize {
-            // Still, scrolling, still, scrolling, still, one change, still.
-            let scrolled = match number {
-                0..10 => 0,
-                10..40 => (number - 9) * 37,
-                40..60 => 30 * 37,
-                60..90 => 1110 + (number - 59) * 11,
-                90..110 => 1440,
-                _ => 9000,
-            };
-            let asked = page(scrolled);
-            quiet = if asked == before { quiet + 1 } else { 0 };
-            let mut whole = number == 0;
-            match still {
-                Still::Whole(after) => whole |= quiet == after,
-                Still::Worst(qp, too) if quiet == 1 => {
-                    set(&encoder, CODECAPI_AVEncVideoMaxQP, qp);
-                    whole |= too;
+        let mut took = 0.0;
+        // Six pictures still, twelve moving, twenty-four still. Another
+        // value every six.
+        for number in 0..42usize {
+            let asked = page(number.clamp(5, 18) * 37);
+            if number % 6 == 0 {
+                let value = values[(number / 6).min(5)];
+                let value_is = if wide { long(u64::from(value)) } else { super::number(value) };
+                let settings = encoder.settings.as_ref().expect("settings");
+                // SAFETY: a number for a setting that takes one.
+                let set = unsafe { settings.SetValue(&knob, &value_is) };
+                print!("\n   -> {value}");
+                if let Err(error) = set {
+                    print!(" [refused: {}]", error.message());
                 }
-                Still::Worst(..) if quiet == 0 => set(&encoder, CODECAPI_AVEncVideoMaxQP, 51),
-                Still::Mode(good) if quiet == 1 => {
-                    set(&encoder, CODECAPI_AVEncCommonRateControlMode, 3);
-                    set(&encoder, CODECAPI_AVEncCommonQuality, good);
-                }
-                Still::Mode(_) if quiet == 0 => {
-                    set(&encoder, CODECAPI_AVEncCommonRateControlMode, 0);
-                }
-                _ => {}
             }
-            if let Err(error) = encoder.encode(Input::Planes(&asked), whole) {
+            let started = std::time::Instant::now();
+            if let Err(error) = encoder.encode(Input::Planes(&asked), number == 0) {
                 return println!("   stopped: {error}");
             }
+            took += started.elapsed().as_secs_f64() * 1000.0;
             let mut size = 0;
             while let Some((_, data)) = encoder.take() {
                 size += data.len();
                 decoder.decode_planes(data, &mut planes).expect("decoded");
             }
-            bytes += size;
-            moving += if quiet == 0 { size } else { 0 };
-            if [0, 1, 2, 3, 9, 10, 11, 15, 20, 39, 40, 41, 42, 43, 44, 50, 59, 60, 61, 70, 89]
-                .contains(&number)
-                || [90, 91, 92, 93, 94, 100, 109, 110, 111, 112, 113, 114, 120, 139]
-                    .contains(&number)
-            {
-                let good = quality(&planes, &asked).max(quality(&planes, &before));
-                print!(" | {number}: {size} {good:.1}");
-            }
+            let good = quality(&planes, &asked).max(quality(&planes, &before));
+            print!(" | {number}: {size} {good:.1}");
             before = asked;
         }
-        println!("\n   {bytes} bytes, {moving} of them moving");
+        println!("\n   {:.1} ms each", took / 42.0);
     }
 
     #[test]
     fn trial_of_the_encoder_of_windows() {
-        use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncCommonBufferSize as BUFFER;
+        use windows::Win32::Media::MediaFoundation::{
+            CODECAPI_AVEncVideoEncodeFrameTypeQP as KINDS, CODECAPI_AVEncVideoEncodeQP as QP,
+        };
+        let mode = CODECAPI_AVEncCommonRateControlMode;
+        let good = CODECAPI_AVEncCommonQuality;
         let worst = CODECAPI_AVEncVideoMaxQP;
-        for kbps in [3000, 10_000] {
-            run("as it is", kbps, Still::Nothing, &[]);
-            run("whole at once", kbps, Still::Whole(1), &[]);
-            run("whole after 3", kbps, Still::Whole(3), &[]);
-            run("qp 28 when still", kbps, Still::Worst(28, false), &[]);
-            run("qp 28 when still, whole", kbps, Still::Worst(28, true), &[]);
-            run("quality 70 when still", kbps, Still::Mode(70), &[]);
-            run("buffer of a tenth", kbps, Still::Nothing, &[(BUFFER, kbps * 100)]);
-            run("buffer of a second", kbps, Still::Nothing, &[(BUFFER, kbps * 1000)]);
-            run("qp 42", kbps, Still::Nothing, &[(worst, 42)]);
-            run("qp 42, whole", kbps, Still::Whole(1), &[(worst, 42)]);
-        }
+        let steps = [26, 44, 38, 32, 26, 22];
+        let all = |qp: u32| qp;
+        run("quality", good, false, [70, 20, 40, 60, 80, 90], &[(mode, 3), (good, 70)]);
+        run("qp, wide", QP, true, steps.map(all), &[(mode, 3)]);
+        run("qp, narrow", QP, false, steps.map(all), &[(mode, 3)]);
+        run("qp of kinds", KINDS, true, steps.map(all), &[(mode, 3)]);
+        run("qp, wide, constant rate", QP, true, steps.map(all), &[]);
+        run("worst qp, constant rate", worst, true, steps.map(all), &[]);
     }
 }
