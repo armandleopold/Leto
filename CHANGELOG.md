@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2](https://github.com/armandleopold/Leto/compare/v1.1.1...v1.1.2) (2026-12-27)
+
+
+### Bug fixes
+
+* keep the stream of a device while it sends a file ([#199](https://github.com/armandleopold/Leto/issues/199)) ([f8aa0a5](https://github.com/armandleopold/Leto/commit/f8aa0a572aa64958bddbbffcd8bb1f8d580e4ff7))
+
 ## [1.1.1](https://github.com/armandleopold/Leto/compare/v1.1.0...v1.1.1) (2026-12-24)
 
 
