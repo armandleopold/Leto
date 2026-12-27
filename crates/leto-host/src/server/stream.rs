@@ -164,6 +164,11 @@ const HDR_SCREEN: SunshineHdrMetadata = SunshineHdrMetadata {
 /// goes on asking a silent client: longer than any test.
 const FOR_EVER: Duration = Duration::from_secs(24 * 3600);
 
+/// How long a client may leave the host without an answer, at least. ENet's
+/// own five seconds are soon over on a network that is full, as while the
+/// client sends a file. A Leto gives its PC as long, as Moonlight does.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
 /// How long a client that takes pictures has to open the control connection,
 /// before a stream that ends early ends without telling it.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(5);
@@ -176,9 +181,9 @@ const CONNECTS_WITHIN: Duration = Duration::from_secs(5);
 /// The host is told nothing: it gives up on a client that stopped answering.
 /// It looks at that each time its wait for an answer runs out, and doubles
 /// the wait each time. It gives up the first time it looks after thirty
-/// seconds, or after five once it has asked six times: the defaults of ENet,
-/// in `rusty_enet` 0.4.1. The first wait is as long as the host thinks an
-/// answer takes. With a client on the same computer that makes five to ten
+/// seconds, the default of ENet in `rusty_enet` 0.4.1, or after
+/// [`ANSWERS_WITHIN`] once it has asked six times. The first wait is as long as the host thinks an
+/// answer takes. With a client on the same computer that makes ten to twenty
 /// seconds. A host that was held up for a moment as it met its client thinks
 /// answers are slow: held up for 150 milliseconds, it was seen to take 29
 /// seconds, and by the rule above it can take up to a minute.
@@ -956,6 +961,10 @@ fn serve_control(inner: &Inner, negotiated: Negotiated) {
                     if host.configure_peer(id, config).is_ok() {
                         if inner.launch.waits_for_goodbye {
                             host.set_peer_timeout(id, FOR_EVER, FOR_EVER, FOR_EVER);
+                        } else {
+                            // The limit and the maximum stay ENet's.
+                            let usual = Duration::ZERO;
+                            host.set_peer_timeout(id, usual, ANSWERS_WITHIN, usual);
                         }
                         peer = Some(id);
                         inner.connected.store(true, Ordering::SeqCst);
@@ -1525,7 +1534,10 @@ fn ascii(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::net::UdpSocket;
+
     use moonlight_common::stream::{
+        proto::control::stream::{ControlStream, ControlStreamConfig},
         proto::video::depayloader::{VideoDepayloader, VideoDepayloaderConfig},
         video::{FrameIndex, VideoFormat},
     };
@@ -1603,6 +1615,57 @@ mod tests {
         assert_eq!(settles(true, false, Some(ENCRYPT_CONTROL)), (true, true));
         assert_eq!(settles(false, false, Some(all)), (true, true));
         assert_eq!(settles(true, false, Some(all)), (true, false));
+    }
+
+    /// The network of a device can be full for a while, with a file on its
+    /// way to this PC for one: what it answers then waits behind the file.
+    #[test]
+    fn a_device_that_stops_answering_is_given_the_time_it_gives_this_pc() {
+        let mut session = launched(true, false);
+        let said = announced("a=x-ss-general.encryptionEnabled:0 \r\n");
+        assert_eq!(asked(&session, "ANNOUNCE", said).status, "200 OK");
+        let negotiated = (*lock(&session.inner.negotiated)).expect("the stream is settled");
+        let inner = Arc::clone(&session.inner);
+        let serving = thread::spawn(move || serve_control(&inner, negotiated));
+
+        let clock = Instant::now();
+        let now = || ProtocolInstant::from_std(clock);
+        let pc = session.inner.sockets.control.local_addr().expect("an address");
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a port");
+        socket.set_nonblocking(true).expect("it does not wait");
+        let config = ControlStreamConfig {
+            server_version: session.inner.version,
+            addr: pc,
+            sunshine_connect_data: Some(session.inner.connect_data),
+            encryption: None,
+            apollo_permissions: None,
+        };
+        let mut device = ControlStream::new(now(), config, Arc::new(RustCryptoBackend))
+            .expect("a device that connects");
+        let answers_for = Duration::from_secs(1);
+        let mut packet = [0; 2048];
+        while clock.elapsed() < answers_for {
+            while let Ok((length, source)) = socket.recv_from(&mut packet) {
+                let _ = device.handle_receive(now(), Receive { source, data: &packet[..length] });
+            }
+            let _ = device.handle_timeout(now());
+            while device.poll_event().is_some() {}
+            while let Some(transmit) = device.poll_transmit() {
+                let _ = socket.send_to(&transmit.data, transmit.destination);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(session.report().connected, "the device never connected");
+
+        let silent = Instant::now();
+        while session.alive() && silent.elapsed() < CLIENT_MISSED_WITHIN {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let missed = silent.elapsed();
+        assert!(session.report().client_left, "a device that is gone is never missed");
+        assert!(missed >= Duration::from_secs(9), "given up on after {missed:?}");
+        session.stop(false);
+        serving.join().expect("it ends");
     }
 
     #[test]

@@ -31,6 +31,7 @@ use leto_core::{
 };
 use leto_host::{
     desktop::{self, Controlled, DESKTOP, Shared, Sharing},
+    files::FilesTo,
     rights::{AT_FIRST, EVERY_RIGHT},
     server::{
         Card, Controls, Host, Outcome, Packets, Screen, Sound, SoundAsked, Tune, permission,
@@ -112,20 +113,32 @@ fn share_playing<C: Controls + 'static>(
     controls: &Arc<C>,
     sound: Arc<dyn Sound>,
 ) -> Shared {
-    let sharing = Sharing {
+    share_as(folder, &sharing(port), controls, sound)
+}
+
+fn sharing(port: u16) -> Sharing {
+    Sharing {
         name: "Bureau".to_owned(),
         port,
         interface: "127.0.0.1".to_owned(),
         announce: false,
         apps: Some(leto_host::apps::usual()),
         ..Sharing::default()
-    };
+    }
+}
+
+fn share_as<C: Controls + 'static>(
+    folder: &Folder,
+    sharing: &Sharing,
+    controls: &Arc<C>,
+    sound: Arc<dyn Sound>,
+) -> Shared {
     let start = Instant::now();
     loop {
         // After a restart the ports may take a moment to be free again.
         match Shared::start_with(
             &folder.0,
-            &sharing,
+            sharing,
             Codecs::of(Codec::H264),
             Arc::new(Card),
             Arc::clone(&sound),
@@ -946,6 +959,44 @@ fn the_stream_of_a_device_nobody_touches_ends_and_the_app_stays_open() {
     host.end_idle_after(None);
     let first = Watcher::new(&asleep, &id, small());
     first.plays(3);
+}
+
+#[test]
+fn a_device_that_sends_a_file_keeps_its_stream_until_it_arrived() {
+    const LIMIT: Duration = Duration::from_secs(2);
+    let (kept, settings) = (Folder::new("receiving"), Folder::new("sending"));
+    let received = kept.0.join("received");
+    fs::create_dir_all(&received).unwrap();
+    let sharing = Sharing { files: FilesTo::folder(&received), ..sharing(free_port()) };
+    let shared = share_as(&kept, &sharing, &Arc::new(Told::default()), Arc::new(Silence));
+    let host = shared.host();
+    let client = Client::open(&settings.0).unwrap();
+    let id = pair(&client, host).id;
+    let watcher = Watcher::new(&client, &id, small());
+    watcher.plays(3);
+
+    let file = settings.0.join("film.mp4");
+    // More than the system takes at once, so that the PC waits for the rest.
+    fs::write(&file, vec![7; 16 << 20]).unwrap();
+    let outgoing = files::gather(&[file]).unwrap();
+    host.end_idle_after(Some(LIMIT));
+    let start = Instant::now();
+    let sent = client.send_files(&id, &outgoing, &mut |progress| {
+        // As on a slow network: twice the time a device may do nothing.
+        if progress.bytes_done < progress.bytes && start.elapsed() < LIMIT * 2 {
+            thread::sleep(Duration::from_millis(50));
+        }
+        true
+    });
+    assert_eq!(sent.unwrap(), ["film.mp4"]);
+    assert!(start.elapsed() >= LIMIT * 2, "the file went too fast to tell");
+    assert_eq!(watcher.ended.try_recv().ok(), None, "the stream ended during the file");
+
+    // Nothing is on its way any more: the person has as long as ever.
+    let arrived = Instant::now();
+    let why = watcher.ended.recv_timeout(Duration::from_secs(20)).expect("the stream went on");
+    assert_eq!(why, Ended::Idle);
+    assert!(arrived.elapsed() + Duration::from_millis(500) >= LIMIT, "{:?}", arrived.elapsed());
 }
 
 #[test]

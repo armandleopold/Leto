@@ -650,7 +650,10 @@ Input goes first, then sound, then pictures.
 - From the bridge to a browser everything shares one connection, so the
   bridge keeps its own short queue (`relay::Parcels`), where sound passes the
   pictures that wait.
-- Files on their way to the PC slow down while the stream has trouble.
+- Files on their way to the PC slow down while the stream has trouble. What a
+  device answers may still wait behind one, so Leto's own host gives up on a
+  device after ten seconds without an answer at least (`ANSWERS_WITHIN` in
+  `server/stream.rs`), as the device does on its PC, and not ENet's five.
 - When there is too little for all, only the pictures shrink: the rate of the
   sound never changes.
 
@@ -1354,8 +1357,9 @@ pairs with as with a Sunshine. It is made of these parts.
   the owner turns it on ends. A Leto always encrypts all four.
 - Its owner can have the stream of an idle device end, under Sharing in the
   settings, never by default (`Host::end_idle_after`, kept in `host.json`).
-  Idle means that no key, mouse or gamepad of that device was touched and
-  that the PC played nothing: a gamepad at rest that trembles does not count,
+  Idle means that no key, mouse or gamepad of that device was touched,
+  that the PC played nothing and that no file of that device was arriving: a
+  gamepad at rest that trembles does not count,
   and an input the device is not allowed does. Sound counts once it has gone
   on for three seconds (`Listening` in `server/stream.rs`), so a film keeps
   its stream and the chime of a message does not; a film without sound counts

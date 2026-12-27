@@ -75,7 +75,32 @@ struct State {
     /// Where each folder at the top of a batch went: by the device, the
     /// batch and the name asked for.
     batches: HashMap<(Vec<u8>, u64, String), (String, Instant)>,
+    /// What each device that sent a file is doing, by its certificate.
+    senders: HashMap<Vec<u8>, Sender>,
     report: FilesReport,
+}
+
+/// A device that sends files, or did.
+struct Sender {
+    /// How many of its files are arriving.
+    arriving: usize,
+    /// When the last one ended, whole or not.
+    ended: Instant,
+}
+
+/// Says that a file of a device is arriving, until dropped.
+struct UnderWay<'a> {
+    files: &'a Files,
+    device: &'a [u8],
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        if let Some(sender) = self.files.state().senders.get_mut(self.device) {
+            sender.arriving -= 1;
+            sender.ended = Instant::now();
+        }
+    }
 }
 
 /// A file a device is putting on the PC.
@@ -96,6 +121,24 @@ impl Files {
         self.state().report.clone()
     }
 
+    /// How long no file of `device` has been arriving: nothing while one
+    /// is, and `None` when it never sent any. A device that goes silent
+    /// halfway is given up on, so a file does not arrive for ever.
+    pub fn quiet_for(&self, device: &[u8]) -> Option<Duration> {
+        let state = self.state();
+        let sender = state.senders.get(device)?;
+        Some(if sender.arriving > 0 { Duration::ZERO } else { sender.ended.elapsed() })
+    }
+
+    fn under_way<'a>(&'a self, device: &'a [u8]) -> UnderWay<'a> {
+        self.state()
+            .senders
+            .entry(device.to_vec())
+            .or_insert_with(|| Sender { arriving: 0, ended: Instant::now() })
+            .arriving += 1;
+        UnderWay { files: self, device }
+    }
+
     /// Takes the file `device` sends, whose first bytes are `start` and the
     /// rest of which comes from `rest`. Answers with an HTTP status, and
     /// where the file went when it arrived whole.
@@ -107,6 +150,7 @@ impl Files {
         rest: &mut impl Read,
     ) -> Result<Saved, u16> {
         let Some(parts) = files::clean(file.path) else { return Err(400) };
+        let _under_way = self.under_way(device);
         let folder = (self.to.0)().map_err(|error| {
             log::warn!("a device sent a file, and there is nowhere to put it: {error}");
             503u16
@@ -352,6 +396,34 @@ mod tests {
         assert_eq!(taken, Err(500));
         assert!(names(&folder.0).is_empty(), "{:?}", names(&folder.0));
         assert_eq!(files.report().failed, 1);
+    }
+
+    #[test]
+    fn a_device_is_busy_for_as_long_as_its_file_arrives() {
+        /// A file whose bytes are looked at as they are read.
+        struct Watched<'a>(&'a Files, usize);
+        impl Read for Watched<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                assert_eq!(self.0.quiet_for(b"device"), Some(Duration::ZERO));
+                assert_eq!(self.0.quiet_for(b"another"), None);
+                let read = self.1.min(1).min(buffer.len());
+                self.1 -= read;
+                Ok(read)
+            }
+        }
+        let folder = Folder::new("busy");
+        let files = Files::new(FilesTo::folder(&folder.0));
+        assert_eq!(files.quiet_for(b"device"), None);
+        let file = Arriving { path: "a.bin", batch: 1, length: 3 };
+        files.take(b"device", &file, b"", &mut Watched(&files, 3)).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(files.quiet_for(b"device").unwrap() > Duration::ZERO);
+
+        // One that stops halfway is over too.
+        assert_eq!(files.take(b"device", &file, b"", &mut Watched(&files, 1)), Err(500));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(files.quiet_for(b"device").unwrap() > Duration::ZERO);
     }
 
     #[test]
