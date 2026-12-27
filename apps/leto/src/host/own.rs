@@ -737,8 +737,8 @@ impl Own {
             if let Some(before) = now.ends_idle_after {
                 let mut after = before;
                 let about = "Ends the stream of a device whose keyboard, mouse and gamepads are \
-                             not used for this long. A film or music that plays on this PC keeps \
-                             the stream. What runs here stays open.";
+                             not used for this long. A film or music that plays on this PC, or \
+                             a file on its way here, keeps the stream. What runs here stays open.";
                 row(ui, "End an idle stream", about, LIST_WIDTH, |ui| {
                     egui::ComboBox::from_id_salt("end an idle stream")
                         .width(LIST_WIDTH)
