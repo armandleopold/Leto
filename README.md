@@ -35,7 +35,7 @@ even with no screen, streamed to Windows laptops, one of them on Arm, and to
 an Android phone, at home and through the tunnel over 5G; and Apollo from
 Windows, Android and a Fire TV. Never tried by hand: the macOS and Linux
 builds, surround sound on real speakers, HDR on a real screen, and the web
-client outside Chromium. See [leto.re](https://leto.re) for the details.
+client outside Chromium.
 
 | Step | State |
 |---|---|

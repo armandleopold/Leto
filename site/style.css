@@ -6,8 +6,6 @@
   --sun: #ff6b35;
   --moon: #f2ede4;
   --muted: #b5ada2;
-  --ok: #7fcf7a;
-  --test: #f2c25b;
   --radius: 18px;
   color-scheme: dark;
 }
@@ -87,32 +85,6 @@ main > section + section { border-top: 1px solid var(--line); }
 .shot figcaption strong { color: var(--moon); font-weight: 600; }
 .shot.tall { grid-row: span 2; }
 
-/* Status */
-.status { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-.col { background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
-.col ul { margin: 0; padding-left: 1.1em; color: var(--muted); }
-.col li + li { margin-top: .5em; }
-.tag {
-  display: inline-block; font-size: .8rem; font-weight: 600; letter-spacing: .02em;
-  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted);
-}
-.tag.ok { color: var(--ok); border-color: rgb(127 207 122 / .4); }
-.tag.test { color: var(--test); border-color: rgb(242 194 91 / .4); }
-.tag.wip { color: var(--sun); border-color: rgb(255 107 53 / .45); }
-.note { color: var(--muted); margin-top: 1.5rem; }
-
-/* Roadmap */
-.road { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
-.road li { position: relative; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
-.road li p { color: var(--muted); font-size: .96rem; }
-.road li.now { border-color: rgb(255 107 53 / .6); }
-.step {
-  display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%;
-  background: var(--ground); border: 1px solid var(--line); font-weight: 600; margin-bottom: 14px;
-}
-.road .done .step { background: var(--moon); color: var(--ground); border-color: var(--moon); }
-.road .now .step { background: var(--sun); color: var(--ground); border-color: var(--sun); }
-
 /* Story */
 .story { display: flex; gap: 32px; align-items: center; }
 .story img { flex: none; }
@@ -126,8 +98,7 @@ main > section + section { border-top: 1px solid var(--line); }
 
 @media (max-width: 960px) {
   .hero-grid { grid-template-columns: 1fr; }
-  .cards, .road { grid-template-columns: 1fr 1fr; }
-  .status { grid-template-columns: 1fr; }
+  .cards { grid-template-columns: 1fr 1fr; }
   .gallery { grid-template-columns: 1fr 1fr; }
   .shot.tall { grid-row: auto; }
 }
@@ -135,7 +106,7 @@ main > section + section { border-top: 1px solid var(--line); }
   body { font-size: 16px; }
   main > section { padding: 48px 0; }
   .top nav { display: none; }
-  .cards, .road, .gallery, .foot-grid { grid-template-columns: 1fr; }
+  .cards, .gallery, .foot-grid { grid-template-columns: 1fr; }
   .shot.tall img { max-width: 320px; }
   .story { flex-direction: column; align-items: flex-start; }
 }
@@ -254,24 +225,17 @@ kbd { font: 600 .8rem ui-monospace, monospace; padding: 2px 7px; border-radius: 
 .news-card p { color: var(--muted); font-size: .95rem; margin: 0; }
 .news-art { background: var(--ground); border-radius: 14px; padding: 10px; }
 .news-art svg { width: 100%; height: auto; display: block; }
-.hop { animation: hop 3.6s ease-in-out infinite; }
 .fly { animation: fly 3.6s ease-in-out infinite; }
 .landed { opacity: 0; animation: landed 3.6s ease-in-out infinite; }
 .drop-zone { fill: none; stroke: var(--sun); stroke-width: 2; stroke-dasharray: 6 6; opacity: 0; animation: zone 3.6s ease-in-out infinite; }
-.finger { fill: var(--sun); opacity: .85; }
-.fa { animation: pinchA 2.4s ease-in-out infinite; }
-.fb { animation: pinchB 2.4s ease-in-out infinite; }
-.toggle-track { fill: #3a3531; animation: track 3s steps(1) infinite; }
-.toggle-knob { fill: var(--moon); animation: knob 3s ease-in-out infinite; }
-.glass { fill: rgb(242 237 228 / .10); stroke: rgb(242 237 228 / .25); stroke-width: 1.5; }
 .chip { animation: chipGlow 2.6s ease-in-out infinite; }
-.chip-label { fill: var(--ground); font: 800 13px system-ui, sans-serif; text-anchor: middle; }
+.crisp { fill: var(--moon); font: 700 34px system-ui, sans-serif; text-anchor: middle; }
 
 .spin-slow { animation: spin 40s linear infinite; }
 
 /* reveal on scroll, from downloads.js-free pure CSS where supported */
 @supports (animation-timeline: view()) {
-  .spot, .news-card, .mini-card, .col, .road li, .shot {
+  .spot, .news-card, .mini-card, .shot {
     animation: rise linear both; animation-timeline: view(); animation-range: entry 0% entry 40%;
   }
 }
@@ -289,14 +253,9 @@ kbd { font: 600 .8rem ui-monospace, monospace; padding: 2px 7px; border-radius: 
 @keyframes cycle { 0% { opacity: 0; } 6%,30% { opacity: 1; } 36%,100% { opacity: 0; } }
 @keyframes wave { 0% { opacity: 0; transform: translateX(-6px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateX(14px); } }
 @keyframes zzz { 0%,100% { opacity: .2; transform: translateY(0); } 50% { opacity: 1; transform: translateY(-4px); } }
-@keyframes hop { 0%,15% { transform: translate(0,0); } 45% { transform: translate(66px,-26px); } 55%,70% { transform: translate(132px,0); } 100% { transform: translate(0,0); } }
 @keyframes fly { 0%,10% { transform: translate(0,0); opacity: 1; } 55% { transform: translate(140px,-6px) scale(.7); opacity: 1; } 62%,100% { transform: translate(140px,-6px) scale(.7); opacity: 0; } }
 @keyframes landed { 0%,58% { opacity: 0; } 66%,92% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes zone { 0%,20% { opacity: 0; } 35%,58% { opacity: 1; } 66%,100% { opacity: 0; } }
-@keyframes pinchA { 0%,100% { transform: translateX(0); } 50% { transform: translateX(-30px); } }
-@keyframes pinchB { 0%,100% { transform: translateX(0); } 50% { transform: translateX(30px); } }
-@keyframes knob { 0%,40% { transform: translateX(0); } 50%,90% { transform: translateX(12px); } 100% { transform: translateX(0); } }
-@keyframes track { 0% { fill: #3a3531; } 48% { fill: #ff6b35; } 95% { fill: #3a3531; } }
 @keyframes chipGlow { 0%,100% { filter: drop-shadow(0 0 0 rgb(255 107 53 / 0)); } 50% { filter: drop-shadow(0 0 10px rgb(255 107 53 / .8)); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
