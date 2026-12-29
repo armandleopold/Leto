@@ -90,8 +90,7 @@
     list.hidden = false;
     document.querySelector("[data-release-notes]").hidden = false;
     document.querySelector("[data-release-intro]").textContent =
-      "Leto " + release.version + ", published on " + date(release.date) +
-      ". This is a development version: see above for what has been tried.";
+      "Leto " + release.version + ", published on " + date(release.date) + ".";
     document.querySelector("[data-release-pill]").textContent =
       "Version " + release.version;
   }
