@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.4](https://github.com/armandleopold/Leto/compare/v1.1.3...v1.1.4) (2026-12-29)
+
+
+### Bug fixes
+
+* build the Android app again ([#203](https://github.com/armandleopold/Leto/issues/203)) ([0adeca7](https://github.com/armandleopold/Leto/commit/0adeca707f5d33ccd3d0e7afc71b9e1908a273bf))
+
 ## [1.1.3](https://github.com/armandleopold/Leto/compare/v1.1.2...v1.1.3) (2026-12-29)
 
 
