@@ -2,12 +2,12 @@
 //! watched, as `gamepad.rs` does elsewhere. Android tells of them in the
 //! window's input events, which `leto_system::gamepad` keeps.
 
-use std::{thread, time::Duration};
+use std::{collections::BTreeMap, thread, time::Duration};
 
 use leto_core::input::{GamepadButtons, GamepadState, Input};
 use leto_system::gamepad::{self, Button, Pad};
 
-use super::pads::{Menu, Pads, Press, kind};
+use super::pads::{Menu, Pads, Press, Trigger, kind};
 
 /// How long to wait for a gamepad to do something before looking whether a
 /// stream started or ended meanwhile, or a gamepad was unplugged.
@@ -55,6 +55,8 @@ pub fn watch(
 fn follow(stream: &dyn Fn() -> Option<u64>, send: &dyn Fn(Input), menu: &dyn Fn(Press)) {
     let mut pads = Pads::default();
     let mut screens = Menu::default();
+    // The left and the right trigger of each gamepad.
+    let mut triggers = BTreeMap::<i32, [Trigger; 2]>::new();
     let mut told = None;
     let mut seen = 0;
     let mut looks = 0;
@@ -95,10 +97,15 @@ fn follow(stream: &dyn Fn() -> Option<u64>, send: &dyn Fn(Input), menu: &dyn Fn(
             told = watched;
             pads.forget_what_was_sent();
         }
+        triggers.retain(|id, _| heard.iter().any(|pad| pad.id == *id));
+        let states: Vec<_> = heard
+            .iter()
+            .map(|pad| (number(pad.id), state(pad, triggers.entry(pad.id).or_default())))
+            .collect();
         // Presses are followed during a stream too: a button held when it
         // ends is no press on the screen after it.
-        for pad in &heard {
-            let presses = screens.presses(number(pad.id), &state(pad));
+        for (id, state) in &states {
+            let presses = screens.presses(*id, state);
             if watched.is_none() {
                 presses.into_iter().for_each(menu);
             }
@@ -107,8 +114,8 @@ fn follow(stream: &dyn Fn() -> Option<u64>, send: &dyn Fn(Input), menu: &dyn Fn(
             continue;
         }
         // Only news is sent: `report` leaves out a state already told.
-        for pad in &heard {
-            pads.report(number(pad.id), state(pad)).into_iter().for_each(send);
+        for (id, state) in states {
+            pads.report(id, state).into_iter().for_each(send);
         }
     }
 }
@@ -119,8 +126,9 @@ fn number(id: i32) -> usize {
 }
 
 /// What `pad` reports, as the PC wants it: up positive, and the arrows and
-/// triggers whichever way the gamepad tells them.
-fn state(pad: &Pad) -> GamepadState {
+/// triggers whichever way the gamepad tells them. `triggers` are its left and
+/// its right one, as they were read so far.
+fn state(pad: &Pad, [left, right]: &mut [Trigger; 2]) -> GamepadState {
     let mut buttons = GamepadButtons::NONE;
     for (button, ours) in BUTTONS {
         buttons.set(ours, pad.pressed(button));
@@ -137,15 +145,11 @@ fn state(pad: &Pad) -> GamepadState {
             buttons.set(ours, true);
         }
     }
-    let trigger = |axis: f32, button| {
-        let pressed = if pad.pressed(button) { 1.0 } else { 0.0 };
-        axis.max(pressed).clamp(0.0, 1.0)
-    };
     let stick = |[x, y]: [f32; 2]| [x.clamp(-1.0, 1.0), (-y).clamp(-1.0, 1.0)];
     GamepadState {
         buttons,
-        left_trigger: trigger(pad.left_trigger, Button::LeftTrigger),
-        right_trigger: trigger(pad.right_trigger, Button::RightTrigger),
+        left_trigger: left.read(pad.left_trigger, pad.pressed(Button::LeftTrigger)),
+        right_trigger: right.read(pad.right_trigger, pad.pressed(Button::RightTrigger)),
         left_stick: stick(pad.left_stick),
         right_stick: stick(pad.right_stick),
     }

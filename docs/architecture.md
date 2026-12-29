@@ -802,8 +802,10 @@ passes them on.
   next one. Buttons are named by place: A is
   the lowest of the four. A browser says nothing when a button moves, so the
   web build looks at the gamepads itself, 125 times a second while a stream is
-  connected (`backend/web/gamepad.rs`). What a PC is told is decided once for
-  both, in `backend/pads.rs`.
+  connected (`backend/web/gamepad.rs`). On Android a trigger is often told as
+  an axis and as a button at once (`backend/phone_pads.rs`): the button counts
+  only for a gamepad whose axis never moves. What a PC is told is decided once
+  for all of them, in `backend/pads.rs`.
 - Apollo decides per device which of keyboard, mouse and gamepad it accepts.
   The engine reports it when the stream connects (`Session::input_allowed`),
   and the bar over the picture says which permission to tick when one is
