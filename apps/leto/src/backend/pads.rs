@@ -280,11 +280,11 @@ impl Trigger {
     /// may tell of the button first, so the first press of all can start
     /// with that too, until the axis is told right after.
     pub fn read(&mut self, axis: f32, pressed: bool) -> f32 {
-        self.tells |= axis > 0.0;
-        if self.tells {
-            // `max` first: a number that is none is a trigger at rest.
-            axis.max(0.0).min(1.0)
-        } else if pressed {
+        // A number that is none is not above 0: a trigger at rest.
+        if axis > 0.0 {
+            self.tells = true;
+            axis.min(1.0)
+        } else if pressed && !self.tells {
             1.0
         } else {
             0.0
