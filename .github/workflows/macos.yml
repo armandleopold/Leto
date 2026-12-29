@@ -1,0 +1,41 @@
+name: macOS
+
+# macOS runners are the most expensive, so real tests there run on `main`
+# and on demand. Pull requests still compile-check macOS from Linux (ci.yml).
+#
+# In a workflow of its own because a run can only be cancelled whole: a
+# release cancels this one, so that its macOS build does not wait for the
+# same runners, and leaves the other checks alone (release-please.yml).
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "LICENSE"]
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: Tests (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # macOS has one local address, 127.0.0.1. A test with both ends of a
+      # WireGuard tunnel on one machine needs another for the tunnel's door,
+      # and each door a program opens takes the next one: a few more than
+      # the tests of one file open.
+      - name: Add local addresses for the doors of a tunnel
+        run: for n in $(seq 1 20); do sudo ifconfig lo0 alias 127.77.0.$n; done
+      - name: Tests
+        run: cargo xtask test

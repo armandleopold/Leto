@@ -2,6 +2,7 @@ name: CI
 
 # Pull requests and `main` only, so a branch with an open pull request does not
 # run everything twice. Changes to documentation alone run nothing.
+# The tests on macOS are in macos.yml.
 on:
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE"]
@@ -134,26 +135,6 @@ jobs:
         run: cargo xtask test
         env:
           LETO_TRY_SERVICE: "1"
-
-  # macOS runners are the most expensive, so real tests there run on `main`
-  # and on demand. Pull requests still compile-check macOS from Linux.
-  macos:
-    name: Tests (macOS)
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      # macOS has one local address, 127.0.0.1. A test with both ends of a
-      # WireGuard tunnel on one machine needs another for the tunnel's door,
-      # and each door a program opens takes the next one: a few more than
-      # the tests of one file open.
-      - name: Add local addresses for the doors of a tunnel
-        run: for n in $(seq 1 20); do sudo ifconfig lo0 alias 127.77.0.$n; done
-      - name: Tests
-        run: cargo xtask test
 
   dependencies:
     name: Licences and advisories
