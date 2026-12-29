@@ -352,6 +352,11 @@ those notes, builds Windows, Linux, macOS, the web client and the Android APK
 - Do not change the version by hand: Release Please owns it.
 - The Release builds workflow can be started by hand from the Actions tab
   with a tag, to rebuild the files of a release or make the first one.
+- Publishing a release cancels the CI and Android runs still going on `main`
+  for commits it holds, its own included, to leave the runners to its builds
+  (`release-please.yml`). Those builds run no tests: start CI by hand on
+  `main` to have the macOS ones, which no pull request runs. A newer commit
+  and a run started by hand are not cancelled.
 - Release files are signed where their secrets are set, and skipped with a
   warning where they are not: the APK with the release keystore, the
   Windows programs through SignPath, the macOS ones with a Developer ID and
