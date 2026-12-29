@@ -261,6 +261,37 @@ pub fn vendor(name: &str) -> Option<u16> {
     number(product).and(number(vendor))
 }
 
+/// A trigger of a gamepad plugged into an Android phone. Android tells how
+/// far it is pressed on an axis, that it is pressed as a button, or both.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trigger {
+    /// Whether the axis has ever moved, so that it says how far.
+    tells: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Trigger {
+    /// How far the trigger is pressed, from 0 to 1, by where its `axis` is
+    /// and whether its button is `pressed`.
+    ///
+    /// Many gamepads press the button early on the way down, so it counts
+    /// only where the axis never moves: there it is all the way. Android
+    /// may tell of the button first, so the first press of all can start
+    /// with that too, until the axis is told right after.
+    pub fn read(&mut self, axis: f32, pressed: bool) -> f32 {
+        self.tells |= axis > 0.0;
+        if self.tells {
+            // `max` first: a number that is none is a trigger at rest.
+            axis.max(0.0).min(1.0)
+        } else if pressed {
+            1.0
+        } else {
+            0.0
+        }
+    }
+}
+
 /// The buttons of the layout browsers call "standard", in its order. The
 /// two triggers come seventh and eighth, and say how far they are pressed.
 #[cfg(any(target_arch = "wasm32", test))]
@@ -496,6 +527,33 @@ mod tests {
             ("Unknown Gamepad (STANDARD GAMEPAD Vendor: 2dc8 Product: 6101)", GamepadKind::Unknown),
         ] {
             assert_eq!(kind(vendor(name), name), family, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_trigger_that_says_how_far_it_is_pressed_is_not_taken_for_a_button() {
+        let mut trigger = Trigger::default();
+        assert_eq!(trigger.read(0.0, false), 0.0);
+        // Pulled slowly: its button is pressed long before the end.
+        for (axis, pressed) in [(0.02, false), (0.3, true), (0.5, true), (1.0, true), (0.3, true)] {
+            assert_eq!(trigger.read(axis, pressed), axis);
+        }
+        // Let go, then pulled again: the button may come before the axis.
+        assert_eq!(trigger.read(0.02, false), 0.02);
+        assert_eq!(trigger.read(0.0, false), 0.0);
+        assert_eq!(trigger.read(0.0, true), 0.0);
+        assert_eq!(trigger.read(0.1, true), 0.1);
+        // Never further than a trigger goes, and no number that is none.
+        assert_eq!(trigger.read(1.5, true), 1.0);
+        assert_eq!(trigger.read(-1.0, false), 0.0);
+        assert_eq!(trigger.read(f32::NAN, true), 0.0);
+    }
+
+    #[test]
+    fn a_trigger_that_is_only_a_button_is_pressed_all_the_way() {
+        let mut trigger = Trigger::default();
+        for pressed in [false, true, true, false, true] {
+            assert_eq!(trigger.read(0.0, pressed), if pressed { 1.0 } else { 0.0 });
         }
     }
 
