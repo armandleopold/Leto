@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.3](https://github.com/armandleopold/Leto/compare/v1.1.2...v1.1.3) (2026-12-29)
+
+
+### Bug fixes
+
+* tell the PC how far the triggers of an Android gamepad are pressed ([#201](https://github.com/armandleopold/Leto/issues/201)) ([fe3a191](https://github.com/armandleopold/Leto/commit/fe3a19172b0ab5e51a382b78f0913ddda3ed646e))
+
 ## [1.1.2](https://github.com/armandleopold/Leto/compare/v1.1.1...v1.1.2) (2026-12-27)
 
 
