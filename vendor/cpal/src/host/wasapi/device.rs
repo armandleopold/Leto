@@ -415,9 +415,10 @@ impl Device {
         })?;
         unsafe {
             // Open the device's property store.
+            // Leto: an error, not a panic: devices come and go while they are listed.
             let property_store = device
                 .OpenPropertyStore(STGM_READ)
-                .expect("could not open property store");
+                .context("Failed to open property store")?;
 
             // Query all available properties
             let friendly_name = get_property_string(

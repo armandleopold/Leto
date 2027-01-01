@@ -893,7 +893,12 @@ that takes one. No Sunshine or Apollo does. Leto on the PC does, when it shares 
   and again when one is opened, the cameras on their own thread
   (`leto_media::look_for_cameras`). A camera or microphone at work changes at
   once, the sound output at the next stream, and a short test sound tells
-  where sound goes. A browser asks the person itself and has no lists.
+  where sound goes. During a stream the sound goes where it belongs by
+  then: to the system's default output when that changes, as when Bluetooth
+  headphones connect, and to the chosen one when it comes back. On Windows
+  Leto looks for that itself every second (`endpoints::better_output`) and
+  opens the very device, since Windows does not reliably move what plays on
+  "the default output". A browser asks the person itself and has no lists.
 - **On the desktop**, `leto-media` reads the camera (`Camera`) through
   nokhwa: Media Foundation on Windows, V4L2 on Linux, nothing on macOS yet.
   It opens the first camera that has colour, because laptops that recognise a
