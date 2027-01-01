@@ -1,6 +1,6 @@
 # cpal, copied for Leto
 
-cpal 0.18.2 from crates.io, unchanged but for three functions, each marked with
+cpal 0.18.2 from crates.io, unchanged but for four functions, each marked with
 a comment that starts with `Leto:`:
 
 - `src/host/aaudio/java_interface/audio_manager.rs` (`get_mixer_bursts`):
@@ -22,6 +22,10 @@ a comment that starts with `Leto:`:
   handed over its bytes, which Windows says to ignore: in loopback, while
   the PC played nothing, they were left over and Leto's own host sent them
   as a crackle (Armand, 2026-12-08). Sunshine zeroes them the same way.
+
+- `src/host/wasapi/device.rs` (`description`): a device whose properties do
+  not open is an error, not a panic. Leto lists the sound outputs during a
+  stream, while headphones connect and go.
 
 Leto can go back to cpal from crates.io once a release reads the property
 without Java, or the panic is understood and fixed upstream.

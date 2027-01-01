@@ -10,7 +10,7 @@ use std::{
 };
 
 use cpal::{
-    BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig,
+    BufferSize, DeviceId, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig,
     SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange,
     traits::{DeviceTrait, StreamTrait},
 };
@@ -20,14 +20,18 @@ use crate::{Error, endpoints, queue::Queue};
 /// How long to wait before trying again to open speakers that failed.
 const RETRY_EVERY: Duration = Duration::from_secs(2);
 
+/// How often to look whether the sound belongs on another output by now.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
 /// How often the holes in the sound are told in the log, when there were.
 const TELL_EVERY: Duration = Duration::from_secs(5);
 
 /// Plays sound on the output the person chose, or the system's
 /// default one.
 ///
-/// Follows the system when the default output changes, and opens the output
-/// again when it was lost, for example when headphones were unplugged.
+/// Follows the system when the default output changes, as when headphones
+/// connect, goes to the output the person chose once it is there, and opens
+/// the output again when it was lost.
 ///
 /// Sound with more channels than the output has speakers is mixed down to
 /// those there are.
@@ -39,6 +43,10 @@ pub struct Speaker {
     name: Option<String>,
     output: Option<Output>,
     last_try: Instant,
+    /// When it last looked whether the sound belongs on another output.
+    last_look: Instant,
+    /// Why no output opened the last time, to say it in the log once.
+    refused: Option<String>,
     /// When the holes in the sound were last told, and how many there were.
     told: (Instant, u64, u64),
     /// Frames that arrived since then: less than the time gone by means the
@@ -51,6 +59,10 @@ struct Output {
     queue: Arc<Mutex<Queue>>,
     /// Channels it plays on.
     speakers: usize,
+    /// Which one it is, when Leto may have to move the sound to another
+    /// itself. `None` on the one the person chose, and where the system
+    /// moves the sound.
+    id: Option<DeviceId>,
     /// Set by the output when it can no longer play.
     lost: Arc<AtomicBool>,
     /// Playing stops when this is dropped.
@@ -70,6 +82,8 @@ impl Speaker {
             name,
             output: Some(output),
             last_try: now,
+            last_look: now,
+            refused: None,
             told: (now, 0, 0),
             arrived: 0,
         })
@@ -95,14 +109,12 @@ impl Speaker {
         }
         if self.output.is_none() && self.last_try.elapsed() >= RETRY_EVERY {
             self.last_try = Instant::now();
-            match Output::open(self.sample_rate, self.channels, self.name.as_deref()) {
-                Ok(output) => {
-                    self.output = Some(output);
-                    // A new queue counts from nothing.
-                    self.told = (Instant::now(), 0, 0);
-                    self.arrived = 0;
-                }
-                Err(error) => log::debug!("still no sound output: {error}"),
+            self.take_output();
+        } else if self.last_look.elapsed() >= LOOK_EVERY {
+            self.last_look = Instant::now();
+            let on = self.output.as_ref().and_then(|output| output.id.as_ref());
+            if on.is_some_and(|on| endpoints::better_output(self.name.as_deref(), on)) {
+                self.take_output();
             }
         }
         if let Some(output) = &self.output {
@@ -129,11 +141,32 @@ impl Speaker {
             }
         }
     }
+
+    /// Opens the output the sound belongs on. The one that plays, if any,
+    /// goes on until then.
+    fn take_output(&mut self) {
+        match Output::open(self.sample_rate, self.channels, self.name.as_deref()) {
+            Ok(output) => {
+                self.output = Some(output);
+                self.refused = None;
+                // A new queue counts from nothing.
+                self.told = (Instant::now(), 0, 0);
+                self.arrived = 0;
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if self.refused.as_ref() != Some(&error) {
+                    log::warn!("the sound output did not open, trying again: {error}");
+                    self.refused = Some(error);
+                }
+            }
+        }
+    }
 }
 
 impl Output {
     fn open(sample_rate: u32, channels: usize, name: Option<&str>) -> Result<Self, Error> {
-        let device = endpoints::output(name)?;
+        let (device, id) = endpoints::output_to_play_on(name)?;
         let offered = device.supported_output_configs().map_err(speaker_error)?;
         let chosen = choose(offered, sample_rate, channels).ok_or_else(|| {
             Error::Speaker(format!("the sound output cannot play at {sample_rate} Hz"))
@@ -159,12 +192,14 @@ impl Output {
             match start(&device, &chosen, config, &queue, &lost) {
                 Ok(stream) => {
                     log::info!(
-                        "sound of {channels} channels plays on {} as {} at {sample_rate} Hz",
+                        "sound of {channels} channels plays on \"{}\", {} channels as {} at \
+                         {sample_rate} Hz",
+                        endpoints::name(&device).unwrap_or_default(),
                         chosen.channels(),
                         chosen.sample_format(),
                     );
                     let speakers = usize::from(chosen.channels());
-                    return Ok(Self { queue, speakers, lost, _stream: stream });
+                    return Ok(Self { queue, speakers, id, lost, _stream: stream });
                 }
                 Err(error) => failure = Some(error),
             }
