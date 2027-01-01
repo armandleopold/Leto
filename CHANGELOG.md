@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.5](https://github.com/armandleopold/Leto/compare/v1.1.4...v1.1.5) (2027-01-01)
+
+
+### Bug fixes
+
+* move the sound to headphones that connect during a stream ([#207](https://github.com/armandleopold/Leto/issues/207)) ([d2b870b](https://github.com/armandleopold/Leto/commit/d2b870ba2cca83a7bf3557262d2b8e0b0ac017ad))
+
 ## [1.1.4](https://github.com/armandleopold/Leto/compare/v1.1.3...v1.1.4) (2026-12-29)
 
 
